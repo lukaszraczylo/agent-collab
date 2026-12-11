@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/leftover"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 const (
@@ -250,4 +251,33 @@ func (c cancelAfterBase) Run(ctx context.Context, dir, command string) (cmdx.Res
 		return res, err
 	}
 	return res, ctx.Err()
+}
+
+func TestRatchetIgnoresMovedLineNumbers(t *testing.T) {
+	t.Parallel()
+	repo := testrepo.New(t)
+	repo.Write("src/a.go", "package a\n// TODO one\n")
+	base := repo.Commit("add a", "src/a.go")
+	repo.Write("src/a.go", "package a\n\n\n// TODO one\n")
+	moved := repo.Commit("move the finding down", "src/a.go")
+	repo.Write("src/a.go", "package a\n\n\n// TODO one\n// TODO one\n")
+	doubled := repo.Commit("add a second finding", "src/a.go")
+
+	const command = "grep -n TODO src/a.go | sed 's/^/src\\/a.go:/' || true"
+	run := func(head string) []check.Finding {
+		t.Helper()
+		repo.Run("checkout", "-q", "--detach", head)
+		findings, err := leftover.Ratchet(repo.Git, cmdx.Sh{Env: repo.Env}).Run(context.Background(), check.Input{
+			Config:    &config.Config{Ratchet: []string{command}},
+			Dir:       repo.Dir,
+			CommonDir: filepath.Join(repo.Dir, ".git"),
+			BaseTip:   base,
+			Head:      head,
+		})
+		require.NoError(t, err)
+		return findings
+	}
+
+	assert.Empty(t, run(moved), "a finding that only moved is not new")
+	assert.Len(t, run(doubled), 1, "a second identical finding is new")
 }

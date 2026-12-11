@@ -158,6 +158,14 @@ func normalise(out string, roots ...string) string {
 	return strings.NewReplacer(pairs...).Replace(out)
 }
 
+// position matches the line and column that tools print after a file name.
+var position = regexp.MustCompile(`([^\s:]+\.[A-Za-z0-9]+):\d+(?::\d+)?`)
+
+// dropPositions removes line and column numbers, because an edit above a finding moves it.
+func dropPositions(out string) string {
+	return position.ReplaceAllString(out, "$1")
+}
+
 func writeAtomic(dir, file, content string) error {
 	if err := os.MkdirAll(dir, dirMode); err != nil {
 		return fmt.Errorf("%s: cache dir: %w", RatchetName, err)
@@ -181,13 +189,15 @@ func writeAtomic(dir, file, content string) error {
 }
 
 // newLines returns one finding per distinct line that occurs more often in head than in base.
+// Lines are compared without their positions; the finding keeps the head line as printed.
 func newLines(command, base, head string) []check.Finding {
 	have := countLines(base)
 	seen := map[string]int{}
 	var findings []check.Finding
 	for _, line := range lines(head) {
-		seen[line]++
-		if seen[line] == have[line]+1 {
+		key := dropPositions(line)
+		seen[key]++
+		if seen[key] == have[key]+1 {
 			findings = append(findings, check.Finding{Check: RatchetName, Path: command, Detail: line})
 		}
 	}
@@ -207,7 +217,7 @@ func lines(out string) []string {
 func countLines(out string) map[string]int {
 	counts := map[string]int{}
 	for _, line := range lines(out) {
-		counts[line]++
+		counts[dropPositions(line)]++
 	}
 	return counts
 }
