@@ -107,21 +107,64 @@ The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --q
 
 | Check | Catches | Known limit |
 |---|---|---|
-| `scope` | A path outside the scope, the `shared` paths and the `generated` paths. | None known. |
-| `conflict-markers` | A conflict marker that the task adds. | Only added lines are checked. |
-| `revert-guard` | A task that deletes lines that other tasks landed after it started. Pass `--supersedes` with a reason to allow it. | It does not catch a semantic revert. It does not follow a rename of a file that changed in the window. |
-| `ratchet` | A new output line from a `ratchet` command, compared with the base tip. | The command must print repo-relative paths. |
-| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. | Only as strong as the gate commands. |
+| `scope` | A changed, added or deleted path outside the scope, the `shared` paths and the `generated` paths. A rename counts both paths. | None known. |
+| `conflict-markers` | An added line that starts with `<<<<<<< ` or `>>>>>>> `. The finding names the first one in each file. | It ignores `=======` and every line that the task did not add. |
+| `revert-guard` | A task that removes or changes lines that other tasks landed after it started, or that brings back a file they deleted. See below. | It does not catch a revert that keeps every landed line. |
+| `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
+| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate rejects the task. | Only as strong as the gate commands. |
 
 A textual conflict during the rebase sets the task to `conflict`. Run `collab sync`, resolve the files, and submit again.
+
+### Revert guard
+
+The guard compares the task with the base tip. The window is the set of commits that landed after the task started. The guard does nothing when the base has not moved. It skips `generated` paths.
+
+- A line hit: the guard blames every line that the task removes or changes, at the base tip. A line from a window commit is a hit. It reports one finding for each commit and file.
+- A resurrected file: the task adds a path, or renames a file onto a path, that a window commit deleted. A deletion made by a merge commit counts when it differs from the first parent.
+- A binary file or a submodule link: a change or removal is a hit when a window commit touched the path. A file is binary when a changed line holds a NUL byte, whatever the attributes say.
+- A pure rename has no lines to blame, so only the resurrected-file test applies to the new path. A rename with edits is blamed at the old path, and the finding names the old path.
+- Diffs read git attributes from the base tip and force text. A `.gitattributes` file in the task cannot hide lines.
+- `blame.ignoreRevsFile` is not honoured. A window commit that the file lists still counts.
+
+To remove landed lines on purpose, pass a waiver to `submit`.
+
+```sh
+collab submit --supersedes 3f9a1c2:internal/login/auth.go --reason "replaced by the token flow"
+```
+
+A waiver matches a finding when all of these hold:
+
+- The path equals the path of the finding. For a rename with edits, use the old path.
+- The commit prefix has at least 7 hexadecimal characters. Case does not matter.
+- The prefix starts the commit of the finding and matches exactly one window commit. An ambiguous prefix waives nothing, and the finding lists the commits that match.
+
+`land` writes a `waived` event to the journal for each waived finding.
+
+### Ratchet
+
+The check runs each `ratchet` command on the base tip and on the task, in two worktrees. It reports each output line that occurs more often in the task output than in the base output.
+
+- It compares lines as a multiset. Blank lines and surrounding spaces do not count.
+- It drops the line number and the column number that follow a file name with an extension, so an edit above a finding does not make it new.
+- It replaces the worktree root path with `$WORKTREE` in both outputs before the comparison. The command can print absolute paths.
+- It caches the base output in `<git common dir>/collab/ratchet/cache/`, one file for each base tip and command. When it writes a new cache file, it deletes the cache files of other tips that are older than 7 days.
+- A base run that an interrupt or a signal stops is not cached. The check fails instead.
+
+### Queue behaviour
+
+- A regenerate command, a check, or a gate that moves `HEAD` or leaves tracked files changed rejects the task. Untracked files do not count. A regenerate command can change files under its own `path`. `land` commits them as `chore: regenerate <path>`.
+- A check that cannot run rejects that one task. `land` continues with the next task. A cancelled run stops `land`.
+- If the task branch moves after `submit`, `land` bounces the task. The task returns to `active` with the detail `changed after submit; submit again`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
+- After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
 ## Where state lives
 
 State lives under `<git common dir>/collab/`. Every worktree of the clone shares it, and git does not track it.
 
 - `tasks/<id>.json` holds one record per task.
-- `journal.jsonl` holds one line per event: started, submitted, landed, conflict, rejected, waived.
+- `journal.jsonl` holds one line per event: started, submitted, abandoned, landed, conflict, rejected, bounced, waived.
 - `registry.lock` and `land.lock` serialise writers and landings.
 - `land/` and `ratchet/` hold temporary worktrees and the ratchet cache.
+- `kept/<id>/` holds the ignored files that `keep` saved.
 
 `land` never pushes.
