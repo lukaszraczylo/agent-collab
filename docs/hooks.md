@@ -1,14 +1,15 @@
 # Hooks
 
-Three hooks connect `collab` to your editor tool and to git. All three are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The hooks only warn earlier.
+Four hooks connect `collab` to your editor tool and to git. All four are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The hooks only warn earlier.
 
 | Hook | File | Runs | Does |
 |---|---|---|---|
 | Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope. |
-| git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live. |
+| git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
+| git `pre-merge-commit` | [`examples/hooks/pre-merge-commit`](../examples/hooks/pre-merge-commit) | Before git creates a merge commit | Denies a merge commit on the base branch while a task is live, or always in strict mode. |
 | git `post-commit` | [`examples/hooks/post-commit`](../examples/hooks/post-commit) | After each commit | Prints conflicts between live tasks. |
 
-Each hook acts only in a repository with a `.collab.yaml` file and at least one live task. Everywhere else it allows the action.
+Each hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
 
 All hooks fail open. On an internal error they print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
 
@@ -69,9 +70,13 @@ Delete the entry from `settings.json`.
 
 ## Git hooks
 
-Install `pre-commit` and `post-commit` from [`examples/hooks/`](../examples/hooks/). Both scripts are POSIX `sh`. Both do nothing when `collab` is not on `PATH`.
+Install `pre-commit`, `pre-merge-commit` and `post-commit` from [`examples/hooks/`](../examples/hooks/). All scripts are POSIX `sh`. All do nothing when `collab` is not on `PATH`.
 
 `pre-commit` runs `collab check-commit`. It exits 2 on denial, which stops the commit. On the base branch it allows a commit that git makes during a merge or a rebase.
+
+`pre-merge-commit` runs `collab check-commit --merge`. It exits 2 on denial, which stops git from creating the merge commit. It stops a merge commit on the base branch while a task is live, or at any time in strict mode. It allows a merge on a task branch. A merge that `collab land` makes does not run it, because `land` only fast-forwards.
+
+The hook cannot see a fast-forward merge, because git runs no hook for one. It cannot see a commit made with `--no-verify`, either. `collab status`, `collab land` and `collab doctor` report such commits afterwards. See [Reported, not prevented](../README.md#reported-not-prevented).
 
 `post-commit` runs `collab radar --quiet`. It prints to stderr, and only when two live tasks change the same file. Each conflict is one line, then each task that fell behind the base:
 
@@ -84,7 +89,8 @@ The commit always succeeds.
 ### Install for one repository
 
 ```sh
-cp examples/hooks/pre-commit examples/hooks/post-commit "$(git rev-parse --path-format=absolute --git-common-dir)/hooks/"
+cp examples/hooks/pre-commit examples/hooks/pre-merge-commit examples/hooks/post-commit \
+  "$(git rev-parse --path-format=absolute --git-common-dir)/hooks/"
 ```
 
 The files are executable in the repository. Run `chmod +x` on the copies if your copy tool drops the mode.
@@ -93,7 +99,7 @@ The files are executable in the repository. Run `chmod +x` on the copies if your
 
 ```sh
 mkdir -p ~/.config/git/hooks
-cp examples/hooks/pre-commit examples/hooks/post-commit ~/.config/git/hooks/
+cp examples/hooks/pre-commit examples/hooks/pre-merge-commit examples/hooks/post-commit ~/.config/git/hooks/
 git config --global core.hooksPath ~/.config/git/hooks
 ```
 
@@ -118,6 +124,14 @@ if command -v collab >/dev/null 2>&1; then
 fi
 ```
 
+Add these lines to the existing `pre-merge-commit`:
+
+```sh
+if command -v collab >/dev/null 2>&1; then
+  collab check-commit --merge || exit $?
+fi
+```
+
 Add this line to the existing `post-commit`:
 
 ```sh
@@ -130,11 +144,11 @@ Run the [smoke test](#smoke-test) below.
 
 ### Remove
 
-Delete the two files from the hooks directory. Remove the global setting with `git config --global --unset core.hooksPath`. Then restore the old value if you had one.
+Delete the three files from the hooks directory. Remove the global setting with `git config --global --unset core.hooksPath`. Then restore the old value if you had one.
 
 ## Smoke test
 
-Run this in a scratch repository, not in a repository you use. The repository needs a `.collab.yaml` on `main`, one live task, and the two git hooks installed.
+Run this in a scratch repository, not in a repository you use. The repository needs a `.collab.yaml` on `main`, one live task, and the three git hooks installed.
 
 ```sh
 mkdir demo && cd demo && git init -q -b main .
@@ -190,14 +204,44 @@ The last command prints the worktree path on stdout and `collab: started smoke o
 
    The same input with a path under `internal/login` prints nothing and exits 0.
 
+4. Check the merge hook. Make a commit in the task worktree, then merge the task branch onto the base branch with a merge commit.
+
+   ```sh
+   (cd .worktrees/smoke && echo 'func S() {}' >> internal/login/login.go && git add internal/login/login.go && git commit -q -m "feat(login): s")
+   git merge --no-ff agent/smoke -m "Merge smoke"; echo "exit $?"
+   ```
+
+   ```text
+   merge denied: merges onto main go through `collab land`; the base checkout (main) is integration-only while tasks are active (smoke); use `collab start` and work in a task worktree
+   Not committing merge; use 'git commit' to complete the merge.
+   exit 1
+   ```
+
+   Run `git merge --abort` to leave the half-made merge. A fast-forward merge (`git merge --ff-only agent/smoke`) runs no hook and succeeds. Then `collab status` ends with this line, and `collab doctor` lists the commit as `unjournalled-commit`:
+
+   ```text
+   1 commit(s) reached the base branch outside collab land; run `collab doctor`
+   ```
+
 Clean up: `collab abandon smoke`, then `git worktree remove .worktrees/smoke` and `git branch -D agent/smoke`, or delete the `demo` directory.
+
+## Check that the hook is active
+
+`collab doctor` reports `hook-inactive` when the `pre-commit` hook of the repository does not work. It finds the file with `git rev-parse --path-format=absolute --git-path hooks/pre-commit`, so a `core.hooksPath` setting is honoured. It reports the finding when the file does not exist, is not executable, or does not contain the text `collab check-commit`.
+
+```text
+hook-inactive: <hooks dir>/pre-commit: pre-commit hook file does not exist
+  fix: see docs/hooks.md
+```
+
+Fix it by installing the hook as described above. A chained hook passes the check, because it contains the text `collab check-commit`. Doctor checks only `pre-commit`. It cannot check the Claude Code hook. It prints a note that tells you to run `collab check-write <path>` in a task worktree.
 
 ## What this changes on your machine
 
 | Item | Where | Set by |
 |---|---|---|
 | Claude Code hook entry | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
-| `pre-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
+| `pre-commit`, `pre-merge-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
 | `core.hooksPath` | Global git config (`~/.gitconfig`) | You, for the global install only |
 | `<repo>/.collab.yaml` | Base branch of the repository | You |
 | `<git common dir>/collab/` | State: tasks, journal, locks, ratchet cache | `collab start` |
@@ -213,7 +257,7 @@ Reverse each line of the table, in this order:
 1. Finish or release every task. For each live task run `collab abandon <id>`.
 2. Remove each task worktree and branch. `collab doctor` prints the exact command for each one.
 3. Remove the Claude Code entry from `settings.json`.
-4. Delete `pre-commit` and `post-commit` from the hooks directory.
+4. Delete `pre-commit`, `pre-merge-commit` and `post-commit` from the hooks directory.
 5. For a global install, run `git config --global --unset core.hooksPath`.
 6. Delete the state of a repository:
 

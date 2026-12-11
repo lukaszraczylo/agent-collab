@@ -1,0 +1,5 @@
+#!/bin/sh
+# Deny a merge commit on the base branch that does not come from collab land.
+# Do nothing when collab is not on PATH.
+command -v collab >/dev/null 2>&1 || exit 0
+exec collab check-commit --merge

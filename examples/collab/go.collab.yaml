@@ -1,6 +1,10 @@
 # Branch that tasks land on. Default: main.
 base: main
 
+# Uncomment to keep the base checkout integration-only even when no task is live.
+# The hooks then deny writes and commits there. The base branch copy of this key counts.
+# strict: true
+
 # Commands that must exit 0 on the rebased tree. The first failure rejects the task.
 gates:
   - go build ./...
