@@ -29,6 +29,12 @@ var ErrInvalidID = errors.New("invalid task id")
 // ErrCorrupt means a stored record does not match the file that holds it.
 var ErrCorrupt = errors.New("corrupt record")
 
+// ErrNewerFormat means a record was written by a newer collab than this one.
+var ErrNewerFormat = errors.New("record written by a newer collab; upgrade collab")
+
+// FormatVersion is the version of the task and journal record format that this build writes.
+const FormatVersion = 1
+
 // State is the lifecycle stage of a task.
 type State string
 
@@ -75,16 +81,18 @@ type Task struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 	QueuedAt     time.Time `json:"queued_at,omitzero"` // zero unless queued
 	Scope        []string  `json:"scope"`
-	// Supersedes is last because a trailing slice minimises pointer bytes.
+	// Supersedes and Version come last to minimise pointer bytes.
 	Supersedes []Supersede `json:"supersedes,omitempty"`
+	Version    int         `json:"version"`
 }
 
 // Entry is one journal line.
 type Entry struct {
-	Time   time.Time         `json:"time"`
-	Fields map[string]string `json:"fields,omitempty"`
-	Event  string            `json:"event"`
-	Task   string            `json:"task,omitempty"`
+	Time    time.Time         `json:"time"`
+	Fields  map[string]string `json:"fields,omitempty"`
+	Event   string            `json:"event"`
+	Task    string            `json:"task,omitempty"`
+	Version int               `json:"v,omitempty"`
 }
 
 // Unreadable is a task file that Scan could not decode.

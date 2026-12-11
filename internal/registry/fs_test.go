@@ -50,6 +50,7 @@ func TestFSPutGet(t *testing.T) {
 		assert.True(t, epoch.Equal(got.UpdatedAt))
 		assert.True(t, got.QueuedAt.IsZero())
 		got.CreatedAt, got.UpdatedAt = time.Time{}, time.Time{}
+		in.Version = registry.FormatVersion
 		assert.Equal(t, in, got)
 	})
 	t.Run("good CreatedAt kept and UpdatedAt advances", func(t *testing.T) {
@@ -541,3 +542,52 @@ func TestFSScanReportsUnreadableFiles(t *testing.T) {
 	require.ErrorIs(t, err, registry.ErrCorrupt)
 	assert.Contains(t, err.Error(), bad)
 }
+
+func TestFSFormatVersion(t *testing.T) {
+	t.Parallel()
+	writeTask := func(t *testing.T, common, body string) {
+		t.Helper()
+		dir := filepath.Join(common, "collab", "tasks")
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "t1.json"), []byte(body), 0o600))
+	}
+
+	t.Run("good Put stamps the format version on task and journal", func(t *testing.T) {
+		t.Parallel()
+		f := newFS(t, t.TempDir())
+		require.NoError(t, f.Put(sampleTask("t1")))
+		require.NoError(t, f.Journal(registry.Entry{Event: "started", Task: "t1"}))
+
+		got, err := f.Get("t1")
+		require.NoError(t, err)
+		assert.Equal(t, registry.FormatVersion, got.Version)
+		entries, err := f.Entries()
+		require.NoError(t, err)
+		require.Len(t, entries, 1)
+		assert.Equal(t, registry.FormatVersion, entries[0].Version)
+	})
+	t.Run("good record without a version still loads", func(t *testing.T) {
+		t.Parallel()
+		common := t.TempDir()
+		writeTask(t, common, `{"id":"t1","state":"active"}`)
+
+		got, err := newFS(t, common).Get("t1")
+		require.NoError(t, err)
+		assert.Equal(t, 0, got.Version)
+	})
+	t.Run("bad newer record fails Get, List and Scan with ErrNewerFormat", func(t *testing.T) {
+		t.Parallel()
+		common := t.TempDir()
+		writeTask(t, common, `{"id":"t1","state":"active","version":`+strconv.Itoa(registry.FormatVersion+1)+`}`)
+		f := newFS(t, common)
+
+		_, err := f.Get("t1")
+		require.ErrorIs(t, err, registry.ErrNewerFormat)
+		assert.Contains(t, err.Error(), "upgrade collab")
+		_, err = f.List()
+		require.ErrorIs(t, err, registry.ErrNewerFormat)
+		_, _, err = f.Scan()
+		require.ErrorIs(t, err, registry.ErrNewerFormat)
+	})
+}
+

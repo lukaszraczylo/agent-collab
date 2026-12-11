@@ -134,6 +134,9 @@ func (f *FS) Get(id string) (Task, error) {
 	if t.ID != id {
 		return Task{}, fmt.Errorf("%w: %s holds id %q", ErrCorrupt, path, t.ID)
 	}
+	if t.Version > FormatVersion {
+		return Task{}, fmt.Errorf("task %q has format version %d, this collab reads up to %d: %w", id, t.Version, FormatVersion, ErrNewerFormat)
+	}
 	return t, nil
 }
 
@@ -144,6 +147,7 @@ func (f *FS) Put(t Task) error {
 	}
 	now := f.now()
 	t.UpdatedAt = now
+	t.Version = FormatVersion
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
 	}
@@ -233,6 +237,7 @@ func (f *FS) Journal(e Entry) error {
 	if e.Time.IsZero() {
 		e.Time = f.now()
 	}
+	e.Version = FormatVersion
 	line, err := json.Marshal(e)
 	if err != nil {
 		return fmt.Errorf("encode journal entry %q: %w", e.Event, err)
