@@ -10,7 +10,7 @@ Include the `collab version` output, your git version, the `.collab.yaml` file, 
 
 In scope:
 
-- `collab` runs a command that the base branch does not name. For example, a task branch changes which `gates`, `ratchet` or `regenerate` command runs.
+- A task branch changes the commands that `collab land` runs. The base branch must decide them.
 - A task widens its own scope, or skips a landing check, without a waiver.
 - `collab` reads or writes a path outside the repository and its state directory, `<git common dir>/collab/`.
 - A crafted path, branch name, task id or config value makes `collab` run an unintended command or git option.
@@ -19,6 +19,7 @@ Out of scope:
 
 - Code that runs because you listed it in `gates`, `ratchet` or `regenerate` in `.collab.yaml` on the base branch. That is the design.
 - A process that runs as you and changes the base branch, the state directory, the hooks, or commits with `--no-verify`. See the trust model below.
+- A bypass of the hooks by a process that runs as the same user. The hooks are advisory.
 - Problems in git, Claude Code, or other tools that `collab` calls.
 
 ## Trust model

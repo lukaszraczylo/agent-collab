@@ -22,7 +22,9 @@ Parallel agents fail in four ways: one agent reverts work that another landed, t
 - [Run a task](#run-a-task)
 - [Commands](#commands)
 - [Exit codes](#exit-codes)
+- [Reading `collab doctor`](#reading-collab-doctor)
 - [What each landing check catches](#what-each-landing-check-catches)
+- [Recovery](#recovery)
 - [Where state lives](#where-state-lives)
 - [Hooks](docs/hooks.md)
 - [Security](SECURITY.md)
@@ -30,6 +32,8 @@ Parallel agents fail in four ways: one agent reverts work that another landed, t
 ## Install
 
 Requirements: macOS or Linux, and git 2.43 or later (tested on 2.43 and 2.47; older versions reject an option that the landing checks need). Go is needed only for a source build.
+
+On an older git, every command stops with `collab: git <x.y> found; collab needs git 2.43 or later`. The exceptions are the hook commands, `version`, `help` and `doctor`. `collab doctor` reports the problem as a `git-version` finding.
 
 ### Homebrew
 
@@ -62,7 +66,10 @@ make install
 
 ```sh
 collab version
+collab <command> --help
 ```
+
+`collab <command> --help` prints the synopsis, the flags and the exit codes of one command.
 
 The optional editor and git hooks are in [docs/hooks.md](docs/hooks.md).
 
@@ -173,20 +180,53 @@ Each row is a path that an agent can take. "Blocked at" names the first point th
 
 | Path | Blocked at | Caught at landing by | Not covered |
 |---|---|---|---|
-| Edit with an editor tool that calls the hook | The editor hook denies a write outside the scope, and any write in the base checkout while tasks are live. | `submit` and the `scope` check. | An editor tool without the hook. |
+| Edit with an editor tool that calls the hook | The editor hook denies a write outside the scope, and any write in the base checkout while tasks are live or in strict mode. | `submit` and the `scope` check. | An editor tool without the hook. |
 | Edit through a shell command | Nothing. | `submit` refuses a task with out-of-scope paths. The `scope` check repeats it. | An edit inside your own scope is always allowed. |
-| Commit | The `pre-commit` hook denies staged paths outside the scope, and every commit on the base branch while tasks are live. | `submit` and the `scope` check. | A repository without the hook installed. |
-| Commit with `--no-verify` | Nothing. | In a task branch, `submit` and the `scope` check. | A commit made directly on the base branch. Landing does not audit it. A later task that removes its lines fails the `revert-guard`. |
-| `git add -A` or `git commit -a` in a shared checkout | In the base checkout, the `pre-commit` hook denies the commit. A task worktree stages only its own files. | The `scope` check, for a task branch. | Without the hook, the commit on the base branch holds every uncommitted file in that checkout. |
+| Commit | The `pre-commit` hook denies staged paths outside the scope, and every commit on the base branch while tasks are live or in strict mode. | `submit` and the `scope` check. | A repository without the hook installed. |
+| Commit with `--no-verify` | Nothing. | In a task branch, `submit` and the `scope` check. | On the base branch, nothing prevents it. `status`, `land` and `doctor` report it. See [Reported, not prevented](#reported-not-prevented). A later task that removes its lines fails the `revert-guard`. |
+| Direct commit on the base while a task is live | The `pre-commit` hook. | Nothing. | Without the hook, nothing prevents it. `status`, `land` and `doctor` report it. |
+| `git add -A` or `git commit -a` in a shared checkout | In the base checkout, the `pre-commit` hook denies the commit. A task worktree stages only its own files. | The `scope` check, for a task branch. | Without the hook, the commit on the base branch holds every uncommitted file in that checkout. `doctor` reports the commit. |
 | `git stash` | Nothing. | Nothing. | The stash list is shared by all worktrees of the clone. One agent can pop the stash of another. |
-| Manual `git merge` or fast-forward onto the base | Nothing. A fast-forward runs no `pre-commit` hook. | Nothing. | The task stays `active`. `submit` then fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
-| A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. |
+| Manual `git merge` that makes a merge commit on the base | The `pre-merge-commit` hook, on the base branch while a task is live or in strict mode. | Nothing. | Without the hook, `status`, `land` and `doctor` report it. `doctor` marks it `(merge commit)`. |
+| Manual fast-forward onto the base | Nothing. git runs no hook for a fast-forward. | Nothing. | `status`, `land` and `doctor` report the commits. The task stays `active`, and `submit` fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
+| A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. `doctor` reports `idle-task` after 24 hours with no commits. |
 | A second clone (CI, a pod, another machine) | Nothing. | Nothing. | The clone shares no state with the first one. |
 
 Two limits apply to the whole table:
 
-- A session that never runs `collab start` gets no protection. It works in the base checkout or in its own branch. Only the hooks reach it, and only in the base checkout.
+- A session that never runs `collab start` gets no protection from claims. It works in the base checkout or in its own branch. Only the hooks reach it, and only in the base checkout. Set `strict: true` in `.collab.yaml` to make the hooks deny its writes and commits in the base checkout even when no task is live. `strict` does not cover a tool that does not call the hooks, such as a shell command or an editor without the hook. It does not stop a commit made with `--no-verify`.
 - A separate clone shares no claims, no queue and no journal. Land from one clone only.
+
+### Reported, not prevented
+
+Some paths cannot be blocked. A fast-forward runs no git hook. `--no-verify` skips the hooks. A process without the hooks installed skips them too. `collab` reports the resulting commits. It reports a first-parent commit on the base branch that arrived after a live task started and that no landing recorded.
+
+`collab status` prints a line at the end:
+
+```text
+1 commit(s) reached the base branch outside collab land; run `collab doctor`
+```
+
+`collab land` prints the same text as a warning on stderr and continues:
+
+```text
+collab: warning: 3 commit(s) reached the base branch outside collab land; run `collab doctor`
+queue is empty
+```
+
+`collab doctor` lists each commit as `unjournalled-commit`. These lines come from three cases: a manual merge commit, a manual fast-forward, and a direct commit made with `--no-verify`.
+
+```text
+unjournalled-commit: 2b3c0bf087e07b782ce1ef520d1760b5cfcddf95: "Merge t2 by hand" reached the base branch outside collab land (merge commit)
+  fix: inspect with `git show 2b3c0bf087e07b782ce1ef520d1760b5cfcddf95`; the commit skipped the landing checks
+unjournalled-commit: 311a1c867a46b43a362f61c43555f46fedcc47bd: "feat: t1" reached the base branch outside collab land
+  fix: inspect with `git show 311a1c867a46b43a362f61c43555f46fedcc47bd`; the commit skipped the landing checks
+unjournalled-commit: d254ffd9b19616b58fe36d6ecde3b5660a01d070: "docs: readme direct" reached the base branch outside collab land
+  fix: inspect with `git show d254ffd9b19616b58fe36d6ecde3b5660a01d070`; the commit skipped the landing checks
+3 finding(s); collab doctor removes nothing
+```
+
+A commit appears in the report only while a live task exists that started before the commit arrived. A commit from before every live task started is never reported. `land` does not stop and does not check the commits. Review them with `git show`.
 
 ## Platforms and limits
 
@@ -195,6 +235,23 @@ Two limits apply to the whole table:
 - Each landing makes a temporary checkout of the task. The ratchet adds one checkout of the base tip. Large repositories land slowly.
 - Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, case-insensitive name clashes, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.
+
+### Measured cost
+
+These numbers come from one Apple-silicon laptop with git 2.56. The repository held 100,001 files and ten live tasks. The only gate was `true`, and no ratchet was set.
+
+| Command | Time |
+|---|---|
+| `collab start` | 5.8 s (it checks out a worktree) |
+| `collab check-write` | 59 ms per call |
+| `collab check-commit` | 61 ms per call |
+| `collab submit` | 0.3 s |
+| `collab radar` | 0.7 s |
+| `collab status` | 0.2 s |
+| `collab doctor` | 0.3 s |
+| `collab land`, one task | 15.3 s |
+
+Gates and ratchet commands add their own run time. In a repository without `.collab.yaml`, the write hook starts no git process. It only looks for the file (`internal/hook/write.go`, `CheckWrite`).
 
 ## Configure a repository
 
@@ -209,9 +266,18 @@ generated:                      # paths that a command rewrites, never merged by
     regenerate: "go mod tidy"
 ratchet: ["deadcode ./..."]     # a new output line fails the landing
 keep: ["node_modules/"]         # path prefixes whose ignored files survive worktree removal
+strict: true                    # base checkout is integration-only even with no live task; default false
 ```
 
 `start` fixes the base branch for the task and records it. All live tasks share one base. While any task is live, `start` uses that base. Otherwise it reads `base` from the `.collab.yaml` in the checkout where you run it. The base branch must exist locally, must not be an `agent/` branch, and its own `.collab.yaml` must name it as `base`. `submit`, `sync` and the hooks read the config from the recorded base branch. They never read the copy in a task worktree, so a task cannot widen its own scope.
+
+`strict: true` makes the base checkout integration-only at all times. Without it, the hooks deny writes and commits in the base checkout only while a task is live. In strict mode they deny them with no task live, too. The hooks read `strict` from the committed `.collab.yaml` on the base branch. An uncommitted edit of the file in the working tree does not turn it off. The value must be `true` or `false`.
+
+In a strict repository, a write in the base checkout is denied with this text:
+
+```text
+write to internal/login/login.go denied: this repository runs in strict mode: the base checkout (main) is integration-only; start work with `collab start <id> --scope <prefix>` and use the task worktree
+```
 
 When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
 
@@ -262,13 +328,14 @@ To release a task without landing it, run `collab abandon <id>`. The worktree an
 | `sync [<id>]` | Rebase onto the base branch. |
 | `abandon <id>` | Release the scope of a task. A queued task cannot be abandoned while `land` runs; run the command again when it finishes. |
 | `land [--wait]` | Land every queued task. |
-| `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. |
+| `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. It ends with a line when commits reached the base outside `land`. `--json` adds them as `unjournalled_commits`. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
-| `doctor` | List leftover worktrees, branches and directories. |
+| `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
-| `check-commit` | Git `pre-commit` hook. Denies a commit outside the task scope. See [docs/hooks.md](docs/hooks.md). |
+| `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
 | `hook pre-write` | Claude Code `PreToolUse` hook. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
 | `version` | Print the version. |
+| `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
 The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --quiet` fail open. On an internal error they print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
 
@@ -280,6 +347,37 @@ The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --q
 | 1 | Error. The message on stderr starts with `collab: `. |
 | 2 | A hook check denied the change. |
 | 3 | `land` conflicted, rejected or bounced at least one task, `sync` has conflicts, or `doctor` has findings. |
+
+## Reading `collab doctor`
+
+`collab doctor` removes nothing. It prints one finding per leftover or problem, and the command that clears it:
+
+```text
+<kind>: <subject>: <detail>
+  fix: <command>
+```
+
+It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it finds something and 0 when it finds nothing. In a repository with `.collab.yaml`, it also prints a note that it cannot check the Claude Code hook. Run `collab check-write <path>` in a task worktree to see what that hook would answer.
+
+| Kind | Meaning | Remedy it prints |
+|---|---|---|
+| `git-version` | The installed git is older than 2.43. | `install git 2.43 or later` |
+| `registry-missing` | The registry has no task records, but agent branches or worktrees exist. | Check each worktree with `git -C <path> status` and `git log <base>..<branch>` before you remove anything. |
+| `task-unreadable` | A task file cannot be decoded. The finding names the file. | `repair or remove '<file>'` |
+| `worktree-missing` | A live task has no worktree directory. | `collab abandon <id>` |
+| `branch-missing` | A live task has no `agent/<id>` branch. | `collab abandon <id>` |
+| `base-missing` | A live task records no base, or its base branch does not exist. | `collab abandon <id>, or restore the base branch` |
+| `orphan-branch` | An `agent/` branch has no live task. | `git branch -d '<branch>'` |
+| `orphan-worktree` | A worktree on an `agent/` branch has no live task. | `git worktree remove '<path>'` |
+| `landing-interrupted` | A queued task whose landing moved the base but never recorded `landed`. See [Recovery](#recovery). | `collab land` |
+| `unjournalled-commit` | A commit reached the base branch outside `collab land`. See [Reported, not prevented](#reported-not-prevented). | ``inspect with `git show <sha>`; the commit skipped the landing checks`` |
+| `hook-inactive` | The `pre-commit` hook file is missing, not executable, or does not contain `collab check-commit`. See [docs/hooks.md](docs/hooks.md#check-that-the-hook-is-active). | `see docs/hooks.md` |
+| `land-leftover` | A directory under `<git common dir>/collab/land/` is left by a landing. | `rm -rf '<dir>' && git worktree prune` |
+| `ratchet-leftover` | A directory under `<git common dir>/collab/ratchet/` is left by a ratchet run. | `rm -rf '<dir>' && git worktree prune` |
+| `ratchet-cache` | The ratchet cache holds more than 50 files. | `rm -rf '<dir>'` |
+| `idle-task` | A live task has no commit and is older than 24 hours. | `collab abandon <id>` |
+
+`doctor` finds the `pre-commit` hook with `git rev-parse --git-path hooks/pre-commit`, so it honours `core.hooksPath`. It checks the hook only when the base branch holds a `.collab.yaml`. If a task file is unreadable, `doctor` can also report that task's branch and worktree as `orphan-branch` and `orphan-worktree`. Repair the file first.
 
 ## What each landing check catches
 
@@ -354,14 +452,108 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 - If the task branch moves after `submit`, `land` bounces the task. The task returns to `active` with the detail `changed after submit; submit again`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
 - After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
+## Recovery
+
+Each entry gives the symptom, how to confirm it, and what to do. "Covered by test" means a Go test proves the behaviour. I could not provoke the case in a scratch repository without killing a process.
+
+### `collab land` was killed after the base moved
+
+- Symptom: the task is still `queued`, but its commits are on the base branch.
+- Confirm: `collab doctor` prints `landing-interrupted: <id>: landing of <sha> stopped after the fast-forward to <sha>; the task is still queued`.
+- Action: run `collab land`. It finishes the bookkeeping. It does not run the checks or the gates again, and it does not move the base. The `landed` journal entry carries `recovered` set to `true`.
+- Covered by test: `TestLandRecoversInterruptedLanding` in `internal/queue/recover_test.go`. `TestLandWritesIntentBeforeFastForward` covers the `landing-intent` entry that makes this possible.
+
+### `collab land` was killed earlier
+
+- Symptom: the task is still `queued` and the base did not move.
+- Confirm: `collab doctor` shows no `landing-interrupted`. It can show `land-leftover` for the temporary worktree.
+- Action: run `collab land` again. The next landing of the same task removes its leftover land tree. Remove other leftovers with the command that `doctor` prints.
+- `TestLandIgnoresIntentWhoseHeadIsNotOnTheBase` in `internal/queue/recover_test.go` covers an intent whose commits never reached the base.
+
+### Another land is running
+
+- Symptom: `collab land` stops at once with the holder pid.
+
+  ```text
+  collab: take land lock: lock <git common dir>/collab/land.lock (held by pid 56368): lock is held
+  ```
+
+- Confirm: `ps -p <pid>`. Use `collab land --wait` to wait for the other run.
+- Action: wait. The locks are `flock` locks, and the kernel releases them when the process ends. Never delete `registry.lock` or `land.lock`.
+
+### Commit signing fails during a landing
+
+- Symptom: `collab land` exits 1. I reproduced it with `commit.gpgsign` set and a signing program that fails.
+
+  ```text
+  collab: land w: rebase failed without a conflict: git -c rerere.enabled=false rebase --no-autostash <sha>: exit 1: Rebasing (1/1); error: gpg failed to sign the data:; (no gpg output); error: failed to write commit object; Could not apply <sha>... # feat(w): n
+  ```
+
+- Confirm: the base branch is unchanged, the task is still `queued`, and `<git common dir>/collab/land/` holds no directory. Landing signs only while it rebases in the temporary worktree. The fast-forward comes after.
+- Action: fix signing, for example unlock the key agent. Then run `collab land` again.
+- Covered by test: `TestLandInfrastructureFailure` in `internal/queue/land_test.go` sets `commit.gpgsign` and a failing `gpg.program`. It asserts that the landing errors, the task stays `queued`, the base is unchanged and no land directory remains.
+
+### The base checkout is dirty
+
+- Symptom: `collab land` exits 1 before it moves the base.
+
+  ```text
+  collab: land b: base checkout <repo> has tracked changes:; M a/f.txt
+  ```
+
+- Confirm: `git status` in the base checkout. The base branch did not move, and the task is still `queued`.
+- Action: commit, stash or discard the tracked changes. Then run `collab land`. Untracked files do not block it, unless a landing would overwrite one.
+
+### A task file cannot be decoded
+
+- Symptom: `collab status` prints a warning and leaves the task out. `collab land`, `collab start` and `collab submit` stop.
+
+  ```text
+  collab: warning: unreadable task file <git common dir>/collab/tasks/c.json: decode <git common dir>/collab/tasks/c.json: corrupt record: invalid character 'b' looking for beginning of object key string
+  ```
+
+  ```text
+  collab: list tasks: decode <git common dir>/collab/tasks/c.json: corrupt record: invalid character 'b' looking for beginning of object key string
+  ```
+
+- Confirm: `collab doctor` prints `task-unreadable` with the file name.
+- Action: repair the file, or remove it. Removing the file releases the scope of the task. The branch and the worktree stay, and `doctor` then lists them as `orphan-branch` and `orphan-worktree`.
+
+### The registry directory was deleted
+
+- Symptom: `collab status` shows no tasks, but `agent/` branches and worktrees exist.
+- Confirm: `collab doctor` prints `registry-missing`.
+- Action: check each worktree with `git -C <path> status` and `git log <base>..<branch>` before you remove anything. The worktrees can hold unlanded work.
+
+### A record was written by a newer collab
+
+- Symptom: every command that reads the registry stops, including `status` and `doctor`.
+
+  ```text
+  collab: scan tasks: task "c" has format version 2, this collab reads up to 1: record written by a newer collab; upgrade collab
+  ```
+
+- Confirm: the `version` field of the file in `<git common dir>/collab/tasks/` is higher than the one your binary reads.
+- Action: upgrade `collab`.
+
+### A task is `conflict` or `rejected`
+
+- Symptom: `collab land` ends with exit 3 and names the task.
+- Confirm: `collab status` shows the state. See [What each landing check catches](#what-each-landing-check-catches).
+- Action: run `collab sync`, fix the files, and run `collab submit` again. See [Run a task](#run-a-task) and [Revert guard](#revert-guard).
+
 ## Where state lives
 
 State lives under `<git common dir>/collab/`. Every worktree of the clone shares it, and git does not track it.
 
-- `tasks/<id>.json` holds one record per task.
-- `journal.jsonl` holds one line per event: started, submitted, abandoned, landed, conflict, rejected, bounced, waived.
-- `registry.lock` and `land.lock` serialise writers and landings.
+- `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
+- `journal.jsonl` holds one line per event: started, submitted, abandoned, landing-intent, landed, conflict, rejected, bounced, waived. The `v` field of each line holds the format version.
+- `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
 - `land/` and `ratchet/` hold temporary worktrees and the ratchet cache.
 - `kept/<id>/` holds the ignored files that `keep` saved.
+
+`land` writes a `landing-intent` entry before it fast-forwards the base. The entry carries the submitted commit (`sha`), the new `head` and `base_before`. `collab doctor` and the next `land` use it to find an interrupted landing. A `landed` entry has `recovered` set to `true` when it finished such a landing.
+
+The record format can change before 1.0. A binary that finds a record with a newer `version` stops with `record written by a newer collab; upgrade collab`.
 
 `land` never pushes.
