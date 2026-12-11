@@ -124,6 +124,10 @@ func TestClashes(t *testing.T) {
 			out: nil,
 		},
 		{
+			name: "bad case-only difference clashes", want: []string{"PKG/A/x.go"}, held: held,
+			out: []scope.Clash{{Prefix: "PKG/A/x.go", Other: "a", OtherPrefix: "pkg/a"}},
+		},
+		{
 			name: "edge shared wanted is ignored", want: []string{"CHANGELOG.md"}, held: held,
 			shared: []string{"CHANGELOG.md"}, out: nil,
 		},

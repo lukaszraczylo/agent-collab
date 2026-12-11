@@ -4,3 +4,4 @@
 *.test
 *.out
 /dist/
+/lean4/.lake/

@@ -1,4 +1,4 @@
-.PHONY: build install test lint check test-git-floor
+.PHONY: build install test lint check test-git-floor lean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/lukaszraczylo/agent-collab/internal/cli.version=$(VERSION)
@@ -26,3 +26,9 @@ install: build
 # Runs the tests against the oldest supported git, in a container.
 test-git-floor:
 	scripts/test-git-floor.sh
+
+# Builds the Lean models and audits their axioms. Needs elan and a prebuilt Mathlib cache
+# (`cd lean4 && lake exe cache get`). Never compiles Mathlib.
+lean:
+	cd lean4 && lake build && lake env lean scripts/Axioms.lean
+	lean4/scripts/check_currency.sh

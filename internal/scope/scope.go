@@ -58,6 +58,11 @@ func Overlap(a, b string) bool {
 	return Covers(a, b) || Covers(b, a)
 }
 
+// overlapFolded is Overlap after lower-casing both prefixes. Lean: Collab.Scope.no_clash_disjoint_by.
+func overlapFolded(a, b string) bool {
+	return Overlap(strings.ToLower(a), strings.ToLower(b))
+}
+
 // Allowed reports whether some prefix in some list covers p.
 func Allowed(p string, lists ...[]string) bool {
 	for _, l := range lists {
@@ -70,8 +75,9 @@ func Allowed(p string, lists ...[]string) bool {
 	return false
 }
 
-// Clashes lists every wanted prefix that overlaps a held prefix.
-// Prefixes covered by a shared path never clash. The result is sorted.
+// Clashes lists every wanted prefix that overlaps a held prefix, compared without case.
+// A case-insensitive file system stores Pkg and pkg in one directory. Prefixes covered by a shared path never clash.
+// The result is sorted.
 func Clashes(want []string, held []Claim, shared []string) []Clash {
 	var out []Clash
 	for _, w := range want {
@@ -80,7 +86,7 @@ func Clashes(want []string, held []Claim, shared []string) []Clash {
 		}
 		for _, c := range held {
 			for _, hp := range c.Prefixes {
-				if Allowed(hp, shared) || !Overlap(w, hp) {
+				if Allowed(hp, shared) || !overlapFolded(w, hp) {
 					continue
 				}
 				out = append(out, Clash{Prefix: w, Other: c.Owner, OtherPrefix: hp})
