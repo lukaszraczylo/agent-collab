@@ -189,6 +189,7 @@ Each row is a path that an agent can take. "Blocked at" names the first point th
 | `git stash` | Nothing. | Nothing. | The stash list is shared by all worktrees of the clone. One agent can pop the stash of another. |
 | Manual `git merge` that makes a merge commit on the base | The `pre-merge-commit` hook, on the base branch while a task is live or in strict mode. | Nothing. | Without the hook, `status`, `land` and `doctor` report it. `doctor` marks it `(merge commit)`. |
 | Manual fast-forward onto the base | Nothing. git runs no hook for a fast-forward. | Nothing. | `status`, `land` and `doctor` report the commits. The task stays `active`, and `submit` fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
+| A worktree made outside `collab start` (agent with worktree isolation, `git worktree add`) | The Claude Code worktree hook denies it in an enabled repository, with or without live tasks. | Nothing. Its branch never reaches the queue. | A session without the hook, a detached worktree, and a command hidden in `bash -c`, a script or a variable. A manual merge of that branch is the "Manual `git merge`" row. |
 | A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. `doctor` reports `idle-task` after 24 hours with no commits. |
 | A second clone (CI, a pod, another machine) | Nothing. | Nothing. | The clone shares no state with the first one. |
 
@@ -333,11 +334,12 @@ To release a task without landing it, run `collab abandon <id>`. The worktree an
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
-| `hook pre-write` | Claude Code `PreToolUse` hook. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
+| `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
+| `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [docs/hooks.md](docs/hooks.md). |
 | `version` | Print the version. |
 | `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
-The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --quiet` fail open. On an internal error they print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
+The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree` and `radar --quiet` fail open. On an internal error they print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
 
 ## Exit codes
 

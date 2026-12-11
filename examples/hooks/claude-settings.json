@@ -9,6 +9,15 @@
             "command": "command -v collab >/dev/null 2>&1 && collab hook pre-write || true"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Bash|EnterWorktree",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook pre-worktree || true"
+          }
+        ]
       }
     ]
   }

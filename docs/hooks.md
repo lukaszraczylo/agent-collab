@@ -1,15 +1,16 @@
 # Hooks
 
-Four hooks connect `collab` to your editor tool and to git. All four are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The hooks only warn earlier.
+Five hooks connect `collab` to your editor tool and to git. All five are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The hooks only warn earlier.
 
 | Hook | File | Runs | Does |
 |---|---|---|---|
 | Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope. |
+| Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
 | git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
 | git `pre-merge-commit` | [`examples/hooks/pre-merge-commit`](../examples/hooks/pre-merge-commit) | Before git creates a merge commit | Denies a merge commit on the base branch while a task is live, or always in strict mode. |
 | git `post-commit` | [`examples/hooks/post-commit`](../examples/hooks/post-commit) | After each commit | Prints conflicts between live tasks. |
 
-Each hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
+Each hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
 
 All hooks fail open. On an internal error they print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
 
@@ -26,6 +27,30 @@ If the path is outside the scope, the command exits 0 and prints one JSON line:
 If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has no `file_path`.
 
 The hook covers the Edit and Write tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
+
+### Worktree hook
+
+The second entry runs `collab hook pre-worktree`. It stops a session that makes its own worktrees in a repository that uses `collab`. Such worktrees have no scope, and the merge queue does not see their branches.
+
+It denies three tool calls:
+
+| Tool | Denied call |
+|---|---|
+| Agent (older name: Task) | `isolation` is `worktree`. |
+| EnterWorktree | The call creates a worktree. A call with `path`, which enters an existing worktree, is allowed. |
+| Bash | The command runs `git worktree add` without `--detach`. |
+
+The hook acts when `.collab.yaml` is committed on the base branch of the live tasks, or on the checked-out branch when no task is live. It needs no live task: the first agent of a new batch is denied too.
+
+For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
+
+The deny response, one JSON line:
+
+```json
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"`git worktree add` denied: this repository uses collab; run `collab start <id> --scope <prefix>` and work in the path that it prints; a throwaway `git worktree add --detach` is allowed"}}
+```
+
+The hook is a guard rail. It does not see a command inside `bash -c "..."`, `xargs`, a script file or a shell variable.
 
 ### Install
 
@@ -48,13 +73,22 @@ The complete minimal file:
             "command": "command -v collab >/dev/null 2>&1 && collab hook pre-write || true"
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task|Bash|EnterWorktree",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook pre-worktree || true"
+          }
+        ]
       }
     ]
   }
 }
 ```
 
-The command does nothing when `collab` is not on `PATH`.
+Each command does nothing when `collab` is not on `PATH`. The two entries are independent: install one or both. The worktree hook runs before every Bash call. It starts no git process unless the command holds the word `worktree`.
 
 ### Chain with an existing hook
 
