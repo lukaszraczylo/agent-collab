@@ -64,17 +64,28 @@ func (a *app) checkWriteCmd(ctx context.Context, args []string) int {
 }
 
 func (a *app) checkCommitCmd(ctx context.Context, args []string) int {
-	return a.noArgs("check-commit", args, func() int {
-		d, err := hook.CheckCommit(ctx, a.env.Git, openRegistry, a.env.Dir)
-		if err != nil {
-			return a.warn(err)
-		}
-		if d.Allow {
-			return ExitOK
-		}
-		a.printf(a.env.Stderr, "%s\n", d.Reason)
-		return ExitDenied
-	})
+	fs := a.newFlags("check-commit")
+	merge := fs.Bool("merge", false, "check a merge commit; for the git pre-merge-commit hook")
+	pos, code, ok := parse(fs, args)
+	if !ok {
+		return code
+	}
+	if len(pos) > 0 {
+		return a.usageError("check-commit takes no arguments")
+	}
+	judge := hook.CheckCommit
+	if *merge {
+		judge = hook.CheckMerge
+	}
+	d, err := judge(ctx, a.env.Git, openRegistry, a.env.Dir)
+	if err != nil {
+		return a.warn(err)
+	}
+	if d.Allow {
+		return ExitOK
+	}
+	a.printf(a.env.Stderr, "%s\n", d.Reason)
+	return ExitDenied
 }
 
 func (a *app) hookCmd(ctx context.Context, args []string) int {

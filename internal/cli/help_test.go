@@ -124,7 +124,7 @@ func TestGitVersionGate(t *testing.T) {
 	t.Parallel()
 	h := newCollab(t)
 	stopped := [][]string{
-		{"status"}, {"land"}, {"start", "x", "--scope", "y"}, {"submit"}, {"sync"}, {"abandon", "x"}, {"radar"}, {"doctor"},
+		{"status"}, {"land"}, {"start", "x", "--scope", "y"}, {"submit"}, {"sync"}, {"abandon", "x"}, {"radar"},
 	}
 	for _, args := range stopped {
 		t.Run("old git stops "+args[0], func(t *testing.T) {
@@ -136,6 +136,13 @@ func TestGitVersionGate(t *testing.T) {
 			assert.Empty(t, r.out)
 		})
 	}
+	t.Run("doctor reports old git as a finding", func(t *testing.T) {
+		t.Parallel()
+		old := &versionGit{Runner: h.git, out: "git version 2.42.9"}
+		r := h.withGit(old).base("doctor")
+		assert.Equal(t, cli.ExitIncomplete, r.code, r.err)
+		assert.Contains(t, r.out, "git-version: git: installed git 2.42 is older than the minimum 2.43")
+	})
 	t.Run("floor version passes", func(t *testing.T) {
 		t.Parallel()
 		ok := &versionGit{Runner: h.git, out: "git version 2.43.0"}

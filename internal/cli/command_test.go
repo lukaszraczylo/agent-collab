@@ -331,3 +331,22 @@ func TestExitCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckCommitMerge(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+
+	r := h.base("check-commit", "--merge")
+	assert.Equal(t, cli.ExitOK, r.code, "no live task: "+r.err)
+
+	wt := h.start("live", "pkg/live")
+	r = h.base("check-commit", "--merge")
+	assert.Equal(t, cli.ExitDenied, r.code, r.out+r.err)
+	assert.Contains(t, r.err, "merge denied: merges onto main go through `collab land`")
+
+	r = h.cli(wt, "", "check-commit", "--merge")
+	assert.Equal(t, cli.ExitOK, r.code, "task worktree: "+r.err)
+
+	r = h.base("check-commit", "extra")
+	assert.Equal(t, cli.ExitError, r.code)
+}

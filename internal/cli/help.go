@@ -100,8 +100,9 @@ func commandDocs() map[string]commandDoc {
 			},
 		},
 		"check-commit": {
-			synopsis: "",
+			synopsis: "[--merge]",
 			about: "Git pre-commit hook. It checks the staged paths against the scope of the task of the current directory. " +
+				"With --merge it is the pre-merge-commit hook: it denies a merge commit on the base branch that does not come from `collab land`. " +
 				"It changes nothing on disk and fails open on an internal error.",
 			exits: []exitText{
 				{text: "the commit is allowed, or an internal error occurred (a warning goes to stderr)", code: ExitOK},
@@ -128,9 +129,9 @@ func commandDocs() map[string]commandDoc {
 	}
 }
 
-// versionExempt lists the commands that never check the git version: the hooks must stay fast and fail open.
+// versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.
 func versionExempt(name string) bool {
-	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand}, name)
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand, "doctor"}, name)
 }
 
 // wantsHelp reports whether args ask for help; a "--" ends the search.
