@@ -352,3 +352,62 @@ type runnerFunc func(ctx context.Context, dir string, args ...string) (string, e
 func (f runnerFunc) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	return f(ctx, dir, args...)
 }
+
+func TestRevertGuardRestores(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{}
+	const base = "a\nb\nlegacy()\nc\n"
+
+	t.Run("good core case: the task keeps a line the window removed", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"F": base})
+		a := s.land("refactor: A drops legacy", map[string]string{"F": "a\nb\nc\n"})
+		got := s.run(t, registry.Task{}, cfg, map[string]string{"F": base})
+		require.Len(t, got, 1)
+		assert.Equal(t, "F", got[0].Path)
+		assert.Equal(t, a, got[0].Commit)
+		assert.Equal(t, 3, got[0].Line)
+		assert.Contains(t, got[0].Detail, "re-adds 1 line(s)")
+		assert.Contains(t, got[0].Detail, "refactor: A drops legacy")
+		assert.Len(t, check.Blocking(got), 1)
+	})
+	t.Run("good control: a line that the tip still holds is no hit", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"F": "a\nreturn err\nb\nreturn err\n"})
+		s.land("A", map[string]string{"F": "a\nreturn err\nb\n"})
+		got := s.run(t, registry.Task{}, cfg, map[string]string{"F": "a\nreturn err\nb\nreturn err\n"})
+		assert.Empty(t, got)
+	})
+	t.Run("good control: a line without a letter or digit is no hit", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"F": "a\n})\nb\n"})
+		s.land("A", map[string]string{"F": "a\nb\n"})
+		got := s.run(t, registry.Task{}, cfg, map[string]string{"F": "a\n})\nb\n"})
+		assert.Empty(t, got)
+	})
+	t.Run("good control: a new line that the start did not hold is no hit", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"F": base})
+		s.land("A", map[string]string{"F": "a\nb\nc\n"})
+		got := s.run(t, registry.Task{}, cfg, map[string]string{"F": "a\nb\nc\nfresh()\n"})
+		assert.Empty(t, got)
+	})
+	t.Run("edge waiver accepts the restore", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"F": base})
+		a := s.land("A", map[string]string{"F": "a\nb\nc\n"})
+		task := registry.Task{Supersedes: []registry.Supersede{{Commit: a[:12], Path: "F", Reason: "kept on purpose"}}}
+		got := s.run(t, task, cfg, map[string]string{"F": base})
+		require.Len(t, got, 1)
+		assert.True(t, got[0].Waived)
+		assert.Empty(t, check.Blocking(got))
+	})
+	t.Run("edge generated path is skipped", func(t *testing.T) {
+		t.Parallel()
+		s := newScenario(t, map[string]string{"go.sum": base})
+		s.land("A", map[string]string{"go.sum": "a\nb\nc\n"})
+		gen := &config.Config{Generated: []config.Generated{{Path: "go.sum", Regenerate: "true"}}}
+		got := s.run(t, registry.Task{}, gen, map[string]string{"go.sum": base})
+		assert.Empty(t, got)
+	})
+}

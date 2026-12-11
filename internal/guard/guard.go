@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/diffx"
@@ -130,7 +131,21 @@ func (g guard) fileHits(ctx context.Context, in check.Input, window map[string]s
 	if err != nil {
 		return nil, err
 	}
-	return append(hits, more...), nil
+	hits = append(hits, more...)
+	if f.Deleted || f.Binary || f.Gitlink {
+		return hits, nil
+	}
+	restored, err := g.restoredHits(ctx, in, window, f)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range restored {
+		// A line changed back to its old text is already a line hit of the same commit.
+		if !slices.ContainsFunc(more, func(h check.Finding) bool { return h.Commit == r.Commit }) {
+			hits = append(hits, r)
+		}
+	}
+	return hits, nil
 }
 
 // oldPath is the path the file has at the base tip.
@@ -243,6 +258,93 @@ func (g guard) pathLog(ctx context.Context, in check.Input, path string, extra .
 		return nil, err
 	}
 	return strings.Fields(out), nil
+}
+
+// restoredHits reports lines that the task adds, that the task start held and that the base tip
+// does not: work a window commit removed. A line without a letter or digit is too common to judge.
+// Lean: Collab.Guard.restore_complete and restore_sound.
+func (g guard) restoredHits(ctx context.Context, in check.Input, window map[string]string, f diffx.File) ([]check.Finding, error) {
+	type added struct {
+		text string
+		line int
+	}
+	var candidates []added
+	for _, h := range f.Hunks {
+		for i, text := range h.Added {
+			if judgeable(text) {
+				candidates = append(candidates, added{text: text, line: h.NewStart + i})
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	path := oldPath(f)
+	shas, err := g.pathLog(ctx, in, path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: log %s: %w", Name, path, err)
+	}
+	if len(shas) == 0 {
+		return nil, nil
+	}
+	tip, ok, err := g.blobLines(ctx, in, in.BaseTip, path)
+	if err != nil || !ok {
+		return nil, err
+	}
+	start, ok, err := g.blobLines(ctx, in, in.BaseSHA, path)
+	if err != nil || !ok {
+		return nil, err
+	}
+	count, first := 0, 0
+	for _, c := range candidates {
+		if _, kept := tip[c.text]; kept {
+			continue
+		}
+		if _, held := start[c.text]; !held {
+			continue
+		}
+		if count == 0 {
+			first = c.line
+		}
+		count++
+	}
+	if count == 0 {
+		return nil, nil
+	}
+	sha := shas[0]
+	return []check.Finding{{
+		Check:  Name,
+		Path:   path,
+		Line:   first,
+		Commit: sha,
+		Detail: fmt.Sprintf("re-adds %d line(s) that the window removed, last changed by commit %s %q", count, short(sha), window[sha]),
+	}}, nil
+}
+
+// judgeable reports a line that holds a letter or a digit.
+func judgeable(text string) bool {
+	return strings.IndexFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
+}
+
+// blobLines returns the set of lines of path at rev; ok is false when rev has no such file.
+func (g guard) blobLines(ctx context.Context, in check.Input, rev, path string) (map[string]struct{}, bool, error) {
+	obj := rev + ":" + path
+	listed, err := g.git.Run(ctx, in.Dir, "ls-tree", "--name-only", rev, "--", ":(literal)"+path)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: find %s: %w", Name, obj, err)
+	}
+	if listed == "" {
+		return nil, false, nil
+	}
+	out, err := g.git.Run(ctx, in.Dir, "cat-file", "blob", obj)
+	if err != nil {
+		return nil, false, fmt.Errorf("%s: read %s: %w", Name, obj, err)
+	}
+	lines := map[string]struct{}{}
+	for line := range strings.Lines(out) {
+		lines[strings.TrimSuffix(line, "\n")] = struct{}{}
+	}
+	return lines, true, nil
 }
 
 // resurrected reports a path that the task adds and a window commit deleted.
