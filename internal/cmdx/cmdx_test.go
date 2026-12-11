@@ -2,6 +2,12 @@ package cmdx_test
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -82,4 +88,36 @@ func TestShRunInterrupted(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 137, res.Code)
 	})
+}
+
+func TestShRunCancelKillsChildren(t *testing.T) {
+	t.Parallel()
+	const deadline = 5 * time.Second
+	root, rootErr := os.OpenRoot(t.TempDir())
+	require.NoError(t, rootErr)
+	t.Cleanup(func() { _ = root.Close() })
+	pidFile := filepath.Join(root.Name(), "child.pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	go func() {
+		defer cancel()
+		for end := time.Now().Add(deadline); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if b, err := root.ReadFile("child.pid"); err == nil && strings.HasSuffix(string(b), "\n") {
+				return
+			}
+		}
+	}()
+	_, err := cmdx.Sh{Env: []string{"PIDFILE=" + pidFile}}.Run(ctx, t.TempDir(), `sleep 30 & echo $! > "$PIDFILE.tmp" && mv "$PIDFILE.tmp" "$PIDFILE"; wait`)
+	require.ErrorIs(t, err, context.Canceled)
+
+	b, readErr := root.ReadFile("child.pid")
+	require.NoError(t, readErr)
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, convErr)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	require.Eventually(t, func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	}, deadline, 20*time.Millisecond, "child %d still running after Run returned", pid)
 }

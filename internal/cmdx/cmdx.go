@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"syscall"
 	"time"
 )
 
 // killGrace bounds the wait for output pipes that a cancelled command's children keep open.
 const killGrace = time.Second
+
+// groupPoll is the interval at which Run checks that a cancelled command's process group has exited.
+const groupPoll = 10 * time.Millisecond
 
 // Result is the outcome of a command that started.
 type Result struct {
@@ -37,8 +41,12 @@ func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), s.Env...)
 	cmd.WaitDelay = killGrace
+	// The shell leads its own group, so a signal to the group reaches every child.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
 	out, err := cmd.CombinedOutput()
 	if ctxErr := ctx.Err(); ctxErr != nil {
+		reapGroup(cmd.Process.Pid)
 		return Result{Output: string(out), Code: -1}, fmt.Errorf("run %q: %w", command, ctxErr)
 	}
 	if err == nil {
@@ -51,4 +59,21 @@ func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
 		return Result{Output: string(out), Code: exit.ExitCode()}, nil
 	}
 	return Result{}, fmt.Errorf("run %q: %w", command, err)
+}
+
+func signalGroup(pgid int, sig syscall.Signal) error {
+	if err := syscall.Kill(-pgid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return err
+	}
+	return nil
+}
+
+// reapGroup gives the group killGrace to exit after SIGTERM, then sends SIGKILL.
+func reapGroup(pgid int) {
+	for end := time.Now().Add(killGrace); time.Now().Before(end); time.Sleep(groupPoll) {
+		if errors.Is(syscall.Kill(-pgid, 0), syscall.ESRCH) {
+			return
+		}
+	}
+	_ = signalGroup(pgid, syscall.SIGKILL)
 }
