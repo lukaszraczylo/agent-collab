@@ -46,7 +46,10 @@ func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
 	out, err := cmd.CombinedOutput()
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		reapGroup(cmd.Process.Pid)
+		// A context that ends before the start leaves no process to reap.
+		if cmd.Process != nil {
+			reapGroup(cmd.Process.Pid)
+		}
 		return Result{Output: string(out), Code: -1}, fmt.Errorf("run %q: %w", command, ctxErr)
 	}
 	if err == nil {

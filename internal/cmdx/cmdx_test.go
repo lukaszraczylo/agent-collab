@@ -70,6 +70,14 @@ func TestShRunInterrupted(t *testing.T) {
 		require.ErrorIs(t, err, context.Canceled)
 		assert.NotEqual(t, 0, res.Code)
 	})
+	t.Run("bad context cancelled before the start is an error", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		res, err := cmdx.Sh{}.Run(ctx, t.TempDir(), "true")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NotEqual(t, 0, res.Code)
+	})
 	t.Run("bad expired deadline is an error", func(t *testing.T) {
 		t.Parallel()
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
