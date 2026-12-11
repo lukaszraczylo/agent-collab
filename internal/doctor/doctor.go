@@ -20,15 +20,21 @@ import (
 
 // Finding kinds, in report order.
 const (
-	KindWorktreeMissing = "worktree-missing"
-	KindBranchMissing   = "branch-missing"
-	KindBaseMissing     = "base-missing"
-	KindOrphanBranch    = "orphan-branch"
-	KindOrphanWorktree  = "orphan-worktree"
-	KindLandLeftover    = "land-leftover"
-	KindRatchetLeftover = "ratchet-leftover"
-	KindRatchetCache    = "ratchet-cache"
-	KindIdleTask        = "idle-task"
+	KindGitVersion         = "git-version"
+	KindRegistryMissing    = "registry-missing"
+	KindTaskUnreadable     = "task-unreadable"
+	KindWorktreeMissing    = "worktree-missing"
+	KindBranchMissing      = "branch-missing"
+	KindBaseMissing        = "base-missing"
+	KindOrphanBranch       = "orphan-branch"
+	KindOrphanWorktree     = "orphan-worktree"
+	KindLandingInterrupted = "landing-interrupted"
+	KindUnjournalled       = "unjournalled-commit"
+	KindHookInactive       = "hook-inactive"
+	KindLandLeftover       = "land-leftover"
+	KindRatchetLeftover    = "ratchet-leftover"
+	KindRatchetCache       = "ratchet-cache"
+	KindIdleTask           = "idle-task"
 )
 
 const (
@@ -49,7 +55,9 @@ const (
 )
 
 var kindOrder = []string{
+	KindGitVersion, KindRegistryMissing, KindTaskUnreadable,
 	KindWorktreeMissing, KindBranchMissing, KindBaseMissing, KindOrphanBranch, KindOrphanWorktree,
+	KindLandingInterrupted, KindUnjournalled, KindHookInactive,
 	KindLandLeftover, KindRatchetLeftover, KindRatchetCache, KindIdleTask,
 }
 
@@ -66,12 +74,18 @@ func WithClock(now func() time.Time) Option {
 	return func(i *inspector) { i.now = now }
 }
 
+// WithBase names the base branch that the opt-in and hook checks read when no live task pins one.
+func WithBase(branch string) Option {
+	return func(i *inspector) { i.base = branch }
+}
+
 type inspector struct {
 	git      gitx.Runner
 	reg      registry.Registry
 	now      func() time.Time
-	repo     gitx.Repo
 	branches map[string]bool
+	base     string
+	repo     gitx.Repo
 	findings []Finding
 }
 
@@ -85,10 +99,14 @@ func Inspect(ctx context.Context, git gitx.Runner, reg registry.Registry, repo g
 	for _, o := range opts {
 		o(i)
 	}
-	tasks, err := reg.List()
+	tasks, unreadable, err := reg.Scan()
 	if err != nil {
-		return nil, fmt.Errorf("list tasks: %w", err)
+		return nil, fmt.Errorf("scan tasks: %w", err)
 	}
+	if err := i.checkGitVersion(ctx); err != nil {
+		return nil, err
+	}
+	i.checkUnreadable(unreadable)
 	if i.branches, err = i.agentBranches(ctx); err != nil {
 		return nil, err
 	}
@@ -105,15 +123,14 @@ func Inspect(ctx context.Context, git gitx.Runner, reg registry.Registry, repo g
 			}
 		}
 	}
-	for b := range i.branches {
-		if !live[b] {
-			i.add(KindOrphanBranch, b, "agent branch has no live task")
-		}
+	agentTrees := agentWorktrees(trees)
+	if len(tasks) == 0 && len(unreadable) == 0 && (len(i.branches) > 0 || len(agentTrees) > 0) {
+		i.addRegistryMissing(len(agentTrees))
+	} else {
+		i.addOrphans(agentTrees, live)
 	}
-	for _, w := range trees {
-		if strings.HasPrefix(w.branch, agentPrefix) && !live[w.branch] {
-			i.add(KindOrphanWorktree, w.path, "worktree on "+w.branch+" has no live task")
-		}
+	if err := i.checkJournal(ctx, tasks); err != nil {
+		return nil, err
 	}
 	if err := i.checkDirs(); err != nil {
 		return nil, err
@@ -125,6 +142,29 @@ func Inspect(ctx context.Context, git gitx.Runner, reg registry.Registry, repo g
 		)
 	})
 	return i.findings, nil
+}
+
+func agentWorktrees(trees []worktree) []worktree {
+	var out []worktree
+	for _, w := range trees {
+		if strings.HasPrefix(w.branch, agentPrefix) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func (i *inspector) addOrphans(trees []worktree, live map[string]bool) {
+	for b := range i.branches {
+		if !live[b] {
+			i.add(KindOrphanBranch, b, "agent branch has no live task")
+		}
+	}
+	for _, w := range trees {
+		if !live[w.branch] {
+			i.add(KindOrphanWorktree, w.path, "worktree on "+w.branch+" has no live task")
+		}
+	}
 }
 
 func (i *inspector) add(kind, subject, detail string) {
@@ -288,6 +328,19 @@ func Remedy(f Finding) string {
 		return "git worktree remove " + q
 	case KindLandLeftover, KindRatchetLeftover:
 		return "rm -rf " + q + " && git worktree prune"
+	case KindGitVersion:
+		return "install git " + gitx.MinVersion().String() + " or later"
+	case KindRegistryMissing:
+		return "the registry under " + f.Subject + " is gone and the worktrees may hold unlanded work; " +
+			"check each with `git -C <path> status` and `git log <base>..<branch>` before you remove anything"
+	case KindTaskUnreadable:
+		return "repair or remove " + q
+	case KindLandingInterrupted:
+		return "collab land"
+	case KindUnjournalled:
+		return "inspect with `git show " + f.Subject + "`; the commit skipped the landing checks"
+	case KindHookInactive:
+		return "see docs/hooks.md"
 	case KindRatchetCache:
 		return "rm -rf " + q
 	default:

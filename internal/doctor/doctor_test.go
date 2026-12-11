@@ -36,7 +36,29 @@ func newFixture(t *testing.T) *fixture {
 	r.Commit("enable collab", ".collab.yaml")
 	repo, err := gitx.Discover(context.Background(), r.Git, r.Dir)
 	require.NoError(t, err)
-	return &fixture{Repo: r, reg: registry.NewFS(repo.CommonDir), repo: repo}
+	f := &fixture{Repo: r, reg: registry.NewFS(repo.CommonDir), repo: repo}
+	f.writeHook(t, hookScript, execMode)
+	return f
+}
+
+const (
+	hookScript = "#!/bin/sh\n# collab check-commit\n"
+	execMode   = 0o700
+)
+
+func (f *fixture) hookFile() string { return filepath.Join(f.repo.CommonDir, "hooks", "pre-commit") }
+
+func (f *fixture) writeHook(t *testing.T, content string, mode os.FileMode) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(f.hookFile()), dirMode))
+	require.NoError(t, os.WriteFile(f.hookFile(), []byte(content), fileMode))
+	require.NoError(t, os.Chmod(f.hookFile(), mode)) // #nosec G302 -- the hook must be executable
+}
+
+// record stores a finished task, so the registry is not empty.
+func (f *fixture) record(t *testing.T, id string) {
+	t.Helper()
+	require.NoError(t, f.reg.Put(registry.Task{ID: id, State: registry.StateLanded, Base: "main", Branch: registry.BranchFor(id)}))
 }
 
 func (f *fixture) start(t *testing.T, id string) registry.Task {
@@ -103,9 +125,12 @@ func TestInspectFindings(t *testing.T) {
 			want: []string{doctor.KindWorktreeMissing, doctor.KindBranchMissing},
 		},
 		{
-			name:  "agent branch without task",
-			setup: func(t *testing.T, f *fixture) { f.Run("branch", "agent/ghost") },
-			want:  []string{doctor.KindOrphanBranch},
+			name: "agent branch without task",
+			setup: func(t *testing.T, f *fixture) {
+				f.record(t, "old")
+				f.Run("branch", "agent/ghost")
+			},
+			want: []string{doctor.KindOrphanBranch},
 		},
 		{
 			name: "abandoned task keeps worktree and branch",
@@ -205,6 +230,7 @@ func TestInspectIdleTask(t *testing.T) {
 func TestInspectOrderIsDeterministic(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
+	f.record(t, "old")
 	f.Run("branch", "agent/zz")
 	f.Run("branch", "agent/aa")
 	require.NoError(t, os.MkdirAll(filepath.Join(f.repo.CommonDir, "collab", "land", "t"), dirMode))
@@ -253,7 +279,8 @@ func TestInspectIdleTaskAfterSyncOnly(t *testing.T) {
 
 	got := f.inspect(t, doctor.WithClock(func() time.Time { return tk.CreatedAt.Add(25 * time.Hour) }))
 
-	require.Equal(t, []string{doctor.KindIdleTask}, kinds(got), "a task that only synced has no commits of its own")
+	require.Equal(t, []string{doctor.KindUnjournalled, doctor.KindIdleTask}, kinds(got),
+		"a task that only synced has no commits of its own; the direct base commit is reported")
 }
 
 func TestInspectBaseMissing(t *testing.T) {

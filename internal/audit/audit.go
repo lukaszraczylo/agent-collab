@@ -23,6 +23,9 @@ const (
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 
+// ValidSHA reports whether s is a full lowercase object name, safe to pass to git as a revision.
+func ValidSHA(s string) bool { return shaPattern.MatchString(s) }
+
 // Commit is a first-parent commit on the base branch that no landing recorded.
 type Commit struct {
 	SHA     string `json:"sha"`
@@ -36,7 +39,7 @@ type Commit struct {
 func Unjournalled(ctx context.Context, git gitx.Runner, dir string, tasks []registry.Task, entries []registry.Entry) ([]Commit, error) {
 	a := &auditor{git: git, dir: dir, journalled: journalledRanges(entries), seen: map[string]bool{}}
 	for _, t := range tasks {
-		if !t.State.Live() || t.Base == "" || !shaPattern.MatchString(t.BaseSHA) {
+		if !t.State.Live() || t.Base == "" || !ValidSHA(t.BaseSHA) {
 			continue
 		}
 		if err := a.task(ctx, t); err != nil {
@@ -131,7 +134,7 @@ func journalledRanges(entries []registry.Entry) []span {
 			continue
 		}
 		s := span{from: e.Fields[queue.FieldBaseBefore], to: e.Fields[queue.FieldHead]}
-		if s.from == s.to || !shaPattern.MatchString(s.from) || !shaPattern.MatchString(s.to) || seen[s] {
+		if s.from == s.to || !ValidSHA(s.from) || !ValidSHA(s.to) || seen[s] {
 			continue
 		}
 		seen[s] = true
