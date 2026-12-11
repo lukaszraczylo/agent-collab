@@ -158,8 +158,9 @@ func normalise(out string, roots ...string) string {
 	return strings.NewReplacer(pairs...).Replace(out)
 }
 
-// position matches the line and column that tools print after a file name.
-var position = regexp.MustCompile(`([^\s:]+\.[A-Za-z0-9]+):\d+(?::\d+)?`)
+// position matches the line and column that tools print after a file name, with or without an
+// extension (Makefile:12). Lean: Collab.Ratchet.newLines_count needs keys without positions.
+var position = regexp.MustCompile(`([^\s:]+):\d+(?::\d+)?`)
 
 // dropPositions removes line and column numbers, because an edit above a finding moves it.
 func dropPositions(out string) string {
