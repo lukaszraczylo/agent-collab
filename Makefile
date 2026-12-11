@@ -1,4 +1,4 @@
-.PHONY: build test lint check
+.PHONY: build install test lint check
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/lukaszraczylo/agent-collab/internal/cli.version=$(VERSION)
@@ -14,3 +14,6 @@ lint:
 	gosec -quiet -tests ./...
 
 check: test lint
+
+install: build
+	install -m 0755 bin/collab $(shell go env GOBIN)/collab
