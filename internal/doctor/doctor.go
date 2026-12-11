@@ -1,0 +1,283 @@
+// Package doctor reports leftovers of tasks, worktrees and branches. It removes nothing.
+package doctor
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+// Finding kinds, in report order.
+const (
+	KindWorktreeMissing = "worktree-missing"
+	KindBranchMissing   = "branch-missing"
+	KindOrphanBranch    = "orphan-branch"
+	KindOrphanWorktree  = "orphan-worktree"
+	KindLandLeftover    = "land-leftover"
+	KindRatchetLeftover = "ratchet-leftover"
+	KindRatchetCache    = "ratchet-cache"
+	KindIdleTask        = "idle-task"
+)
+
+const (
+	// MaxCacheFiles is the ratchet cache size above which doctor reports it.
+	MaxCacheFiles = 50
+	// IdleAfter is the age after which a live task without commits is reported.
+	IdleAfter = 24 * time.Hour
+
+	collabDir    = "collab"
+	landDir      = "land"
+	ratchetDir   = "ratchet"
+	cacheDir     = "cache"
+	headsPrefix  = "refs/heads/"
+	agentPrefix  = "agent/"
+	porcWorktree = "worktree "
+	porcBranch   = "branch "
+	refSep       = "\n"
+)
+
+var kindOrder = []string{
+	KindWorktreeMissing, KindBranchMissing, KindOrphanBranch, KindOrphanWorktree,
+	KindLandLeftover, KindRatchetLeftover, KindRatchetCache, KindIdleTask,
+}
+
+// Finding is one leftover. Subject names it: a task id, a branch, or a path.
+type Finding struct {
+	Kind, Subject, Detail string
+}
+
+// Option adjusts Inspect.
+type Option func(*inspector)
+
+// WithClock sets the clock that ages task records; the default is time.Now.
+func WithClock(now func() time.Time) Option {
+	return func(i *inspector) { i.now = now }
+}
+
+type inspector struct {
+	git      gitx.Runner
+	reg      registry.Registry
+	now      func() time.Time
+	repo     gitx.Repo
+	branches map[string]bool
+	findings []Finding
+}
+
+type worktree struct {
+	path, branch string
+}
+
+// Inspect lists leftovers in the clone. The result is ordered by kind, then subject.
+func Inspect(ctx context.Context, git gitx.Runner, reg registry.Registry, repo gitx.Repo, opts ...Option) ([]Finding, error) {
+	i := &inspector{git: git, reg: reg, repo: repo, now: time.Now}
+	for _, o := range opts {
+		o(i)
+	}
+	tasks, err := reg.List()
+	if err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
+	if i.branches, err = i.agentBranches(ctx); err != nil {
+		return nil, err
+	}
+	trees, err := i.worktrees(ctx)
+	if err != nil {
+		return nil, err
+	}
+	live := map[string]bool{}
+	for _, t := range tasks {
+		if t.State.Live() {
+			live[branchOf(t)] = true
+			if err := i.checkTask(ctx, t); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for b := range i.branches {
+		if !live[b] {
+			i.add(KindOrphanBranch, b, "agent branch has no live task")
+		}
+	}
+	for _, w := range trees {
+		if strings.HasPrefix(w.branch, agentPrefix) && !live[w.branch] {
+			i.add(KindOrphanWorktree, w.path, "worktree on "+w.branch+" has no live task")
+		}
+	}
+	if err := i.checkDirs(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(i.findings, func(a, b Finding) int {
+		return cmp.Or(
+			cmp.Compare(slices.Index(kindOrder, a.Kind), slices.Index(kindOrder, b.Kind)),
+			cmp.Compare(a.Subject, b.Subject),
+		)
+	})
+	return i.findings, nil
+}
+
+func (i *inspector) add(kind, subject, detail string) {
+	i.findings = append(i.findings, Finding{Kind: kind, Subject: subject, Detail: detail})
+}
+
+func branchOf(t registry.Task) string {
+	if t.Branch != "" {
+		return t.Branch
+	}
+	return registry.BranchFor(t.ID)
+}
+
+func (i *inspector) agentBranches(ctx context.Context) (map[string]bool, error) {
+	out, err := i.git.Run(ctx, i.repo.CommonDir, "for-each-ref", "--format=%(refname)", headsPrefix+agentPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("list agent branches: %w", err)
+	}
+	set := map[string]bool{}
+	for ref := range strings.SplitSeq(out, refSep) {
+		if ref != "" {
+			set[strings.TrimPrefix(ref, headsPrefix)] = true
+		}
+	}
+	return set, nil
+}
+
+func (i *inspector) worktrees(ctx context.Context) ([]worktree, error) {
+	out, err := i.git.Run(ctx, i.repo.CommonDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, fmt.Errorf("list worktrees: %w", err)
+	}
+	var trees []worktree
+	for line := range strings.SplitSeq(out, refSep) {
+		switch {
+		case strings.HasPrefix(line, porcWorktree):
+			trees = append(trees, worktree{path: strings.TrimPrefix(line, porcWorktree)})
+		case strings.HasPrefix(line, porcBranch) && len(trees) > 0:
+			trees[len(trees)-1].branch = strings.TrimPrefix(strings.TrimPrefix(line, porcBranch), headsPrefix)
+		}
+	}
+	return trees, nil
+}
+
+func (i *inspector) checkTask(ctx context.Context, t registry.Task) error {
+	if _, err := os.Stat(t.Worktree); t.Worktree == "" || errors.Is(err, fs.ErrNotExist) {
+		i.add(KindWorktreeMissing, t.ID, "worktree directory "+t.Worktree+" does not exist")
+	} else if err != nil {
+		return fmt.Errorf("check worktree of %s: %w", t.ID, err)
+	}
+	branch := branchOf(t)
+	if !i.branches[branch] {
+		i.add(KindBranchMissing, t.ID, "branch "+branch+" does not exist")
+		return nil
+	}
+	return i.checkIdle(ctx, t, branch)
+}
+
+func (i *inspector) checkIdle(ctx context.Context, t registry.Task, branch string) error {
+	if t.BaseSHA == "" || i.now().Sub(t.CreatedAt) <= IdleAfter {
+		return nil
+	}
+	out, err := i.git.Run(ctx, i.repo.CommonDir, "rev-list", "--count", t.BaseSHA+".."+headsPrefix+branch)
+	if err != nil {
+		return fmt.Errorf("count commits of %s: %w", t.ID, err)
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		return fmt.Errorf("parse commit count of %s: %w", t.ID, err)
+	}
+	if n == 0 {
+		i.add(KindIdleTask, t.ID, "no commits since "+t.CreatedAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+func (i *inspector) checkDirs() error {
+	root := filepath.Join(i.repo.CommonDir, collabDir)
+	if err := i.leftovers(filepath.Join(root, landDir), KindLandLeftover, "left by a landing"); err != nil {
+		return err
+	}
+	ratchet := filepath.Join(root, ratchetDir)
+	if err := i.leftovers(ratchet, KindRatchetLeftover, "left by a ratchet run"); err != nil {
+		return err
+	}
+	return i.checkCache(filepath.Join(ratchet, cacheDir))
+}
+
+func (i *inspector) leftovers(dir, kind, detail string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	for _, e := range entries {
+		if e.IsDir() && e.Name() != cacheDir {
+			i.add(kind, filepath.Join(dir, e.Name()), "directory "+detail)
+		}
+	}
+	return nil
+}
+
+func (i *inspector) checkCache(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", dir, err)
+	}
+	var files int
+	var size int64
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("stat %s: %w", e.Name(), err)
+		}
+		files++
+		size += info.Size()
+	}
+	if files > MaxCacheFiles {
+		i.add(KindRatchetCache, dir, fmt.Sprintf("%d files, %d bytes", files, size))
+	}
+	return nil
+}
+
+// Remedy returns the command an operator can run to clear f, or "" for an unknown kind.
+// Doctor never runs it.
+func Remedy(f Finding) string {
+	q := shellQuote(f.Subject)
+	switch f.Kind {
+	case KindWorktreeMissing, KindBranchMissing, KindIdleTask:
+		return "collab abandon " + f.Subject
+	case KindOrphanBranch:
+		return "git branch -d " + q
+	case KindOrphanWorktree:
+		return "git worktree remove " + q
+	case KindLandLeftover, KindRatchetLeftover:
+		return "rm -rf " + q + " && git worktree prune"
+	case KindRatchetCache:
+		return "rm -rf " + q
+	default:
+		return ""
+	}
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}

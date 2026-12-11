@@ -1,4 +1,10 @@
-.PHONY: test lint check
+.PHONY: build test lint check
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+LDFLAGS := -X github.com/lukaszraczylo/agent-collab/internal/cli.version=$(VERSION)
+
+build:
+	go build -ldflags '$(LDFLAGS)' -o bin/collab ./cmd/collab
 
 test:
 	go test -race ./...

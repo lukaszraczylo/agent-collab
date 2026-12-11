@@ -1,0 +1,266 @@
+// Package cli implements the collab command line on top of the logic packages.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
+	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+// Exit codes of Run.
+const (
+	ExitOK         = 0
+	ExitError      = 1
+	ExitDenied     = 2
+	ExitIncomplete = 3
+)
+
+const (
+	errPrefix   = "collab: "
+	warnPrefix  = "collab: warning: "
+	lineJoin    = "; "
+	shortSHALen = 8
+	enableHint  = "this repository has no " + config.FileName + "; commit a " + config.FileName + " to the base branch to enable collab"
+)
+
+// version is set with -ldflags -X; it is the one package-global variable.
+var version = "dev"
+
+// Env holds everything Run needs from the process, so tests can run the CLI in-process.
+type Env struct {
+	Git    gitx.Runner
+	Sh     cmdx.Runner
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// Getenv reads one environment variable.
+	Getenv func(string) string
+	// Now supplies timestamps.
+	Now func() time.Time
+	// Dir is the working directory.
+	Dir string
+}
+
+type app struct {
+	env Env
+}
+
+type handler func(a *app, ctx context.Context, args []string) int
+
+// Run executes one collab command line and returns the process exit code.
+func Run(ctx context.Context, env Env, args []string) int {
+	a := &app{env: env.withDefaults()}
+	if len(args) == 0 {
+		return a.help(a.env.Stdout)
+	}
+	name, rest := args[0], args[1:]
+	switch name {
+	case "help", "-h", "--help":
+		return a.help(a.env.Stdout)
+	}
+	h, ok := commands()[name]
+	if !ok {
+		a.printf(a.env.Stderr, errPrefix+"unknown command %q\n", name)
+		a.help(a.env.Stderr)
+		return ExitError
+	}
+	return h(a, ctx, rest)
+}
+
+func (e Env) withDefaults() Env {
+	if e.Stdin == nil {
+		e.Stdin = strings.NewReader("")
+	}
+	if e.Stdout == nil {
+		e.Stdout = io.Discard
+	}
+	if e.Stderr == nil {
+		e.Stderr = io.Discard
+	}
+	if e.Getenv == nil {
+		e.Getenv = func(string) string { return "" }
+	}
+	if e.Now == nil {
+		e.Now = time.Now
+	}
+	return e
+}
+
+func commands() map[string]handler {
+	return map[string]handler{
+		"start":        (*app).startCmd,
+		"submit":       (*app).submitCmd,
+		"sync":         (*app).syncCmd,
+		"abandon":      (*app).abandonCmd,
+		"land":         (*app).landCmd,
+		"status":       (*app).statusCmd,
+		"radar":        (*app).radarCmd,
+		"doctor":       (*app).doctorCmd,
+		"check-write":  (*app).checkWriteCmd,
+		"check-commit": (*app).checkCommitCmd,
+		"hook":         (*app).hookCmd,
+		"version":      (*app).versionCmd,
+	}
+}
+
+const usageText = `usage: collab <command> [arguments]
+
+Commands:
+  start <id> --scope <prefix> [--scope ...] [--owner <name>]
+                          claim a scope and create a worktree; prints its path
+  submit [<id>] [--supersedes <sha>:<path> ... --reason <text>]
+                          queue the task for landing
+  sync [<id>]             rebase the task onto the base branch
+  abandon <id>            release the scope of a task
+  land [--wait]           land the queued tasks on the base branch
+  status [--json] [--all] list tasks and the queue
+  radar [--quiet]         list conflicts between live tasks
+  doctor                  list leftovers and the command that clears each
+  check-write <path>      editor hook: exit 2 when the write is denied
+  check-commit            git hook: exit 2 when the commit is denied
+  hook pre-write          Claude Code PreToolUse hook; reads JSON on stdin
+  version                 print the version
+  help                    print this text
+
+Exit codes: 0 ok, 1 error, 2 denied by a hook check, 3 incomplete.
+`
+
+func (a *app) help(w io.Writer) int {
+	a.printf(w, "%s", usageText)
+	return ExitOK
+}
+
+func (a *app) versionCmd(_ context.Context, args []string) int {
+	return a.noArgs("version", args, func() int {
+		a.printf(a.env.Stdout, "%s\n", version)
+		return ExitOK
+	})
+}
+
+func (a *app) noArgs(name string, args []string, fn func() int) int {
+	if len(args) > 0 {
+		return a.usageError("%s takes no arguments", name)
+	}
+	return fn()
+}
+
+// printf writes to w. A failed write to the process streams has no recovery, so it is dropped.
+func (a *app) printf(w io.Writer, format string, v ...any) {
+	_, _ = fmt.Fprintf(w, format, v...)
+}
+
+func (a *app) usageError(format string, v ...any) int {
+	a.printf(a.env.Stderr, errPrefix+format+"\n", v...)
+	return ExitError
+}
+
+// fail prints err as one line and returns ExitError.
+func (a *app) fail(err error) int {
+	msg := oneLine(err.Error())
+	if errors.Is(err, config.ErrNotEnabled) {
+		msg += " (" + enableHint + ")"
+	}
+	a.printf(a.env.Stderr, "%s%s\n", errPrefix, msg)
+	return ExitError
+}
+
+// warn prints a warning for a hook-facing command that fails open.
+func (a *app) warn(err error) int {
+	a.printf(a.env.Stderr, "%s%s\n", warnPrefix, oneLine(err.Error()))
+	return ExitOK
+}
+
+func oneLine(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' })
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, lineJoin)
+}
+
+func short(sha string) string {
+	if len(sha) > shortSHALen {
+		return sha[:shortSHALen]
+	}
+	return sha
+}
+
+// stringList is a repeatable string flag.
+type stringList []string
+
+func (s *stringList) String() string { return strings.Join(*s, ",") }
+
+func (s *stringList) Set(v string) error {
+	*s = append(*s, v)
+	return nil
+}
+
+// newFlags returns a flag set that reports to Stderr and prints a one-line synopsis.
+func (a *app) newFlags(name, synopsis string) *flag.FlagSet {
+	fs := flag.NewFlagSet("collab "+name, flag.ContinueOnError)
+	fs.SetOutput(a.env.Stderr)
+	fs.Usage = func() { a.printf(a.env.Stderr, "usage: collab %s %s\n", name, synopsis) }
+	return fs
+}
+
+// parse reads flags that can follow positional arguments, and returns the positional ones.
+// ok is false when the caller must return code.
+func parse(fs *flag.FlagSet, args []string) (pos []string, code int, ok bool) {
+	rest := args
+	for len(rest) > 0 {
+		if rest[0] == "--" {
+			return append(pos, rest[1:]...), ExitOK, true
+		}
+		if err := fs.Parse(rest); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, ExitOK, false
+			}
+			return nil, ExitError, false
+		}
+		if fs.NArg() == 0 {
+			break
+		}
+		pos = append(pos, fs.Arg(0))
+		rest = fs.Args()[1:]
+	}
+	return pos, ExitOK, true
+}
+
+// session is the repository context of a command that needs collab enabled.
+type session struct {
+	cfg  *config.Config
+	reg  *registry.FS
+	repo gitx.Repo
+}
+
+func (a *app) open(ctx context.Context) (session, error) {
+	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return session{}, fmt.Errorf("locate repository: %w", err)
+	}
+	var cfg *config.Config
+	if repo.Top != "" {
+		cfg, err = config.LoadFile(repo.Top)
+	} else {
+		cfg, err = config.LoadRef(ctx, a.env.Git, repo.CommonDir, "HEAD")
+	}
+	if err != nil {
+		return session{}, fmt.Errorf("load config: %w", err)
+	}
+	return session{repo: repo, cfg: cfg, reg: a.registry(repo.CommonDir)}, nil
+}
+
+func (a *app) registry(commonDir string) *registry.FS {
+	reg := registry.NewFS(commonDir)
+	reg.Now = a.env.Now
+	return reg
+}

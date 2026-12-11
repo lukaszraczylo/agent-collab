@@ -1,0 +1,332 @@
+package cli_test
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lukaszraczylo/agent-collab/internal/cli"
+)
+
+func hookInput(path string) string {
+	data, err := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"tool_name":       "Edit",
+		"tool_input":      map[string]any{"file_path": path, "old_string": "a", "new_string": "b"},
+	})
+	if err != nil {
+		panic(err) // the input is a fixed map of strings
+	}
+	return string(data)
+}
+
+func TestHookPreWrite(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+	inScope := filepath.Join(wt, "pkg", "a", "x.go")
+	outOfScope := filepath.Join(wt, "other", "x.go")
+	baseFile := filepath.Join(h.repo.Dir, "pkg", "a", "x.go")
+
+	t.Run("deny prints the PreToolUse deny response", func(t *testing.T) {
+		t.Parallel()
+		for _, path := range []string{outOfScope, baseFile} {
+			r := h.cli(h.repo.Dir, hookInput(path), "hook", "pre-write")
+			assert.Equal(t, cli.ExitOK, r.code, r.err)
+			assert.Empty(t, r.err)
+			var got struct {
+				HookSpecificOutput map[string]string `json:"hookSpecificOutput"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r.out), &got), r.out)
+			assert.Equal(t, "PreToolUse", got.HookSpecificOutput["hookEventName"])
+			assert.Equal(t, "deny", got.HookSpecificOutput["permissionDecision"])
+			assert.NotEmpty(t, got.HookSpecificOutput["permissionDecisionReason"])
+			assert.Len(t, got.HookSpecificOutput, 3)
+		}
+	})
+	t.Run("allow prints nothing", func(t *testing.T) {
+		t.Parallel()
+		r := h.cli(wt, hookInput(inScope), "hook", "pre-write")
+		assert.Equal(t, cli.ExitOK, r.code)
+		assert.Empty(t, r.out)
+		assert.Empty(t, r.err)
+	})
+	t.Run("missing path or bad input prints nothing", func(t *testing.T) {
+		t.Parallel()
+		for _, stdin := range []string{"", "not json", "{}", `{"tool_input":{}}`, `{"tool_input":"x"}`} {
+			r := h.cli(h.repo.Dir, stdin, "hook", "pre-write")
+			assert.Equal(t, cli.ExitOK, r.code, stdin)
+			assert.Empty(t, r.out, stdin)
+			assert.Empty(t, r.err, stdin)
+		}
+	})
+}
+
+func TestCheckWriteAndCommit(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+
+	t.Run("write denied exits 2 with the reason", func(t *testing.T) {
+		t.Parallel()
+		r := h.cli(wt, "", "check-write", "other/x.go")
+		assert.Equal(t, cli.ExitDenied, r.code)
+		assert.Contains(t, r.err, "other/x.go")
+		assert.Empty(t, r.out)
+	})
+	t.Run("relative path in scope is allowed", func(t *testing.T) {
+		t.Parallel()
+		r := h.cli(wt, "", "check-write", "pkg/a/x.go")
+		assert.Equal(t, cli.ExitOK, r.code, r.err)
+	})
+	t.Run("commit outside scope is denied", func(t *testing.T) {
+		t.Parallel()
+		h2 := newCollab(t)
+		wt2 := h2.start("a", "pkg/a")
+		require.NoError(t, os.MkdirAll(filepath.Join(wt2, "other"), dirMode))
+		require.NoError(t, os.WriteFile(filepath.Join(wt2, "other", "x.txt"), []byte("x"), fileMode))
+		h2.gitIn(wt2, "add", "other/x.txt")
+		r := h2.cli(wt2, "", "check-commit")
+		assert.Equal(t, cli.ExitDenied, r.code, r.out+r.err)
+		assert.Contains(t, r.err, "other/x.txt")
+	})
+}
+
+func TestHooksFailOpenOnBrokenConfig(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	require.NoError(t, os.WriteFile(filepath.Join(h.repo.Dir, ".collab.yaml"), []byte("base: [\n"), fileMode))
+	file := filepath.Join(h.repo.Dir, "README.md")
+	tests := []struct {
+		name   string
+		stdin  string
+		args   []string
+		silent bool
+	}{
+		{name: "check-write", args: []string{"check-write", file}},
+		{name: "check-commit", args: []string{"check-commit"}},
+		{name: "hook pre-write", stdin: hookInput(file), args: []string{"hook", "pre-write"}},
+		{name: "radar quiet", args: []string{"radar", "--quiet"}, silent: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := h.cli(h.repo.Dir, tc.stdin, tc.args...)
+			assert.Equal(t, cli.ExitOK, r.code)
+			assert.Empty(t, r.out)
+			if tc.silent {
+				assert.Empty(t, r.err)
+				return
+			}
+			assert.True(t, strings.HasPrefix(r.err, "collab: warning: "), r.err)
+			assert.Equal(t, 1, strings.Count(strings.TrimRight(r.err, "\n"), "\n")+1, "one line")
+		})
+	}
+	t.Run("start fails closed", func(t *testing.T) {
+		t.Parallel()
+		r := h.cli(h.repo.Dir, "", "start", "a", "--scope", "pkg")
+		assert.Equal(t, cli.ExitError, r.code)
+	})
+}
+
+func TestRadar(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wtA := h.start("a", "pkg/a")
+	wtB := h.start("b", "pkg/b")
+	h.commitIn(wtA, "a", map[string]string{"shared.txt": "line1\na\nline3\n"})
+	r := h.base("radar", "--quiet")
+	assert.Equal(t, cli.ExitOK, r.code)
+	assert.Empty(t, r.out)
+	assert.Empty(t, r.err, "no conflicting pair")
+
+	h.commitIn(wtB, "b", map[string]string{"shared.txt": "line1\nb\nline3\n"})
+	r = h.base("radar", "--quiet")
+	assert.Equal(t, cli.ExitOK, r.code)
+	assert.Empty(t, r.out)
+	assert.Contains(t, r.err, "shared.txt")
+
+	r = h.base("radar")
+	assert.Equal(t, cli.ExitOK, r.code)
+	assert.Contains(t, r.out, "conflict: a and b: shared.txt")
+}
+
+func TestStatus(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.start("b", "pkg/b")
+	h.mustOK(h.base("abandon", "b"))
+	h.start("c", "pkg/c")
+
+	t.Run("json shape", func(t *testing.T) {
+		t.Parallel()
+		r := h.mustOK(h.base("status", "--json"))
+		var got struct {
+			Tasks []map[string]any `json:"tasks"`
+			Queue []string         `json:"queue"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(r.out), &got), r.out)
+		require.Len(t, got.Tasks, 2)
+		assert.Equal(t, []string{"a"}, got.Queue)
+		first := got.Tasks[0]
+		assert.Equal(t, "a", first["id"])
+		assert.Equal(t, "queued", first["state"])
+		assert.Equal(t, testUser, first["owner"])
+		assert.Equal(t, []any{"pkg/a"}, first["scope"])
+		assert.Contains(t, first, "age_seconds")
+		assert.Equal(t, "c", got.Tasks[1]["id"])
+	})
+	t.Run("all includes abandoned", func(t *testing.T) {
+		t.Parallel()
+		r := h.mustOK(h.base("status", "--json", "--all"))
+		var got struct {
+			Tasks []struct{ ID string } `json:"tasks"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(r.out), &got))
+		assert.Len(t, got.Tasks, 3)
+	})
+	t.Run("empty lists are arrays", func(t *testing.T) {
+		t.Parallel()
+		h2 := newCollab(t)
+		r := h2.mustOK(h2.base("status", "--json"))
+		assert.JSONEq(t, `{"tasks":[],"queue":[]}`, r.out)
+	})
+	t.Run("text shows the queue", func(t *testing.T) {
+		t.Parallel()
+		r := h.mustOK(h.base("status"))
+		assert.Contains(t, r.out, "TASK")
+		assert.Contains(t, r.out, "queue:\n  1. a")
+		assert.NotContains(t, r.out, "pkg/b")
+	})
+}
+
+func TestStatusShowsRejectedDetail(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.todo": "x\n"})
+	require.Equal(t, cli.ExitIncomplete, h.base("land").code)
+	r := h.mustOK(h.base("status"))
+	assert.Contains(t, r.out, "a: rejected")
+	assert.Contains(t, r.out, "pkg/a/x.todo")
+}
+
+func TestOwnerResolution(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		owner string
+		env   map[string]string
+		flag  []string
+	}{
+		{name: "USER fallback", env: map[string]string{"USER": "u"}, owner: "u"},
+		{name: "COLLAB_OWNER beats USER", env: map[string]string{"USER": "u", "COLLAB_OWNER": "c"}, owner: "c"},
+		{name: "flag beats both", env: map[string]string{"USER": "u", "COLLAB_OWNER": "c"}, flag: []string{"--owner", "f"}, owner: "f"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newCollab(t)
+			h.env = tc.env
+			h.mustOK(h.base(append([]string{"start", "a", "--scope", "pkg/a"}, tc.flag...)...))
+			r := h.mustOK(h.base("status", "--json"))
+			var got struct {
+				Tasks []struct{ Owner string } `json:"tasks"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r.out), &got))
+			require.Len(t, got.Tasks, 1)
+			assert.Equal(t, tc.owner, got.Tasks[0].Owner)
+		})
+	}
+}
+
+func TestStartPrintsOnlyThePathOnStdout(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	r := h.mustOK(h.base("start", "a", "--scope", "pkg/a", "--scope", "pkg/z"))
+	assert.Equal(t, filepath.Join(h.repo.Dir, ".worktrees", "a")+"\n", r.out)
+	assert.Contains(t, r.err, "agent/a")
+	assert.DirExists(t, strings.TrimSpace(r.out))
+}
+
+func TestDoctorReportsAbandonedWorktreeWithoutRemovingIt(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+	h.mustOK(h.base("abandon", "a"))
+
+	r := h.base("doctor")
+
+	assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
+	assert.Contains(t, r.out, "orphan-worktree: "+wt)
+	assert.Contains(t, r.out, "fix: git worktree remove '"+wt+"'")
+	assert.Contains(t, r.out, "fix: git branch -d 'agent/a'")
+	assert.DirExists(t, wt)
+	assert.NotEmpty(t, h.gitIn(h.repo.Dir, "branch", "--list", "agent/a"))
+}
+
+func TestLandEmptyQueue(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	r := h.base("land")
+	assert.Equal(t, cli.ExitOK, r.code, r.err)
+	assert.Equal(t, "queue is empty\n", r.out)
+}
+
+func TestExitCodes(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	notRepo := t.TempDir()
+	tests := []struct {
+		name   string
+		dir    string
+		outHas string
+		errHas string
+		args   []string
+		code   int
+	}{
+		{name: "no arguments", args: nil, code: cli.ExitOK, outHas: "usage: collab"},
+		{name: "help", args: []string{"help"}, code: cli.ExitOK, outHas: "usage: collab"},
+		{name: "short help flag", args: []string{"-h"}, code: cli.ExitOK, outHas: "usage: collab"},
+		{name: "long help flag", args: []string{"--help"}, code: cli.ExitOK, outHas: "usage: collab"},
+		{name: "unknown command", args: []string{"bogus"}, code: cli.ExitError, errHas: "usage: collab"},
+		{name: "version", args: []string{"version"}, code: cli.ExitOK, outHas: "dev"},
+		{name: "start without id", args: []string{"start"}, code: cli.ExitError, errHas: "collab: start needs"},
+		{name: "start without scope", args: []string{"start", "a"}, code: cli.ExitError, errHas: "collab: "},
+		{name: "start with bad id", args: []string{"start", "A B", "--scope", "x"}, code: cli.ExitError, errHas: "invalid task id"},
+		{name: "start unknown flag", args: []string{"start", "a", "--nope"}, code: cli.ExitError, errHas: "nope"},
+		{name: "start help flag", args: []string{"start", "-h"}, code: cli.ExitOK, errHas: "usage: collab start"},
+		{name: "submit supersedes without reason", args: []string{"submit", "a", "--supersedes", "abc1234:f"}, code: cli.ExitError, errHas: "--reason"},
+		{name: "submit malformed supersedes", args: []string{"submit", "a", "--supersedes", "abc1234", "--reason", "r"}, code: cli.ExitError, errHas: "<sha>:<path>"},
+		{name: "submit unknown task", args: []string{"submit", "ghost"}, code: cli.ExitError, errHas: "task not found"},
+		{name: "abandon without id", args: []string{"abandon"}, code: cli.ExitError, errHas: "collab: abandon needs"},
+		{name: "check-write without path", args: []string{"check-write"}, code: cli.ExitError, errHas: "collab: check-write needs"},
+		{name: "hook without subcommand", args: []string{"hook"}, code: cli.ExitError, errHas: "collab: "},
+		{name: "land with arguments", args: []string{"land", "x"}, code: cli.ExitError, errHas: "collab: land takes"},
+		{name: "status outside a repository", dir: notRepo, args: []string{"status"}, code: cli.ExitError, errHas: "collab: "},
+		{name: "radar outside a repository", dir: notRepo, args: []string{"radar"}, code: cli.ExitError, errHas: "collab: "},
+		{name: "radar quiet outside a repository", dir: notRepo, args: []string{"radar", "--quiet"}, code: cli.ExitOK},
+		{name: "check-commit outside a repository", dir: notRepo, args: []string{"check-commit"}, code: cli.ExitOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := tc.dir
+			if dir == "" {
+				dir = h.repo.Dir
+			}
+			r := h.cli(dir, "", tc.args...)
+			assert.Equal(t, tc.code, r.code, r.out+r.err)
+			assert.Contains(t, r.out, tc.outHas)
+			assert.Contains(t, r.err, tc.errHas)
+			if tc.code == cli.ExitError {
+				assert.Empty(t, r.out)
+			}
+		})
+	}
+}

@@ -1,0 +1,242 @@
+package doctor_test
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lukaszraczylo/agent-collab/internal/doctor"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
+)
+
+const (
+	dirMode  = 0o750
+	fileMode = 0o600
+)
+
+type fixture struct {
+	*testrepo.Repo
+	reg  *registry.FS
+	repo gitx.Repo
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	r := testrepo.New(t)
+	r.Write(".collab.yaml", "base: main\n")
+	r.Commit("enable collab", ".collab.yaml")
+	repo, err := gitx.Discover(context.Background(), r.Git, r.Dir)
+	require.NoError(t, err)
+	return &fixture{Repo: r, reg: registry.NewFS(repo.CommonDir), repo: repo}
+}
+
+func (f *fixture) start(t *testing.T, id string) registry.Task {
+	t.Helper()
+	tk, err := task.Start(context.Background(), task.Deps{Git: f.Git, Reg: f.reg}, f.Dir,
+		task.StartInput{ID: id, Owner: "tester", Scope: []string{"pkg/" + id}})
+	require.NoError(t, err)
+	return tk
+}
+
+func (f *fixture) commit(t *testing.T, id string) {
+	t.Helper()
+	f.Write(".worktrees/"+id+"/pkg/"+id+"/x.go", "package x\n")
+	wt := filepath.Join(f.Dir, ".worktrees", id)
+	f.RunIn(wt, "add", "pkg/"+id+"/x.go")
+	f.RunIn(wt, "commit", "-m", "work")
+}
+
+func (f *fixture) inspect(t *testing.T, opts ...doctor.Option) []doctor.Finding {
+	t.Helper()
+	out, err := doctor.Inspect(context.Background(), f.Git, f.reg, f.repo, opts...)
+	require.NoError(t, err)
+	return out
+}
+
+func kinds(fs []doctor.Finding) []string {
+	out := make([]string, len(fs))
+	for i, f := range fs {
+		out[i] = f.Kind
+	}
+	return out
+}
+
+func TestInspectCleanRepository(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.start(t, "a")
+	f.commit(t, "a")
+	assert.Empty(t, f.inspect(t))
+}
+
+func TestInspectFindings(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		setup func(t *testing.T, f *fixture)
+		name  string
+		want  []string
+	}{
+		{
+			name: "worktree directory missing",
+			setup: func(t *testing.T, f *fixture) {
+				tk := f.start(t, "a")
+				require.NoError(t, os.RemoveAll(tk.Worktree))
+			},
+			want: []string{doctor.KindWorktreeMissing},
+		},
+		{
+			name: "branch missing",
+			setup: func(t *testing.T, f *fixture) {
+				tk := f.start(t, "a")
+				f.Run("worktree", "remove", "--force", tk.Worktree)
+				f.Run("branch", "-D", tk.Branch)
+			},
+			want: []string{doctor.KindWorktreeMissing, doctor.KindBranchMissing},
+		},
+		{
+			name:  "agent branch without task",
+			setup: func(t *testing.T, f *fixture) { f.Run("branch", "agent/ghost") },
+			want:  []string{doctor.KindOrphanBranch},
+		},
+		{
+			name: "abandoned task keeps worktree and branch",
+			setup: func(t *testing.T, f *fixture) {
+				f.start(t, "a")
+				_, err := task.Abandon(context.Background(), task.Deps{Git: f.Git, Reg: f.reg}, f.Dir, "a")
+				require.NoError(t, err)
+			},
+			want: []string{doctor.KindOrphanBranch, doctor.KindOrphanWorktree},
+		},
+		{
+			name: "land and ratchet leftovers",
+			setup: func(t *testing.T, f *fixture) {
+				for _, rel := range []string{"land/x", "ratchet/wt-1", "ratchet/cache"} {
+					require.NoError(t, os.MkdirAll(filepath.Join(f.repo.CommonDir, "collab", rel), dirMode))
+				}
+			},
+			want: []string{doctor.KindLandLeftover, doctor.KindRatchetLeftover},
+		},
+		{
+			name:  "non-agent branch is ignored",
+			setup: func(t *testing.T, f *fixture) { f.Run("branch", "feature/x") },
+			want:  []string{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tc.setup(t, f)
+			assert.Equal(t, tc.want, kinds(f.inspect(t)))
+		})
+	}
+}
+
+func TestInspectRatchetCacheThreshold(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		files int
+		want  int
+	}{
+		{name: "at the limit", files: doctor.MaxCacheFiles, want: 0},
+		{name: "over the limit", files: doctor.MaxCacheFiles + 1, want: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			cache := filepath.Join(f.repo.CommonDir, "collab", "ratchet", "cache")
+			require.NoError(t, os.MkdirAll(cache, dirMode))
+			for i := range tc.files {
+				require.NoError(t, os.WriteFile(filepath.Join(cache, fmt.Sprintf("k%03d", i)), []byte("12345"), fileMode))
+			}
+			got := f.inspect(t)
+			require.Len(t, got, tc.want)
+			if tc.want == 1 {
+				assert.Equal(t, doctor.KindRatchetCache, got[0].Kind)
+				assert.Contains(t, got[0].Detail, fmt.Sprintf("%d files", tc.files))
+				assert.Contains(t, got[0].Detail, fmt.Sprintf("%d bytes", tc.files*5))
+			}
+		})
+	}
+}
+
+func TestInspectIdleTask(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		elapsed time.Duration
+		commit  bool
+		want    bool
+	}{
+		{name: "no commits after 25h", elapsed: 25 * time.Hour, want: true},
+		{name: "no commits after 23h", elapsed: 23 * time.Hour, want: false},
+		{name: "commits after 25h", commit: true, elapsed: 25 * time.Hour, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tk := f.start(t, "a")
+			if tc.commit {
+				f.commit(t, "a")
+			}
+			got := f.inspect(t, doctor.WithClock(func() time.Time { return tk.CreatedAt.Add(tc.elapsed) }))
+			if tc.want {
+				require.Equal(t, []string{doctor.KindIdleTask}, kinds(got))
+				assert.Equal(t, "a", got[0].Subject)
+				return
+			}
+			assert.Empty(t, got)
+		})
+	}
+}
+
+func TestInspectOrderIsDeterministic(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	f.Run("branch", "agent/zz")
+	f.Run("branch", "agent/aa")
+	require.NoError(t, os.MkdirAll(filepath.Join(f.repo.CommonDir, "collab", "land", "t"), dirMode))
+	first := f.inspect(t)
+	second := f.inspect(t)
+	assert.Equal(t, first, second)
+	require.Len(t, first, 3)
+	assert.Equal(t, "agent/aa", first[0].Subject)
+	assert.Equal(t, "agent/zz", first[1].Subject)
+	assert.Equal(t, doctor.KindLandLeftover, first[2].Kind)
+}
+
+func TestRemedy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		f    doctor.Finding
+		want string
+	}{
+		{"worktree missing", doctor.Finding{Kind: doctor.KindWorktreeMissing, Subject: "a"}, "collab abandon a"},
+		{"branch missing", doctor.Finding{Kind: doctor.KindBranchMissing, Subject: "a"}, "collab abandon a"},
+		{"idle", doctor.Finding{Kind: doctor.KindIdleTask, Subject: "a"}, "collab abandon a"},
+		{"orphan branch", doctor.Finding{Kind: doctor.KindOrphanBranch, Subject: "agent/a"}, "git branch -d 'agent/a'"},
+		{"orphan worktree", doctor.Finding{Kind: doctor.KindOrphanWorktree, Subject: "/r/.worktrees/a"}, "git worktree remove '/r/.worktrees/a'"},
+		{"land leftover", doctor.Finding{Kind: doctor.KindLandLeftover, Subject: "/g/collab/land/a"}, "rm -rf '/g/collab/land/a' && git worktree prune"},
+		{"quote in path", doctor.Finding{Kind: doctor.KindRatchetCache, Subject: "/g/it's"}, `rm -rf '/g/it'\''s'`},
+		{"unknown kind", doctor.Finding{Kind: "other", Subject: "x"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, doctor.Remedy(tc.f))
+		})
+	}
+}
