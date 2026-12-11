@@ -87,6 +87,12 @@ type Entry struct {
 	Task   string            `json:"task,omitempty"`
 }
 
+// Unreadable is a task file that Scan could not decode.
+type Unreadable struct {
+	Err  error
+	Path string
+}
+
 // Registry is the task store. Implementations must be safe across processes.
 type Registry interface {
 	// Lock takes the exclusive lock for read-modify-write of tasks.
@@ -97,8 +103,10 @@ type Registry interface {
 	Get(id string) (Task, error)
 	// Put stores t atomically, setting UpdatedAt and, when zero, CreatedAt.
 	Put(t Task) error
-	// List returns every task sorted by ID.
+	// List returns every task sorted by ID. It fails on the first task file that it cannot decode.
 	List() ([]Task, error)
+	// Scan returns every readable task sorted by ID, and the task files that it could not decode.
+	Scan() ([]Task, []Unreadable, error)
 	// Journal appends e, setting Time when zero.
 	Journal(e Entry) error
 	// Entries returns the journal in append order.

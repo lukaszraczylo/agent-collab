@@ -129,7 +129,7 @@ func (f *FS) Get(id string) (Task, error) {
 	}
 	var t Task
 	if err := json.Unmarshal(data, &t); err != nil {
-		return Task{}, fmt.Errorf("decode %s: %w", path, err)
+		return Task{}, fmt.Errorf("decode %s: %w: %w", path, ErrCorrupt, err)
 	}
 	if t.ID != id {
 		return Task{}, fmt.Errorf("%w: %s holds id %q", ErrCorrupt, path, t.ID)
@@ -185,30 +185,47 @@ func writeAtomic(dir, dest string, data []byte) (err error) {
 
 // List implements Registry.
 func (f *FS) List() ([]Task, error) {
+	tasks, bad, err := f.Scan()
+	if err != nil {
+		return nil, err
+	}
+	if len(bad) > 0 {
+		return nil, bad[0].Err
+	}
+	return tasks, nil
+}
+
+// Scan implements Registry.
+func (f *FS) Scan() ([]Task, []Unreadable, error) {
 	entries, err := os.ReadDir(f.tasksDir())
 	if errors.Is(err, fs.ErrNotExist) {
-		return []Task{}, nil
+		return []Task{}, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", f.tasksDir(), err)
+		return nil, nil, fmt.Errorf("read %s: %w", f.tasksDir(), err)
 	}
 	tasks := make([]Task, 0, len(entries))
+	var bad []Unreadable
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, taskExt) {
 			continue
 		}
-		t, err := f.Get(strings.TrimSuffix(name, taskExt))
-		if errors.Is(err, ErrInvalidID) {
+		id := strings.TrimSuffix(name, taskExt)
+		t, err := f.Get(id)
+		switch {
+		case errors.Is(err, ErrInvalidID):
 			continue
-		}
-		if err != nil {
-			return nil, err
+		case errors.Is(err, ErrCorrupt):
+			bad = append(bad, Unreadable{Path: f.taskPath(id), Err: err})
+			continue
+		case err != nil:
+			return nil, nil, err
 		}
 		tasks = append(tasks, t)
 	}
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
-	return tasks, nil
+	return tasks, bad, nil
 }
 
 // Journal implements Registry.

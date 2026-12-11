@@ -520,3 +520,24 @@ func TestFSLock(t *testing.T) {
 		assert.Equal(t, strconv.Itoa(workers*rounds), string(raw))
 	})
 }
+
+func TestFSScanReportsUnreadableFiles(t *testing.T) {
+	t.Parallel()
+	common := t.TempDir()
+	reg := registry.NewFS(common)
+	require.NoError(t, reg.Put(registry.Task{ID: "good", Branch: "agent/good", State: registry.StateActive}))
+	bad := filepath.Join(common, "collab", "tasks", "bad.json")
+	require.NoError(t, os.WriteFile(bad, []byte("{broken"), 0o600))
+
+	tasks, unreadable, err := reg.Scan()
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	assert.Equal(t, "good", tasks[0].ID)
+	require.Len(t, unreadable, 1)
+	assert.Equal(t, bad, unreadable[0].Path)
+	require.ErrorIs(t, unreadable[0].Err, registry.ErrCorrupt)
+
+	_, err = reg.List()
+	require.ErrorIs(t, err, registry.ErrCorrupt)
+	assert.Contains(t, err.Error(), bad)
+}

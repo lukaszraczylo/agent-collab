@@ -22,6 +22,8 @@ const (
 	EventRejected = "rejected"
 	EventBounced  = "bounced"
 	EventWaived   = "waived"
+	// EventLandingIntent is written before the fast-forward, with FieldSubmitted, FieldHead and FieldBaseBefore.
+	EventLandingIntent = "landing-intent"
 )
 
 // Journal field keys.
@@ -38,6 +40,7 @@ const (
 	FieldCommit     = "commit"
 	FieldOverrode   = "overrode"
 	FieldKept       = "kept"
+	FieldSubmitted  = "sha"
 )
 
 const (
