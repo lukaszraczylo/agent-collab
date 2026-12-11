@@ -42,7 +42,7 @@ It denies three tool calls:
 
 The hook acts when `.collab.yaml` is committed on the base branch of the live tasks, or on the checked-out branch when no task is live. It needs no live task: the first agent of a new batch is denied too.
 
-For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
+For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. It sees `git` after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
 
 The deny response, one JSON line:
 
@@ -50,7 +50,7 @@ The deny response, one JSON line:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"`git worktree add` denied: this repository uses collab; run `collab start <id> --scope <prefix>` and work in the path that it prints; a throwaway `git worktree add --detach` is allowed"}}
 ```
 
-The hook is a guard rail. It does not see a command inside `bash -c "..."`, `xargs`, a script file or a shell variable.
+The hook is a guard rail. It does not see a command inside `bash -c "..."`, `eval`, a script file or a shell variable.
 
 ### Install
 

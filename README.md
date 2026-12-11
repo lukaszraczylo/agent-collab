@@ -4,7 +4,7 @@
 
 Parallel agents fail in four ways: one agent reverts work that another landed, two agents edit the same files and conflict, a task leaves stray files and branches behind, and two clean merges together break the build. `collab` answers with four layers:
 
-1. Scope claims: `start` refuses a scope that overlaps a live task.
+1. Scope claims: `start` refuses a scope that overlaps a live task. The test ignores case, because a case-insensitive file system stores `Pkg` and `pkg` in one directory.
 2. Radar: `radar` lists live tasks that touch the same files, and tasks that fell behind the base.
 3. Serial queue: `land` rebases and checks one task at a time.
 4. Landing checks: scope, conflict markers, reverted lines, a ratchet, and your gate commands run on the rebased tree.
@@ -234,7 +234,7 @@ A commit appears in the report only while a live task exists that started before
 - macOS and Linux only. There is no Windows build, because the code uses `flock` and process groups.
 - git 2.43 or later (tested on 2.43 and 2.47). `make test-git-floor` runs the tests against git 2.43 in a container; it needs Docker.
 - Each landing makes a temporary checkout of the task. The ratchet adds one checkout of the base tip. Large repositories land slowly.
-- Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, case-insensitive name clashes, and a git directory on NFS (`flock`).
+- Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.
 
 ### Measured cost
@@ -389,7 +389,7 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 |---|---|---|
 | `scope` | A changed, added or deleted path outside the scope, the `shared` paths and the `generated` paths. A rename counts both paths. | None known. |
 | `conflict-markers` | An added line that starts with `<<<<<<< ` or `>>>>>>> `. The finding names the first one in each file. | It ignores `=======` and every line that the task did not add. |
-| `revert-guard` | A task that removes or changes lines that other tasks landed after it started, or that brings back a file they deleted. See below. | It does not catch a revert that keeps every landed line. |
+| `revert-guard` | A task that removes or changes lines that other tasks landed after it started, keeps lines that they removed, or brings back a file that they deleted. See below. | It does not catch a semantic revert that changes no line, or the restore of a line without a letter or digit. |
 | `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
 | `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate rejects the task. | Only as strong as the gate commands. |
 
@@ -400,6 +400,7 @@ A textual conflict during the rebase sets the task to `conflict`. Run `collab sy
 The guard compares the task with the base tip. The window is the set of commits that landed after the task started. The guard does nothing when the base has not moved. It skips `generated` paths.
 
 - A line hit: the guard blames every line that the task removes or changes, at the base tip. A line from a window commit is a hit. It reports one finding for each commit and file.
+- A restored line: the task adds a line that the file held when the task started and that the base tip does not hold. A window commit removed it. A line without a letter or digit, such as `}`, is not judged. A line that the tip still holds elsewhere in the file is not judged either. The finding names the newest window commit that changed the file. When a line hit of the same commit covers the change, the guard reports only the line hit.
 - A resurrected file: the task adds a path, or renames a file onto a path, that a window commit deleted. A deletion made by a merge commit counts when it differs from the first parent.
 - A binary file or a submodule link: a change or removal is a hit when a window commit touched the path. A file is binary when a changed line holds a NUL byte, whatever the attributes say.
 - A pure rename has no lines to blame, so only the resurrected-file test applies to the new path. A rename with edits is blamed at the old path, and the finding names the old path.
