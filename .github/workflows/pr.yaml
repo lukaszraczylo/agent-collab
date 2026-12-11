@@ -10,8 +10,8 @@ on:
       - "!main"
 
 permissions:
-  contents: write
-  actions: write
+  actions: read
+  contents: read
   pull-requests: write
   security-events: write
 
