@@ -194,8 +194,9 @@ func writeAtomic(dir, dest string, data []byte) (err error) {
 	if err != nil {
 		return fmt.Errorf("create temp in %s: %w", dir, err)
 	}
+	renamed := false
 	defer func() {
-		if err != nil {
+		if err != nil && !renamed {
 			err = errors.Join(err, os.Remove(tmp.Name()))
 		}
 	}()
@@ -210,6 +211,20 @@ func writeAtomic(dir, dest string, data []byte) (err error) {
 	}
 	if err = os.Rename(tmp.Name(), dest); err != nil {
 		return fmt.Errorf("rename to %s: %w", dest, err)
+	}
+	renamed = true
+	return syncDir(dir)
+}
+
+// syncDir flushes a directory so a rename in it survives a crash.
+func syncDir(dir string) (err error) {
+	d, err := os.Open(dir) // #nosec G304 -- the registry's own directory
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { err = errors.Join(err, d.Close()) }()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", dir, err)
 	}
 	return nil
 }
