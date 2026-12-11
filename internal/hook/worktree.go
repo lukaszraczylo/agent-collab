@@ -132,10 +132,17 @@ func WorktreeAddDirs(command, cwd string) []string {
 }
 
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.
+// After a wrapper program such as env or nohup, the command starts at the first git word.
 func commandWords(words []string) []string {
 	lead := []string{"{", "!", "then", "do", "else", "time", "command", "exec"}
 	for len(words) > 0 && (slices.Contains(lead, words[0]) || isAssignment(words[0])) {
 		words = words[1:]
+	}
+	wrappers := []string{"env", "nice", "nohup", "sudo", "timeout", "gtimeout", "xargs"}
+	if len(words) > 0 && slices.Contains(wrappers, words[0]) {
+		if i := slices.Index(words, gitProgram); i > 0 {
+			return words[i:]
+		}
 	}
 	return words
 }

@@ -61,7 +61,9 @@ func (l *lexer) step() {
 	switch r {
 	case '\\':
 		if l.pos < len(l.src) {
-			l.put(l.src[l.pos])
+			if l.src[l.pos] != '\n' { // backslash-newline is a line continuation
+				l.put(l.src[l.pos])
+			}
 			l.pos++
 		}
 	case '\'', '"':
@@ -71,7 +73,7 @@ func (l *lexer) step() {
 	case '\n':
 		l.endCommand()
 		l.skipHeredocs()
-	case ';', '&', '|', '(', ')':
+	case ';', '&', '|', '(', ')', '`':
 		l.endCommand()
 	case '<':
 		if !l.heredocStart() {
