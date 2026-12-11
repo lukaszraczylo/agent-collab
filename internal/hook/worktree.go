@@ -1,0 +1,195 @@
+package hook
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+// WorktreeSource names the way a worktree would be created outside collab.
+type WorktreeSource int
+
+// The ways that the editor hook knows.
+const (
+	// SourceAgent is a subagent call with worktree isolation.
+	SourceAgent WorktreeSource = iota + 1
+	// SourceEnter is the EnterWorktree tool creating a worktree.
+	SourceEnter
+	// SourceGit is `git worktree add` that does not detach.
+	SourceGit
+)
+
+const (
+	worktreeWord    = "worktree"
+	worktreeAddWord = "add"
+	gitProgram      = "git"
+	cdBuiltin       = "cd"
+	flagDir         = "-C"
+	flagConfig      = "-c"
+	flagEnd         = "--"
+	homePrefix      = "~/"
+	worktreeAdvice  = "this repository uses collab; run `collab start <id> --scope <prefix>` and %s"
+)
+
+func (s WorktreeSource) denial() string {
+	switch s {
+	case SourceAgent:
+		return "agent with `isolation: \"worktree\"` denied: " +
+			fmt.Sprintf(worktreeAdvice, "dispatch the agent, without `isolation`, into the path that it prints")
+	case SourceEnter:
+		return "EnterWorktree denied: " +
+			fmt.Sprintf(worktreeAdvice, "enter the path that it prints")
+	default:
+		return "`git worktree add` denied: " +
+			fmt.Sprintf(worktreeAdvice, "work in the path that it prints; a throwaway `git worktree add --detach` is allowed")
+	}
+}
+
+// CheckWorktree decides whether a worktree may be created outside collab from dir.
+// It denies in a checkout whose base branch, or checked-out branch when no task is live, holds .collab.yaml.
+// It starts no git process unless the checkout has a .collab.yaml file.
+func CheckWorktree(ctx context.Context, git gitx.Runner, open Opener, dir string, src WorktreeSource) (Decision, error) {
+	on, err := enabled(ctx, git, open, dir)
+	if err != nil || !on {
+		return allow(), err
+	}
+	return deny(src.denial()), nil
+}
+
+func enabled(ctx context.Context, git gitx.Runner, open Opener, dir string) (bool, error) {
+	resolved, err := resolvePath(dir)
+	if err != nil {
+		return false, err
+	}
+	candidate, found := findCheckout(resolved)
+	if !found || !fileExists(filepath.Join(candidate, config.FileName)) {
+		return false, nil
+	}
+	repo, err := gitx.Discover(ctx, git, candidate)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("discover %s: %w", candidate, err)
+	}
+	if repo.Top == "" {
+		return false, nil
+	}
+	tasks, err := open(repo.CommonDir).List()
+	if err != nil {
+		return false, fmt.Errorf("list tasks: %w", err)
+	}
+	base := registry.PinnedBase(tasks)
+	if base == "" {
+		base = repo.Branch
+	}
+	if base == "" {
+		return false, nil
+	}
+	_, err = config.LoadRef(ctx, git, repo.Top, branchPrefix+base)
+	if errors.Is(err, config.ErrNotEnabled) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load config from %s: %w", base, err)
+	}
+	return true, nil
+}
+
+// WorktreeAddDirs returns the directory of each `git worktree add` in a shell command that does not detach.
+// cwd is the directory the command starts in. Quoted text and heredoc bodies are not commands.
+func WorktreeAddDirs(command, cwd string) []string {
+	if !strings.Contains(command, worktreeWord) {
+		return nil
+	}
+	var dirs []string
+	dir := cwd
+	for _, words := range shellCommands(command) {
+		words = commandWords(words)
+		if len(words) == 0 {
+			continue
+		}
+		switch words[0] {
+		case cdBuiltin:
+			if len(words) > 1 {
+				dir = joinDir(dir, words[1])
+			}
+		case gitProgram:
+			if d, ok := worktreeAddDir(words[1:], dir); ok {
+				dirs = append(dirs, d)
+			}
+		}
+	}
+	return dirs
+}
+
+// commandWords drops the shell keywords and variable assignments that can stand before a program name.
+func commandWords(words []string) []string {
+	lead := []string{"{", "!", "then", "do", "else", "time", "command", "exec"}
+	for len(words) > 0 && (slices.Contains(lead, words[0]) || isAssignment(words[0])) {
+		words = words[1:]
+	}
+	return words
+}
+
+func isAssignment(word string) bool {
+	name, _, ok := strings.Cut(word, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, r := range name {
+		letter := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		if !letter && (i == 0 || r < '0' || r > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// worktreeAddDir reads the words after `git`. ok is true for `worktree add` without a detach flag.
+func worktreeAddDir(words []string, dir string) (string, bool) {
+	valued := []string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", flagConfig}
+	i := 0
+	for i < len(words) && strings.HasPrefix(words[i], "-") {
+		switch {
+		case words[i] == flagDir && i+1 < len(words):
+			dir = joinDir(dir, words[i+1])
+			i++
+		case slices.Contains(valued, words[i]):
+			i++
+		}
+		i++
+	}
+	if i+1 >= len(words) || words[i] != worktreeWord || words[i+1] != worktreeAddWord {
+		return "", false
+	}
+	for _, arg := range words[i+2:] {
+		if arg == flagEnd {
+			break
+		}
+		if arg == "--detach" || arg == "-d" {
+			return "", false
+		}
+	}
+	return dir, true
+}
+
+func joinDir(dir, next string) string {
+	if strings.HasPrefix(next, homePrefix) {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, next[len(homePrefix):])
+		}
+	}
+	if filepath.IsAbs(next) {
+		return filepath.Clean(next)
+	}
+	return filepath.Join(dir, next)
+}

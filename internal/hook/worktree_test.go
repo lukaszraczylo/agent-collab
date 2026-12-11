@@ -1,0 +1,136 @@
+package hook_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lukaszraczylo/agent-collab/internal/hook"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+func TestCheckWorktree(t *testing.T) {
+	t.Parallel()
+	sources := []hook.WorktreeSource{hook.SourceAgent, hook.SourceEnter, hook.SourceGit}
+
+	t.Run("good no git anywhere, no subprocess", func(t *testing.T) {
+		t.Parallel()
+		d, err := hook.CheckWorktree(context.Background(), noGit{t}, open, t.TempDir(), hook.SourceAgent)
+		require.NoError(t, err)
+		assert.True(t, d.Allow)
+	})
+	t.Run("good repo without .collab.yaml, no subprocess", func(t *testing.T) {
+		t.Parallel()
+		e := newPlain(t)
+		for _, src := range sources {
+			d, err := hook.CheckWorktree(context.Background(), noGit{t}, open, e.Dir, src)
+			require.NoError(t, err)
+			assert.True(t, d.Allow)
+		}
+	})
+	t.Run("good .collab.yaml that is not committed does not enable", func(t *testing.T) {
+		t.Parallel()
+		e := newPlain(t)
+		e.Write(".collab.yaml", cfgYAML)
+		d, err := hook.CheckWorktree(context.Background(), e.Git, open, e.Dir, hook.SourceGit)
+		require.NoError(t, err)
+		assert.True(t, d.Allow)
+	})
+	t.Run("bad enabled repo with no live task denies every source", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		want := map[hook.WorktreeSource]string{
+			hook.SourceAgent: "isolation",
+			hook.SourceEnter: "EnterWorktree",
+			hook.SourceGit:   "git worktree add",
+		}
+		for _, src := range sources {
+			d, err := hook.CheckWorktree(context.Background(), e.Git, open, e.Dir, src)
+			require.NoError(t, err)
+			assert.False(t, d.Allow)
+			assert.Contains(t, d.Reason, want[src])
+			assert.Contains(t, d.Reason, "collab start")
+		}
+	})
+	t.Run("bad subdirectory of an enabled repo is denied", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		e.Write("pkg/a/x.go", "package a\n")
+		d, err := hook.CheckWorktree(context.Background(), e.Git, open, filepath.Join(e.Dir, "pkg", "a"), hook.SourceAgent)
+		require.NoError(t, err)
+		assert.False(t, d.Allow)
+	})
+	t.Run("bad task worktree of an enabled repo is denied", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		wt := e.task(t, "a", registry.StateActive, "pkg/a")
+		d, err := hook.CheckWorktree(context.Background(), e.Git, open, wt, hook.SourceGit)
+		require.NoError(t, err)
+		assert.False(t, d.Allow)
+	})
+	t.Run("edge detached checkout with no live task is allowed", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		wt := e.worktree(t, "probe", "")
+		d, err := hook.CheckWorktree(context.Background(), e.Git, open, wt, hook.SourceGit)
+		require.NoError(t, err)
+		assert.True(t, d.Allow)
+	})
+	t.Run("edge directory that does not exist yet", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t)
+		d, err := hook.CheckWorktree(context.Background(), e.Git, open, filepath.Join(e.Dir, "new", "dir"), hook.SourceAgent)
+		require.NoError(t, err)
+		assert.False(t, d.Allow)
+	})
+}
+
+func TestWorktreeAddDirs(t *testing.T) {
+	t.Parallel()
+	const cwd = "/repo"
+	cases := []struct {
+		name    string
+		command string
+		want    []string
+	}{
+		{"good plain add", "git worktree add -b feat ../feat", []string{"/repo"}},
+		{"good add after other commands", "git fetch -q && git worktree add .worktrees/x origin/main", []string{"/repo"}},
+		{"good -C sets the directory", "git -C /other worktree add wt", []string{"/other"}},
+		{"good relative -C joins the working directory", "git -C sub/mod worktree add wt", []string{"/repo/sub/mod"}},
+		{"good cd before the add", "cd /elsewhere && git worktree add wt", []string{"/elsewhere"}},
+		{"good relative cd, then -C", "cd a; git -C b worktree add wt", []string{"/repo/a/b"}},
+		{"good global options before the subcommand", "git -c core.fsmonitor=false --no-pager worktree add wt", []string{"/repo"}},
+		{"good environment assignment before git", "GIT_TRACE=1 git worktree add wt", []string{"/repo"}},
+		{"good subshell", "(cd /x && git worktree add wt)", []string{"/x"}},
+		{"good two adds", "git worktree add a\ngit worktree add b", []string{"/repo", "/repo"}},
+		{"good quoted path with a space", `git -C "/my repo" worktree add wt`, []string{"/my repo"}},
+		{"good braces of a variable stay in the word", "git -C ${ROOT}/x worktree add wt", []string{"/repo/${ROOT}/x"}},
+		{"good add inside a loop body", "for d in a b; do git worktree add $d; done", []string{"/repo"}},
+		{"good add inside a group", "{ git worktree add x; }", []string{"/repo"}},
+		{"good add after then", "if true; then git worktree add x; fi", []string{"/repo"}},
+		{"bad detached add is not reported", "git worktree add --detach /tmp/probe", nil},
+		{"bad short detach flag is not reported", "git worktree add -d /tmp/probe HEAD", nil},
+		{"bad other worktree subcommands", "git worktree list && git worktree remove x && git worktree prune", nil},
+		{"bad the words in a commit message", `git commit -m "docs: say git worktree add; git worktree add x"`, nil},
+		{"bad the words in single quotes", `grep -n 'git worktree add' README.md`, nil},
+		{"bad the words in a heredoc", "cat > notes.md <<'EOF'\ngit worktree add x\nEOF\ngit status", nil},
+		{"bad the words in an indented heredoc", "cat <<-EOF\n\tgit worktree add x\n\tEOF\necho done", nil},
+		{"bad another program", "echo git worktree add x", nil},
+		{"bad no worktree word at all", "git status && make check", nil},
+		{"edge empty command", "", nil},
+		{"edge add after a heredoc ends", "cat <<EOF\nx\nEOF\ngit worktree add wt", []string{"/repo"}},
+		{"edge here-string is not a heredoc", "cat <<< x; git worktree add wt", []string{"/repo"}},
+		{"edge unterminated quote", `git commit -m "git worktree add`, nil},
+		{"edge option value that looks like a subcommand", "git --git-dir worktree worktree add wt", []string{"/repo"}},
+		{"edge detach after the separator is a path", "git worktree add -- --detach", []string{"/repo"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.want, hook.WorktreeAddDirs(tc.command, cwd))
+		})
+	}
+}
