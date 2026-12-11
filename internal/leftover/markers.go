@@ -35,7 +35,7 @@ func (m markers) Run(ctx context.Context, in check.Input) ([]check.Finding, erro
 	}
 	var findings []check.Finding
 	for _, f := range files {
-		if f.Binary || f.Deleted {
+		if f.Deleted {
 			continue
 		}
 		if line, marker, ok := firstMarker(f); ok {

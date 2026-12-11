@@ -1,6 +1,7 @@
 package leftover
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
@@ -29,7 +32,12 @@ const (
 	fileMode     = 0o600
 	cacheKeySep  = "."
 	newLineSplit = "\n"
+
+	rootPlaceholder = "$WORKTREE" // stands for the worktree root in compared output
+	cacheMaxAge     = 7 * 24 * time.Hour
 )
+
+var errIncomplete = errors.New("command was interrupted")
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
 
@@ -70,7 +78,7 @@ func (r ratchet) Run(ctx context.Context, in check.Input) (findings []check.Find
 		if err != nil {
 			return nil, fmt.Errorf("%s: head: %w", RatchetName, err)
 		}
-		findings = append(findings, newLines(command, baseOut, head.Output)...)
+		findings = append(findings, newLines(command, baseOut, normalise(head.Output, in.Dir))...)
 	}
 	return findings, nil
 }
@@ -96,10 +104,58 @@ func (r ratchet) baseOutput(ctx context.Context, in check.Input, base *baseTree,
 	if err != nil {
 		return "", fmt.Errorf("%s: base: %w", RatchetName, err)
 	}
-	if err := writeAtomic(cache, file, res.Output); err != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil || res.Code < 0 {
+		return "", fmt.Errorf("%s: base run of %q did not complete: %w", RatchetName, command, errors.Join(ctxErr, errIncomplete))
+	}
+	out := normalise(res.Output, dir)
+	if err := writeAtomic(cache, file, out); err != nil {
 		return "", err
 	}
-	return res.Output, nil
+	pruneCache(cache, in.BaseTip)
+	return out, nil
+}
+
+// pruneCache removes cache files of other base tips that are older than cacheMaxAge. Errors are ignored on purpose.
+func pruneCache(dir, keepTip string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-cacheMaxAge)
+	for _, e := range entries {
+		if !e.Type().IsRegular() || strings.HasPrefix(e.Name(), keepTip+cacheKeySep) {
+			continue
+		}
+		if info, err := e.Info(); err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name())) // a stale entry only costs disk, so a failed removal is not an error
+	}
+}
+
+// normalise replaces each given root, and its symlink-resolved form, with one placeholder.
+func normalise(out string, roots ...string) string {
+	var forms []string
+	add := func(p string) {
+		if p = strings.TrimRight(p, string(filepath.Separator)); p != "" && !slices.Contains(forms, p) {
+			forms = append(forms, p)
+		}
+	}
+	for _, root := range roots {
+		add(root)
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			add(resolved)
+		}
+	}
+	if len(forms) == 0 {
+		return out
+	}
+	slices.SortFunc(forms, func(a, b string) int { return cmp.Compare(len(b), len(a)) })
+	pairs := make([]string, 0, 2*len(forms))
+	for _, form := range forms {
+		pairs = append(pairs, form, rootPlaceholder)
+	}
+	return strings.NewReplacer(pairs...).Replace(out)
 }
 
 func writeAtomic(dir, file, content string) error {

@@ -3,6 +3,7 @@ package cmdx_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,4 +49,37 @@ func TestShRunMissingDir(t *testing.T) {
 	t.Parallel()
 	_, err := cmdx.Sh{}.Run(context.Background(), t.TempDir()+"/absent", "true")
 	require.Error(t, err)
+}
+
+func TestShRunInterrupted(t *testing.T) {
+	t.Parallel()
+	t.Run("bad cancelled context is an error", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+		}()
+		res, err := cmdx.Sh{}.Run(ctx, t.TempDir(), "printf partial; sleep 30")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.NotEqual(t, 0, res.Code)
+	})
+	t.Run("bad expired deadline is an error", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+		_, err := cmdx.Sh{}.Run(ctx, t.TempDir(), "sleep 30")
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+	t.Run("bad shell killed by a signal is an error", func(t *testing.T) {
+		t.Parallel()
+		_, err := cmdx.Sh{}.Run(context.Background(), t.TempDir(), "kill -9 $$")
+		require.ErrorContains(t, err, "signal")
+	})
+	t.Run("good a child that dies of a signal is a plain exit code", func(t *testing.T) {
+		t.Parallel()
+		res, err := cmdx.Sh{}.Run(context.Background(), t.TempDir(), "sh -c 'kill -9 $$'; exit $?")
+		require.NoError(t, err)
+		assert.Equal(t, 137, res.Code)
+	})
 }

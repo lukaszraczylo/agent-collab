@@ -252,10 +252,10 @@ func TestRevertGuard(t *testing.T) {
 		got := s.run(t, registry.Task{}, cfg, map[string]string{"x*.txt": "x2\n", "N": "n\n"})
 		assert.Empty(t, got)
 	})
-	t.Run("edge binary file is skipped", func(t *testing.T) {
+	t.Run("edge binary file the window left alone is skipped", func(t *testing.T) {
 		t.Parallel()
 		s := newScenario(t, map[string]string{"b.bin": "a\x00b\x00c\n"})
-		s.land("A edits binary", map[string]string{"b.bin": "a\x00B\x00c\n"})
+		s.land("A edits another file", map[string]string{"G": "g\n"})
 		got := s.run(t, registry.Task{}, cfg, map[string]string{"b.bin": "z\x00z\x00z\n"})
 		assert.Empty(t, got)
 	})

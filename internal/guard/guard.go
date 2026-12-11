@@ -23,6 +23,7 @@ const Name = "revert-guard"
 const (
 	blameChunk    = 200 // -L ranges per git blame call, to stay below the argument limit
 	minWaiverHex  = 7   // shortest commit prefix a waiver can use
+	listedHex     = 12  // sha length in the list of commits an ambiguous waiver matches
 	logFieldCount = 2
 	logSeparator  = "\t"
 )
@@ -53,13 +54,13 @@ func (g guard) Run(ctx context.Context, in check.Input) ([]check.Finding, error)
 	if len(window) == 0 {
 		return nil, nil
 	}
-	files, err := diffx.Diff(ctx, g.git, in.Dir, in.BaseTip, in.Head)
+	files, err := diffx.DiffRenames(ctx, g.git, in.Dir, in.BaseTip, in.Head)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", Name, err)
 	}
 	var findings []check.Finding
 	for _, f := range files {
-		if f.Binary || generated(in, f.Path) {
+		if generated(in, f.Path) || (f.OldPath != "" && generated(in, f.OldPath)) {
 			continue
 		}
 		hits, err := g.fileHits(ctx, in, window, f)
@@ -69,7 +70,7 @@ func (g guard) Run(ctx context.Context, in check.Input) ([]check.Finding, error)
 		findings = append(findings, hits...)
 	}
 	for i := range findings {
-		applyWaiver(&findings[i], in.Task.Supersedes)
+		applyWaiver(&findings[i], window, in.Task.Supersedes)
 	}
 	slices.SortFunc(findings, compareFindings)
 	return findings, nil
@@ -109,9 +110,60 @@ func (g guard) window(ctx context.Context, in check.Input) (map[string]string, e
 }
 
 func (g guard) fileHits(ctx context.Context, in check.Input, window map[string]string, f diffx.File) ([]check.Finding, error) {
-	if f.Added {
-		return g.resurrected(ctx, in, window, f.Path)
+	var hits []check.Finding
+	if f.Added || f.OldPath != "" {
+		var err error
+		if hits, err = g.resurrected(ctx, in, window, f.Path); err != nil {
+			return nil, err
+		}
 	}
+	if f.Added || (!f.Deleted && len(f.Hunks) == 0) {
+		return hits, nil
+	}
+	var more []check.Finding
+	var err error
+	if f.Binary || f.Gitlink {
+		more, err = g.opaque(ctx, in, window, f)
+	} else {
+		more, err = g.blameHits(ctx, in, window, f)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return append(hits, more...), nil
+}
+
+// oldPath is the path the file has at the base tip.
+func oldPath(f diffx.File) string { return cmp.Or(f.OldPath, f.Path) }
+
+// opaque judges a file without lines to blame: it is a hit when a window commit touched the path.
+func (g guard) opaque(ctx context.Context, in check.Input, window map[string]string, f diffx.File) ([]check.Finding, error) {
+	path := oldPath(f)
+	shas, err := g.pathLog(ctx, in, path)
+	if err != nil {
+		return nil, fmt.Errorf("%s: log %s: %w", Name, path, err)
+	}
+	kind := "binary file"
+	if f.Gitlink {
+		kind = "submodule"
+	}
+	var hits []check.Finding
+	for _, sha := range shas {
+		if _, ok := window[sha]; !ok {
+			continue
+		}
+		hits = append(hits, check.Finding{
+			Check:  Name,
+			Path:   path,
+			Commit: sha,
+			Detail: fmt.Sprintf("changes or removes a %s that commit %s %q touched", kind, short(sha), window[sha]),
+		})
+	}
+	return hits, nil
+}
+
+func (g guard) blameHits(ctx context.Context, in check.Input, window map[string]string, f diffx.File) ([]check.Finding, error) {
+	path := oldPath(f)
 	var ranges [][2]int
 	for _, h := range f.Hunks {
 		if h.OldCount > 0 {
@@ -124,7 +176,7 @@ func (g guard) fileHits(ctx context.Context, in check.Input, window map[string]s
 	type tally struct{ first, count int }
 	byCommit := map[string]*tally{}
 	for chunk := range slices.Chunk(ranges, blameChunk) {
-		blamed, err := g.blame(ctx, in, f.Path, chunk)
+		blamed, err := g.blame(ctx, in, path, chunk)
 		if err != nil {
 			return nil, err
 		}
@@ -143,13 +195,11 @@ func (g guard) fileHits(ctx context.Context, in check.Input, window map[string]s
 	}
 	var hits []check.Finding
 	for sha, t := range byCommit {
-		hits = append(hits, check.Finding{
-			Check:  Name,
-			Path:   f.Path,
-			Line:   t.first,
-			Commit: sha,
-			Detail: fmt.Sprintf("removes %d line(s) from commit %s %q", t.count, short(sha), window[sha]),
-		})
+		detail := fmt.Sprintf("removes %d line(s) from commit %s %q", t.count, short(sha), window[sha])
+		if f.OldPath != "" {
+			detail += fmt.Sprintf(" (file renamed to %s)", f.Path)
+		}
+		hits = append(hits, check.Finding{Check: Name, Path: path, Line: t.first, Commit: sha, Detail: detail})
 	}
 	return hits, nil
 }
@@ -160,7 +210,8 @@ type blamedLine struct {
 }
 
 func (g guard) blame(ctx context.Context, in check.Input, path string, ranges [][2]int) ([]blamedLine, error) {
-	args := []string{"blame", "--porcelain"}
+	// An empty --ignore-revs-file resets the list that blame.ignoreRevsFile built from the worktree.
+	args := []string{"blame", "--porcelain", "--ignore-revs-file", ""}
 	for _, r := range ranges {
 		args = append(args, "-L", fmt.Sprintf("%d,%d", r[0], r[1]))
 	}
@@ -184,14 +235,26 @@ func (g guard) blame(ctx context.Context, in check.Input, path string, ranges []
 	return lines, nil
 }
 
+// pathLog lists the window commits that changed path, newest first. Merges are diffed against their first parent.
+func (g guard) pathLog(ctx context.Context, in check.Input, path string, extra ...string) ([]string, error) {
+	args := append([]string{"log", "--format=%H", "--no-renames", "--diff-merges=first-parent"}, extra...)
+	out, err := g.git.Run(ctx, in.Dir, append(args, in.BaseSHA+".."+in.BaseTip, "--", ":(literal)"+path)...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Fields(out), nil
+}
+
 // resurrected reports a path that the task adds and a window commit deleted.
 func (g guard) resurrected(ctx context.Context, in check.Input, window map[string]string, path string) ([]check.Finding, error) {
-	out, err := g.git.Run(ctx, in.Dir, "log", "--diff-filter=D", "--format=%H", "--no-renames",
-		in.BaseSHA+".."+in.BaseTip, "--", ":(literal)"+path)
+	shas, err := g.pathLog(ctx, in, path, "--diff-filter=D")
 	if err != nil {
 		return nil, fmt.Errorf("%s: log deletions of %s: %w", Name, path, err)
 	}
-	sha, _, _ := strings.Cut(out, "\n")
+	if len(shas) == 0 {
+		return nil, nil
+	}
+	sha := shas[0]
 	if _, ok := window[sha]; !ok {
 		return nil, nil
 	}
@@ -203,14 +266,38 @@ func (g guard) resurrected(ctx context.Context, in check.Input, window map[strin
 	}}, nil
 }
 
-func applyWaiver(f *check.Finding, supersedes []registry.Supersede) {
+// applyWaiver waives f when a waiver names its path and a prefix that matches exactly one window commit.
+func applyWaiver(f *check.Finding, window map[string]string, supersedes []registry.Supersede) {
+	var ambiguous string
 	for _, s := range supersedes {
-		if s.Path == f.Path && len(s.Commit) >= minWaiverHex && strings.HasPrefix(f.Commit, strings.ToLower(s.Commit)) {
-			f.Waived = true
-			f.Reason = s.Reason
-			return
+		prefix := strings.ToLower(s.Commit)
+		if s.Path != f.Path || len(prefix) < minWaiverHex || !strings.HasPrefix(f.Commit, prefix) {
+			continue
+		}
+		matches := windowMatches(window, prefix)
+		if len(matches) > 1 {
+			ambiguous = fmt.Sprintf("waiver prefix %q is ambiguous, it matches %s", prefix, strings.Join(matches, ", "))
+			continue
+		}
+		f.Waived = true
+		f.Reason = s.Reason
+		return
+	}
+	if ambiguous != "" {
+		f.Detail += "; " + ambiguous
+	}
+}
+
+// windowMatches returns the short shas of the window commits that start with prefix, sorted.
+func windowMatches(window map[string]string, prefix string) []string {
+	var matches []string
+	for sha := range window {
+		if strings.HasPrefix(sha, prefix) {
+			matches = append(matches, sha[:min(len(sha), listedHex)])
 		}
 	}
+	slices.Sort(matches)
+	return matches
 }
 
 func short(sha string) string {
