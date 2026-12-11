@@ -80,7 +80,15 @@ func (p policy) sharedOrGenerated(rel string) bool {
 }
 
 func (p policy) judgeOwn(rel string) string {
-	if scope.Allowed(rel, p.own.Scope, p.cfg.Shared, p.cfg.GeneratedPaths()) {
+	if p.sharedOrGenerated(rel) {
+		return ""
+	}
+	if scope.Allowed(rel, p.own.Scope) {
+		// Claims overlap only when the shared paths changed after the tasks started. Lean: Collab.Policy.exclusive.
+		if holder := p.holderOf(rel, p.own.ID); holder != nil {
+			return fmt.Sprintf("task %q also holds it (scope: %s); the shared paths changed after the tasks started",
+				holder.ID, strings.Join(holder.Scope, ", "))
+		}
 		return ""
 	}
 	reason := fmt.Sprintf("outside the scope of task %q (scope: %s)", p.own.ID, strings.Join(p.own.Scope, ", "))

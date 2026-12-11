@@ -246,9 +246,13 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err != nil || v != nil {
 		return v, "", err
 	}
+	tasks, err := l.o.Reg.List()
+	if err != nil {
+		return nil, "", fmt.Errorf("list tasks: %w", err)
+	}
 	in := check.Input{
 		Config: cfg, Dir: wt, CommonDir: l.commonDir, BaseSHA: t.BaseSHA,
-		BaseTip: baseTip, Head: head, Task: t,
+		BaseTip: baseTip, Head: head, Task: t, Others: registry.Claims(tasks, t.ID),
 	}
 	if v, err := l.runChecks(ctx, in); err != nil || v != nil {
 		return v, "", err

@@ -212,3 +212,33 @@ func TestCheckWriteErrors(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// TestCheckWriteDriftedClaims covers two live claims that overlap because the shared list changed
+// after both tasks started. Lean: Collab.Policy.exclusive.
+func TestCheckWriteDriftedClaims(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	wtA := e.task(t, "a", registry.StateActive, "docs", "go.mod")
+	wtB := e.task(t, "b", registry.StateActive, "docs/a.md")
+	tests := []struct {
+		name      string
+		path      string
+		wantIn    string
+		wantAllow bool
+	}{
+		{name: "bad own prefix that another task also holds", path: filepath.Join(wtA, "docs", "a.md"), wantIn: `"b"`},
+		{name: "bad own path under another task's prefix", path: filepath.Join(wtB, "docs", "a.md"), wantIn: `"a"`},
+		{name: "good own path that no other task holds", path: filepath.Join(wtA, "docs", "other.md"), wantAllow: true},
+		{name: "good shared path in both claims", path: filepath.Join(wtA, "go.mod"), wantAllow: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			d := checkWrite(t, e, tt.path)
+			assert.Equal(t, tt.wantAllow, d.Allow, d.Reason)
+			if !tt.wantAllow {
+				assert.Contains(t, d.Reason, tt.wantIn)
+			}
+		})
+	}
+}

@@ -7,16 +7,18 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
 // Input describes one landing candidate.
 type Input struct {
 	Config    *config.Config
-	Dir       string // worktree that holds the rebased tree
-	CommonDir string // git common dir, for caches that outlive Dir
-	BaseSHA   string // base tip when the task started
-	BaseTip   string // base tip the task is rebased onto
-	Head      string // rebased head
+	Others    []scope.Claim // live claims of the other tasks
+	Dir       string        // worktree that holds the rebased tree
+	CommonDir string        // git common dir, for caches that outlive Dir
+	BaseSHA   string        // base tip when the task started
+	BaseTip   string        // base tip the task is rebased onto
+	Head      string        // rebased head
 	Task      registry.Task
 }
 

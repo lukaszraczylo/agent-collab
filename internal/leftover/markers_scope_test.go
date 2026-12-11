@@ -9,6 +9,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/leftover"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
 func TestMarkers(t *testing.T) {
@@ -87,6 +88,7 @@ func TestScope(t *testing.T) {
 		base      map[string]string
 		change    map[string]string
 		scope     []string // nil selects the default scope
+		others    []scope.Claim
 		wantPaths []string
 	}{
 		{name: "good inside scope", change: map[string]string{"src/a/x.go": "x\n"}},
@@ -100,6 +102,10 @@ func TestScope(t *testing.T) {
 			change: map[string]string{"other/x.go": deleteMarker}, wantPaths: []string{"other/x.go"}},
 		{name: "bad several outside paths, one finding each", change: map[string]string{"z": "1\n", "y": "2\n"},
 			wantPaths: []string{"y", "z"}},
+		{name: "bad own path that another live task also holds", change: map[string]string{"src/a/x.go": "x\n", "src/a/y.go": "y\n"},
+			others: []scope.Claim{{Owner: "b", Prefixes: []string{"src/a/x.go"}}}, wantPaths: []string{"src/a/x.go"}},
+		{name: "good shared path that another live task also holds", change: map[string]string{"go.sum": "x\n"},
+			others: []scope.Claim{{Owner: "b", Prefixes: []string{"go.sum"}}}},
 		{name: "edge root scope covers everything", scope: []string{"."},
 			change: map[string]string{"any/where.go": "x\n"}},
 		{name: "edge empty scope allows only shared and generated", scope: []string{},
@@ -116,7 +122,9 @@ func TestScope(t *testing.T) {
 			if tt.scope != nil {
 				tk = registry.Task{Scope: tt.scope}
 			}
-			got := run(t, leftover.Scope(f.repo.Git), f.input(head, tk, cfg))
+			in := f.input(head, tk, cfg)
+			in.Others = tt.others
+			got := run(t, leftover.Scope(f.repo.Git), in)
 			paths := make([]string, 0, len(got))
 			for _, g := range got {
 				assert.Equal(t, leftover.ScopeName, g.Check)

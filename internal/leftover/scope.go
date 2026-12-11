@@ -38,6 +38,14 @@ func (s scopeCheck) Run(ctx context.Context, in check.Input) ([]check.Finding, e
 				Path:   p,
 				Detail: "path is outside the task scope, the shared paths and the generated paths",
 			})
+			continue
+		}
+		if holder, held := heldByOther(in, p); held {
+			findings = append(findings, check.Finding{
+				Check:  ScopeName,
+				Path:   p,
+				Detail: fmt.Sprintf("path is also in the scope of live task %q; the shared paths changed after the tasks started", holder),
+			})
 		}
 	}
 	return findings, nil
