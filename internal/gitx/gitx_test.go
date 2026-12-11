@@ -66,7 +66,7 @@ func TestExecRun(t *testing.T) {
 
 func TestExecEnvOverridesProcessEnv(t *testing.T) {
 	t.Parallel()
-	e := gitx.Exec{Env: []string{"GIT_AUTHOR_NAME=Override"}}
+	e := gitx.Exec{Env: []string{"GIT_AUTHOR_NAME=Override", "GIT_AUTHOR_EMAIL=override@example.invalid"}}
 	out, err := e.Run(context.Background(), t.TempDir(), "var", "GIT_AUTHOR_IDENT")
 	require.NoError(t, err)
 	assert.Contains(t, out, "Override")
