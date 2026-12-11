@@ -22,6 +22,7 @@ import (
 const (
 	KindWorktreeMissing = "worktree-missing"
 	KindBranchMissing   = "branch-missing"
+	KindBaseMissing     = "base-missing"
 	KindOrphanBranch    = "orphan-branch"
 	KindOrphanWorktree  = "orphan-worktree"
 	KindLandLeftover    = "land-leftover"
@@ -48,7 +49,7 @@ const (
 )
 
 var kindOrder = []string{
-	KindWorktreeMissing, KindBranchMissing, KindOrphanBranch, KindOrphanWorktree,
+	KindWorktreeMissing, KindBranchMissing, KindBaseMissing, KindOrphanBranch, KindOrphanWorktree,
 	KindLandLeftover, KindRatchetLeftover, KindRatchetCache, KindIdleTask,
 }
 
@@ -183,7 +184,15 @@ func (i *inspector) checkTask(ctx context.Context, t registry.Task) error {
 }
 
 func (i *inspector) checkIdle(ctx context.Context, t registry.Task, branch string) error {
-	if t.Base == "" || i.now().Sub(t.CreatedAt) <= IdleAfter {
+	if t.Base == "" {
+		i.add(KindBaseMissing, t.ID, "task records no base branch")
+		return nil
+	}
+	if !i.baseExists(ctx, t.Base) {
+		i.add(KindBaseMissing, t.ID, "base branch "+t.Base+" does not exist")
+		return nil
+	}
+	if i.now().Sub(t.CreatedAt) <= IdleAfter {
 		return nil
 	}
 	out, err := i.git.Run(ctx, i.repo.CommonDir, "rev-list", "--count", headsPrefix+t.Base+".."+headsPrefix+branch)
@@ -198,6 +207,12 @@ func (i *inspector) checkIdle(ctx context.Context, t registry.Task, branch strin
 		i.add(KindIdleTask, t.ID, "no commits since "+t.CreatedAt.UTC().Format(time.RFC3339))
 	}
 	return nil
+}
+
+// baseExists treats any rev-parse failure as a missing ref; a real git fault resurfaces in the later calls.
+func (i *inspector) baseExists(ctx context.Context, base string) bool {
+	_, err := i.git.Run(ctx, i.repo.CommonDir, "rev-parse", "--verify", "--quiet", headsPrefix+base)
+	return err == nil
 }
 
 func (i *inspector) checkDirs() error {
@@ -265,6 +280,8 @@ func Remedy(f Finding) string {
 	switch f.Kind {
 	case KindWorktreeMissing, KindBranchMissing, KindIdleTask:
 		return "collab abandon " + f.Subject
+	case KindBaseMissing:
+		return "collab abandon " + f.Subject + ", or restore the base branch"
 	case KindOrphanBranch:
 		return "git branch -d " + q
 	case KindOrphanWorktree:

@@ -255,3 +255,32 @@ func TestInspectIdleTaskAfterSyncOnly(t *testing.T) {
 
 	require.Equal(t, []string{doctor.KindIdleTask}, kinds(got), "a task that only synced has no commits of its own")
 }
+
+func TestInspectBaseMissing(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		base       string
+		wantDetail string
+	}{
+		{name: "base branch deleted", base: "gone", wantDetail: "gone"},
+		{name: "base empty", base: "", wantDetail: "no base"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			tk := f.start(t, "a")
+			tk.Base = tc.base
+			require.NoError(t, f.reg.Put(tk))
+			f.Run("branch", "agent/ghost")
+
+			got := f.inspect(t, doctor.WithClock(func() time.Time { return tk.CreatedAt.Add(25 * time.Hour) }))
+
+			require.Equal(t, []string{doctor.KindBaseMissing, doctor.KindOrphanBranch}, kinds(got))
+			assert.Equal(t, "a", got[0].Subject)
+			assert.Contains(t, got[0].Detail, tc.wantDetail)
+			assert.Equal(t, "collab abandon a, or restore the base branch", doctor.Remedy(got[0]))
+		})
+	}
+}
