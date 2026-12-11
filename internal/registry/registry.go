@@ -62,6 +62,7 @@ type Task struct {
 	ID           string    `json:"id"`
 	Branch       string    `json:"branch"`
 	BaseSHA      string    `json:"base_sha"`
+	Base         string    `json:"base"` // base branch, fixed at start
 	Owner        string    `json:"owner"`
 	Worktree     string    `json:"worktree"`
 	State        State     `json:"state"`
@@ -115,6 +116,16 @@ func ValidID(id string) error {
 		return fmt.Errorf("%w: %q must match ^[a-z0-9][a-z0-9._-]{0,%d}$", ErrInvalidID, id, maxIDLen-1)
 	}
 	return nil
+}
+
+// PinnedBase returns the base branch that the live tasks share, "" when no task is live.
+func PinnedBase(tasks []Task) string {
+	for _, t := range tasks {
+		if t.State.Live() && t.Base != "" {
+			return t.Base
+		}
+	}
+	return ""
 }
 
 // BranchFor returns the task branch name for id.

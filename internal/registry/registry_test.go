@@ -210,3 +210,23 @@ func TestClaims(t *testing.T) {
 		assert.Empty(t, registry.Claims(nil, ""))
 	})
 }
+
+func TestPinnedBase(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		want  string
+		tasks []registry.Task
+	}{
+		{name: "good: base of a live task", want: "main", tasks: []registry.Task{{ID: "a", State: registry.StateQueued, Base: "main"}}},
+		{name: "bad: landed and abandoned tasks do not pin", tasks: []registry.Task{{ID: "a", State: registry.StateLanded, Base: "main"}, {ID: "b", State: registry.StateAbandoned, Base: "main"}}},
+		{name: "edge: live task without a base is skipped", want: "dev", tasks: []registry.Task{{ID: "a", State: registry.StateActive}, {ID: "b", State: registry.StateConflict, Base: "dev"}}},
+		{name: "edge: no tasks"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tt.want, registry.PinnedBase(tt.tasks))
+		})
+	}
+}
