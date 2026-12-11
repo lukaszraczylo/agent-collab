@@ -41,6 +41,8 @@ const (
 	FieldOverrode   = "overrode"
 	FieldKept       = "kept"
 	FieldSubmitted  = "sha"
+	// FieldRecovered is "true" on a landed entry that finished an interrupted landing.
+	FieldRecovered = "recovered"
 )
 
 const (
@@ -50,6 +52,9 @@ const (
 	DetailChangedAfterSubmit = "changed after submit; submit again"
 
 	headRef = "HEAD"
+
+	valueTrue     = "true"
+	noteRecovered = "interrupted landing recovered"
 
 	detailNoBase = "task record has no base; start the task again"
 	skipPrefix   = "skipped: "
@@ -151,6 +156,11 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 		cfg, v, err = tl.loadConfig(ctx, baseTip)
 		if err != nil {
 			return Outcome{}, err
+		}
+	}
+	if v == nil {
+		if out, ok, err := tl.recoverLanding(ctx, t, baseTip, cfg.Keep); err != nil || ok {
+			return out, err
 		}
 	}
 	if v == nil {
@@ -256,30 +266,58 @@ func (l *lander) land(ctx context.Context, t registry.Task, baseTip, head string
 		return Outcome{}, err
 	}
 	ctx = context.WithoutCancel(ctx)
+	intent := registry.Entry{Event: EventLandingIntent, Task: t.ID, Fields: map[string]string{
+		FieldSubmitted: t.SubmittedSHA, FieldHead: head, FieldBaseBefore: baseTip,
+	}}
+	if err := l.o.Reg.Journal(intent); err != nil {
+		return Outcome{}, fmt.Errorf("journal %s: %w", EventLandingIntent, err)
+	}
 	if err := l.fastForward(ctx, baseTip, head); err != nil {
 		return Outcome{}, err
 	}
+	return l.finishLanding(ctx, t, baseTip, head, keep, false)
+}
+
+// finishLanding records a landing whose commits are on the base: it marks the task landed,
+// cleans up and journals the result.
+func (l *lander) finishLanding(ctx context.Context, t registry.Task, baseBefore, head string, keep []string, recovered bool) (Outcome, error) {
 	overrode, err := l.markLanded(ctx, t)
 	if err != nil {
 		return Outcome{}, err
 	}
 	res := l.cleanup(ctx, t, head, keep)
+	if recovered {
+		res.note = joinNotes(noteRecovered, res.note)
+	}
 	if res.note != "" {
 		if err := l.setDetail(ctx, t.ID, res.note); err != nil {
 			return Outcome{}, err
 		}
 	}
-	fields := map[string]string{FieldBaseBefore: baseTip, FieldBaseAfter: head, FieldHead: head}
+	fields := map[string]string{FieldBaseBefore: baseBefore, FieldBaseAfter: head, FieldHead: head}
 	if overrode != "" {
 		fields[FieldOverrode] = overrode
 	}
 	if res.kept != "" {
 		fields[FieldKept] = res.kept
 	}
+	if recovered {
+		fields[FieldRecovered] = valueTrue
+	}
 	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
 	}
 	return Outcome{Task: t.ID, State: registry.StateLanded, Detail: res.note, Head: head}, nil
+}
+
+func joinNotes(notes ...string) string {
+	var kept []string
+	for _, n := range notes {
+		if n != "" {
+			kept = append(kept, n)
+		}
+	}
+	return strings.Join(kept, noteSep)
 }
 
 // settle records a verdict that did not land the task. It writes nothing when the task

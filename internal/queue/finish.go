@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -98,4 +99,59 @@ func (r cleanupResult) withKept() cleanupResult {
 	}
 	r.note += "ignored files kept in " + r.kept
 	return r
+}
+
+// recoverLanding finishes the bookkeeping of a landing that stopped after the fast-forward.
+// It reports false when no landing of this submission reached the base.
+func (l *lander) recoverLanding(ctx context.Context, t registry.Task, baseTip string, keep []string) (Outcome, bool, error) {
+	entries, err := l.o.Reg.Entries()
+	if err != nil {
+		return Outcome{}, false, fmt.Errorf("read journal: %w", err)
+	}
+	intent, ok := openIntent(entries, t)
+	if !ok {
+		return Outcome{}, false, nil
+	}
+	head := intent.Fields[FieldHead]
+	onBase, err := l.reachable(ctx, head, baseTip)
+	if err != nil || !onBase {
+		return Outcome{}, false, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	out, err := l.finishLanding(ctx, t, intent.Fields[FieldBaseBefore], head, keep, true)
+	return out, err == nil, err
+}
+
+// openIntent returns the newest landing intent of this submission that no later landed entry closes.
+func openIntent(entries []registry.Entry, t registry.Task) (registry.Entry, bool) {
+	var found registry.Entry
+	open := false
+	for _, e := range entries {
+		if e.Task != t.ID {
+			continue
+		}
+		switch {
+		case e.Event == EventLanded:
+			open = false
+		case e.Event == EventLandingIntent && e.Fields[FieldSubmitted] == t.SubmittedSHA && e.Fields[FieldHead] != "":
+			found, open = e, true
+		}
+	}
+	return found, open
+}
+
+// reachable reports whether commit is the base tip or one of its ancestors. A commit that git
+// cannot resolve is not on the base.
+func (l *lander) reachable(ctx context.Context, commit, baseTip string) (bool, error) {
+	if commit == baseTip {
+		return true, nil
+	}
+	_, err := l.git(ctx, l.commonDir, "merge-base", "--is-ancestor", commit, baseTip)
+	if err == nil {
+		return true, nil
+	}
+	if gitx.ExitCode(err) > 0 {
+		return false, nil
+	}
+	return false, fmt.Errorf("check %s against %s: %w", commit, baseTip, err)
 }
