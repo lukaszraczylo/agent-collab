@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -86,13 +87,16 @@ func (f *FS) flock(ctx context.Context, name string, wait bool) (func() error, e
 			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, err))
 		}
 		if !wait {
-			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, ErrBusy))
+			return nil, closeAfter(file, fmt.Errorf("lock %s%s: %w", path, holderText(path), ErrBusy))
 		}
 		select {
 		case <-ctx.Done():
-			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, ctx.Err()))
+			return nil, closeAfter(file, fmt.Errorf("lock %s%s: %w: %w", path, holderText(path), ErrBusy, ctx.Err()))
 		case <-time.After(lockPoll):
 		}
+	}
+	if err := writeHolder(file); err != nil {
+		return nil, closeAfter(file, fmt.Errorf("record holder in %s: %w", path, err))
 	}
 	var once sync.Once
 	var unlockErr error
@@ -105,6 +109,29 @@ func (f *FS) flock(ctx context.Context, name string, wait bool) (func() error, e
 		})
 		return unlockErr
 	}, nil
+}
+
+// writeHolder replaces the lock file content with this process id. The flock is the lock; the
+// id only tells a blocked caller who to look at.
+func writeHolder(file *os.File) error {
+	if err := file.Truncate(0); err != nil {
+		return err
+	}
+	_, err := file.WriteAt([]byte(strconv.Itoa(os.Getpid())), 0)
+	return err
+}
+
+// holderText describes the pid in a lock file, or is empty when the file holds none.
+func holderText(path string) string {
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the registry dir
+	if err != nil {
+		return ""
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (held by pid %d)", pid)
 }
 
 func closeAfter(file *os.File, err error) error {

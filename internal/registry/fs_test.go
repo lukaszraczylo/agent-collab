@@ -591,3 +591,51 @@ func TestFSFormatVersion(t *testing.T) {
 	})
 }
 
+func TestFSLockHolder(t *testing.T) {
+	t.Parallel()
+	pid := strconv.Itoa(os.Getpid())
+
+	t.Run("good busy error names the holder pid", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		a, b := newFS(t, dir), newFS(t, dir)
+		unlock, err := a.LandLock(context.Background(), false)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unlock()) })
+
+		_, err = b.LandLock(context.Background(), false)
+
+		require.ErrorIs(t, err, registry.ErrBusy)
+		assert.Contains(t, err.Error(), "held by pid "+pid)
+	})
+	t.Run("good cancelled wait names the holder pid", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		a, b := newFS(t, dir), newFS(t, dir)
+		unlock, err := a.LandLock(context.Background(), false)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unlock()) })
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err = b.LandLock(ctx, true)
+
+		require.ErrorIs(t, err, registry.ErrBusy)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Contains(t, err.Error(), "held by pid "+pid)
+	})
+	t.Run("good lock file without a pid gives a plain busy error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		a, b := newFS(t, dir), newFS(t, dir)
+		unlock, err := a.LandLock(context.Background(), false)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, unlock()) })
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "collab", "land.lock"), []byte("junk"), 0o600))
+
+		_, err = b.LandLock(context.Background(), false)
+
+		require.ErrorIs(t, err, registry.ErrBusy)
+		assert.NotContains(t, err.Error(), "held by pid")
+	})
+}
