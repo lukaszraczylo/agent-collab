@@ -1,0 +1,111 @@
+package hook
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+)
+
+// Git dir entries whose presence marks a merge or rebase that git itself is committing for.
+const (
+	markerMerge       = "MERGE_HEAD"
+	markerRebaseMerge = "rebase-merge"
+	markerRebaseApply = "rebase-apply"
+)
+
+// CheckCommit decides whether the staged changes in the worktree at dir may be committed.
+func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
+	repo, err := gitx.Discover(ctx, git, dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return allow(), nil
+	}
+	if err != nil {
+		return Decision{}, fmt.Errorf("discover %s: %w", dir, err)
+	}
+	if repo.Top == "" {
+		return allow(), nil
+	}
+	p, enabled, err := loadPolicy(open, repo)
+	if err != nil {
+		return Decision{}, err
+	}
+	if !enabled {
+		return allow(), nil
+	}
+	staged, err := stagedPaths(ctx, git, repo.Top)
+	if err != nil {
+		return Decision{}, err
+	}
+	if len(staged) == 0 {
+		return allow(), nil
+	}
+	if p.branchDeny != "" {
+		return p.denyBranch(ctx, git, repo.Top, staged)
+	}
+	return denyPaths(p, staged), nil
+}
+
+func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {
+	out, err := git.Run(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list staged paths: %w", err)
+	}
+	var paths []string
+	for p := range strings.SplitSeq(out, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// denyBranch blocks a direct commit on the base branch, except one git makes during a merge or rebase.
+func (p policy) denyBranch(ctx context.Context, git gitx.Runner, top string, staged []string) (Decision, error) {
+	busy, err := integrationInProgress(ctx, git, top)
+	if err != nil {
+		return Decision{}, err
+	}
+	if busy {
+		return allow(), nil
+	}
+	return deny(fmt.Sprintf("commit denied: %s; staged: %s", p.branchDeny, capped(staged, ", "))), nil
+}
+
+func denyPaths(p policy, staged []string) Decision {
+	var offenders []string
+	for _, rel := range staged {
+		if reason := p.judge(rel); reason != "" {
+			offenders = append(offenders, rel+": "+reason)
+		}
+	}
+	if len(offenders) == 0 {
+		return allow()
+	}
+	return deny("commit denied, staged paths not allowed here:\n" + capped(offenders, "\n"))
+}
+
+// capped joins at most maxListed items and counts the rest.
+func capped(items []string, sep string) string {
+	if len(items) <= maxListed {
+		return strings.Join(items, sep)
+	}
+	return fmt.Sprintf("%s%sand %d more", strings.Join(items[:maxListed], sep), sep, len(items)-maxListed)
+}
+
+func integrationInProgress(ctx context.Context, git gitx.Runner, top string) (bool, error) {
+	out, err := git.Run(ctx, top, "rev-parse", "--path-format=absolute",
+		"--git-path", markerMerge, "--git-path", markerRebaseMerge, "--git-path", markerRebaseApply)
+	if err != nil {
+		return false, fmt.Errorf("find merge state: %w", err)
+	}
+	for path := range strings.SplitSeq(out, "\n") {
+		if _, err := os.Lstat(path); err == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}

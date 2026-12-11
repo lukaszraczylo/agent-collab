@@ -1,0 +1,149 @@
+package task
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"strings"
+
+	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/scope"
+)
+
+const minSupersedeCommit = 7
+
+var supersedeCommit = regexp.MustCompile(`^[0-9a-fA-F]{` + fmt.Sprint(minSupersedeCommit) + `,}$`)
+
+// SubmitInput selects the task to queue; an empty ID means the branch checked out in dir.
+type SubmitInput struct {
+	ID         string
+	Supersedes []registry.Supersede
+}
+
+// Submit validates a finished task and marks it queued for the merge queue.
+func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.Task, error) {
+	supersedes, err := normalizeSupersedes(in.Supersedes)
+	if err != nil {
+		return registry.Task{}, err
+	}
+	repo, id, err := locate(ctx, d.Git, dir, in.ID)
+	if err != nil {
+		return registry.Task{}, err
+	}
+	var out registry.Task
+	err = withLock(ctx, d.Reg, func() error {
+		t, err := d.Reg.Get(id)
+		if err != nil {
+			return err
+		}
+		if err := requireSubmittable(t); err != nil {
+			return err
+		}
+		cfg, err := loadConfig(ctx, d.Git, repo, dir)
+		if err != nil {
+			return err
+		}
+		sha, err := d.verifyReady(ctx, t, cfg)
+		if err != nil {
+			return err
+		}
+		out, err = d.queue(t, sha, supersedes)
+		return err
+	})
+	return out, err
+}
+
+func requireSubmittable(t registry.Task) error {
+	switch t.State {
+	case registry.StateActive, registry.StateConflict, registry.StateRejected:
+		return nil
+	default:
+		return fmt.Errorf("%w: task %q is %s, expected active, conflict or rejected", ErrState, t.ID, t.State)
+	}
+}
+
+// verifyReady runs the git checks and returns the branch tip to submit.
+func (d Deps) verifyReady(ctx context.Context, t registry.Task, cfg *config.Config) (string, error) {
+	if err := requireNoRebase(ctx, d.Git, t.Worktree); err != nil {
+		return "", err
+	}
+	if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
+		return "", err
+	}
+	if err := d.requireCommits(ctx, t, cfg.Base); err != nil {
+		return "", err
+	}
+	if err := d.requireInScope(ctx, t, cfg); err != nil {
+		return "", err
+	}
+	sha, err := d.Git.Run(ctx, t.Worktree, "rev-parse", "--verify", branchPrefix+t.Branch)
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", t.Branch, err)
+	}
+	return sha, nil
+}
+
+func (d Deps) requireCommits(ctx context.Context, t registry.Task, base string) error {
+	out, err := d.Git.Run(ctx, t.Worktree, "rev-list", "--count", base+".."+branchPrefix+t.Branch)
+	if err != nil {
+		return fmt.Errorf("count commits of %s: %w", t.Branch, err)
+	}
+	if out == "0" {
+		return fmt.Errorf("%w: %s has nothing beyond %s", ErrNoCommits, t.Branch, base)
+	}
+	return nil
+}
+
+// requireInScope uses the three-dot diff, so commits that other tasks landed since the merge base do not count.
+func (d Deps) requireInScope(ctx context.Context, t registry.Task, cfg *config.Config) error {
+	out, err := d.Git.Run(ctx, t.Worktree, "diff", "--name-only", "--no-renames", "-z",
+		cfg.Base+"..."+branchPrefix+t.Branch)
+	if err != nil {
+		return fmt.Errorf("list changes of %s: %w", t.Branch, err)
+	}
+	generated := cfg.GeneratedPaths()
+	var bad []string
+	for _, p := range splitNUL(out) {
+		if !scope.Allowed(p, t.Scope, cfg.Shared, generated) {
+			bad = append(bad, p)
+		}
+	}
+	if len(bad) > 0 {
+		return fmt.Errorf("%w: %s (scope: %s)", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(t.Scope, ", "))
+	}
+	return nil
+}
+
+func (d Deps) queue(t registry.Task, sha string, supersedes []registry.Supersede) (registry.Task, error) {
+	t.State = registry.StateQueued
+	t.QueuedAt = d.now()
+	t.SubmittedSHA = sha
+	t.Detail = ""
+	t.Supersedes = supersedes
+	if err := d.Reg.Put(t); err != nil {
+		return registry.Task{}, fmt.Errorf("store task %q: %w", t.ID, err)
+	}
+	if err := d.journal(EventSubmitted, t.ID, map[string]string{FieldSHA: sha}); err != nil {
+		return registry.Task{}, err
+	}
+	return d.Reg.Get(t.ID)
+}
+
+func normalizeSupersedes(in []registry.Supersede) ([]registry.Supersede, error) {
+	var out []registry.Supersede
+	for i, s := range in {
+		if !supersedeCommit.MatchString(s.Commit) {
+			return nil, fmt.Errorf("%w: entry %d needs a commit of at least %d hex characters, got %q", ErrSupersede, i, minSupersedeCommit, s.Commit)
+		}
+		p, err := scope.Normalize(s.Path)
+		if err != nil {
+			return nil, fmt.Errorf("%w: entry %d: %w", ErrSupersede, i, err)
+		}
+		if strings.TrimSpace(s.Reason) == "" {
+			return nil, fmt.Errorf("%w: entry %d (%s) needs a reason", ErrSupersede, i, s.Commit)
+		}
+		out = append(out, registry.Supersede{Commit: s.Commit, Path: p, Reason: s.Reason})
+	}
+	return out, nil
+}
