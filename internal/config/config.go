@@ -24,6 +24,9 @@ const (
 
 	defaultBase = "main"
 
+	tagBool = "!!bool"
+	tagNull = "!!null"
+
 	// git show prints one of these when the path is absent from an otherwise valid ref.
 	missingInRef    = "does not exist in"
 	missingInRefAlt = "exists on disk, but not in"
@@ -45,11 +48,15 @@ type Config struct {
 	Shared    []string    `yaml:"shared"`
 	Generated []Generated `yaml:"generated"`
 	Ratchet   []string    `yaml:"ratchet"`
-	Keep      []string    `yaml:"keep"` // ignored paths that cleanup moves aside instead of deleting
+	Keep      []string    `yaml:"keep"`   // ignored paths that cleanup moves aside instead of deleting
+	Strict    bool        `yaml:"strict"` // base checkout is integration-only even with no live task
 }
 
 // Parse decodes and validates config data. An empty document yields the defaults.
 func Parse(data []byte) (*Config, error) {
+	if err := strictTypeError(data); err != nil {
+		return nil, err
+	}
 	c := &Config{}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -85,6 +92,20 @@ func Parse(data []byte) (*Config, error) {
 		g.Path = n
 	}
 	return c, nil
+}
+
+// strictTypeError names the strict key when its value is not a boolean, so the error is not a bare type mismatch.
+func strictTypeError(data []byte) error {
+	var doc struct {
+		Strict yaml.Node `yaml:"strict"`
+	}
+	if yaml.Unmarshal(data, &doc) != nil || doc.Strict.IsZero() {
+		return nil
+	}
+	if doc.Strict.Tag == tagBool || doc.Strict.Tag == tagNull {
+		return nil
+	}
+	return fmt.Errorf("parse %s: strict: want true or false, got %q", FileName, doc.Strict.Value)
 }
 
 // LoadFile reads dir/.collab.yaml, or returns ErrNotEnabled when it is missing.
