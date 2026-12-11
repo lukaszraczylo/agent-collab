@@ -110,8 +110,11 @@ func commandDocs() map[string]commandDoc {
 			},
 		},
 		"hook": {
-			synopsis: "pre-write",
-			about: "Claude Code PreToolUse hook. It reads the hook JSON on stdin and prints a deny response on stdout when the write is outside the scope. " +
+			synopsis: "pre-write|pre-worktree",
+			about: "Claude Code PreToolUse hook. It reads the hook JSON on stdin and prints a deny response on stdout. " +
+				"pre-write (Edit, Write) denies a write outside the scope. " +
+				"pre-worktree (Agent, Bash, EnterWorktree) denies a worktree made outside `collab start` in an enabled repository: " +
+				"an agent call with worktree isolation, a new EnterWorktree, and `git worktree add` without --detach. " +
 				"It changes nothing on disk and fails open on an internal error.",
 			exits: []exitText{{text: "allowed, denied with a JSON response, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},

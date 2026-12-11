@@ -138,7 +138,8 @@ Commands:
   doctor                  list leftovers and the command that clears each
   check-write <path>      editor hook: exit 2 when the write is denied
   check-commit            git hook: exit 2 when the commit is denied
-  hook pre-write          Claude Code PreToolUse hook; reads JSON on stdin
+  hook pre-write          Claude Code PreToolUse hook for Edit and Write; reads JSON on stdin
+  hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
   version                 print the version
   help                    print this text
 

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -15,12 +16,21 @@ const (
 	decisionDeny        = "deny"
 	maxHookInputBytes   = 1 << 20
 	subPreWrite         = "pre-write"
+	subPreWorktree      = "pre-worktree"
+	toolBash            = "Bash"
+	toolEnterWorktree   = "EnterWorktree"
+	isolationWorktree   = "worktree"
 )
 
 // preToolUseInput is the part of the Claude Code PreToolUse hook input that collab reads.
 type preToolUseInput struct {
+	ToolName  string `json:"tool_name"`
+	Cwd       string `json:"cwd"`
 	ToolInput struct {
-		FilePath string `json:"file_path"`
+		FilePath  string `json:"file_path"`
+		Command   string `json:"command"`
+		Isolation string `json:"isolation"`
+		Path      string `json:"path"`
 	} `json:"tool_input"`
 }
 
@@ -89,30 +99,70 @@ func (a *app) checkCommitCmd(ctx context.Context, args []string) int {
 }
 
 func (a *app) hookCmd(ctx context.Context, args []string) int {
-	if len(args) != 1 || args[0] != subPreWrite {
-		return a.usageError("usage: collab hook pre-write")
+	if len(args) != 1 || (args[0] != subPreWrite && args[0] != subPreWorktree) {
+		return a.usageError("usage: collab hook pre-write|pre-worktree")
 	}
 	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, maxHookInputBytes))
 	if err != nil {
 		return a.warn(err)
 	}
 	var in preToolUseInput
-	if json.Unmarshal(data, &in) != nil || in.ToolInput.FilePath == "" {
+	if json.Unmarshal(data, &in) != nil {
 		return ExitOK
 	}
-	d, err := hook.CheckWrite(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath))
+	judge := a.judgeWrite
+	if args[0] == subPreWorktree {
+		judge = a.judgeWorktree
+	}
+	d, err := judge(ctx, in)
 	if err != nil {
 		return a.warn(err)
 	}
 	if d.Allow {
 		return ExitOK
 	}
-	out, err := json.Marshal(denyOutput{HookSpecificOutput: denyBody{
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false) // the reason holds `<id>`; the reader is not a browser
+	if err := enc.Encode(denyOutput{HookSpecificOutput: denyBody{
 		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: d.Reason,
-	}})
-	if err != nil {
+	}}); err != nil {
 		return a.warn(err)
 	}
-	a.printf(a.env.Stdout, "%s\n", out)
+	a.printf(a.env.Stdout, "%s", out.String())
 	return ExitOK
+}
+
+func (a *app) judgeWrite(ctx context.Context, in preToolUseInput) (hook.Decision, error) {
+	if in.ToolInput.FilePath == "" {
+		return hook.Decision{Allow: true}, nil
+	}
+	return hook.CheckWrite(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath))
+}
+
+// judgeWorktree denies the first worktree that the tool call would create outside collab.
+func (a *app) judgeWorktree(ctx context.Context, in preToolUseInput) (hook.Decision, error) {
+	cwd := a.env.Dir
+	if in.Cwd != "" {
+		cwd = a.absPath(in.Cwd)
+	}
+	var dirs []string
+	src := hook.SourceAgent
+	switch {
+	case in.ToolName == toolBash:
+		dirs, src = hook.WorktreeAddDirs(in.ToolInput.Command, cwd), hook.SourceGit
+	case in.ToolName == toolEnterWorktree:
+		if in.ToolInput.Path == "" {
+			dirs, src = []string{cwd}, hook.SourceEnter
+		}
+	case in.ToolInput.Isolation == isolationWorktree:
+		dirs = []string{cwd}
+	}
+	for _, dir := range dirs {
+		d, err := hook.CheckWorktree(ctx, a.env.Git, openRegistry, dir, src)
+		if err != nil || !d.Allow {
+			return d, err
+		}
+	}
+	return hook.Decision{Allow: true}, nil
 }

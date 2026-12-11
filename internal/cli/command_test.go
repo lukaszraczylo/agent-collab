@@ -350,3 +350,68 @@ func TestCheckCommitMerge(t *testing.T) {
 	r = h.base("check-commit", "extra")
 	assert.Equal(t, cli.ExitError, r.code)
 }
+
+func worktreeHookInput(tool, cwd string, toolInput map[string]any) string {
+	data, err := json.Marshal(map[string]any{
+		"hook_event_name": "PreToolUse",
+		"tool_name":       tool,
+		"cwd":             cwd,
+		"tool_input":      toolInput,
+	})
+	if err != nil {
+		panic(err) // the input is a fixed map of strings
+	}
+	return string(data)
+}
+
+func TestHookPreWorktree(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	plain := t.TempDir()
+	cases := []struct {
+		name   string
+		stdin  string
+		reason string
+	}{
+		{"bad agent with worktree isolation", worktreeHookInput("Agent", h.repo.Dir, map[string]any{"isolation": "worktree", "prompt": "x"}), "isolation"},
+		{"bad legacy Task tool name", worktreeHookInput("Task", h.repo.Dir, map[string]any{"isolation": "worktree"}), "isolation"},
+		{"bad new EnterWorktree", worktreeHookInput("EnterWorktree", h.repo.Dir, map[string]any{"name": "x"}), "EnterWorktree"},
+		{"bad git worktree add", worktreeHookInput("Bash", h.repo.Dir, map[string]any{"command": "git worktree add -b x ../x"}), "git worktree add"},
+		{"bad git -C from another directory", worktreeHookInput("Bash", plain, map[string]any{"command": "git -C " + h.repo.Dir + " worktree add ../x"}), "git worktree add"},
+		{"good agent without isolation", worktreeHookInput("Agent", h.repo.Dir, map[string]any{"prompt": "x"}), ""},
+		{"good agent with remote isolation", worktreeHookInput("Agent", h.repo.Dir, map[string]any{"isolation": "remote"}), ""},
+		{"good EnterWorktree into an existing path", worktreeHookInput("EnterWorktree", h.repo.Dir, map[string]any{"path": "/some/worktree"}), ""},
+		{"good detached add", worktreeHookInput("Bash", h.repo.Dir, map[string]any{"command": "git worktree add --detach /tmp/probe"}), ""},
+		{"good other command", worktreeHookInput("Bash", h.repo.Dir, map[string]any{"command": "git worktree list"}), ""},
+		{"good words inside a commit message", worktreeHookInput("Bash", h.repo.Dir, map[string]any{"command": `git commit -m "use git worktree add"`}), ""},
+		{"good directory outside any repository", worktreeHookInput("Agent", plain, map[string]any{"isolation": "worktree"}), ""},
+		{"good add in a repository that is not enabled", worktreeHookInput("Bash", h.repo.Dir, map[string]any{"command": "cd " + plain + " && git worktree add x"}), ""},
+		{"edge empty input", "", ""},
+		{"edge not json", "not json", ""},
+		{"edge tool input is not an object", `{"tool_name":"Bash","tool_input":"x"}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := h.cli(h.repo.Dir, tc.stdin, "hook", "pre-worktree")
+			assert.Equal(t, cli.ExitOK, r.code, r.err)
+			assert.Empty(t, r.err)
+			if tc.reason == "" {
+				assert.Empty(t, r.out)
+				return
+			}
+			var got struct {
+				HookSpecificOutput map[string]string `json:"hookSpecificOutput"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(r.out), &got), r.out)
+			assert.Equal(t, "deny", got.HookSpecificOutput["permissionDecision"])
+			assert.Contains(t, got.HookSpecificOutput["permissionDecisionReason"], tc.reason)
+			assert.Contains(t, got.HookSpecificOutput["permissionDecisionReason"], "collab start")
+		})
+	}
+	t.Run("bad unknown subcommand is a usage error", func(t *testing.T) {
+		t.Parallel()
+		r := h.cli(h.repo.Dir, "", "hook", "pre-nothing")
+		assert.Equal(t, cli.ExitError, r.code)
+	})
+}
