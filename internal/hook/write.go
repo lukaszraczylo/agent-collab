@@ -42,7 +42,7 @@ func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) 
 	if ignored {
 		return allow(), nil
 	}
-	p, enabled, err := loadPolicy(open, repo)
+	p, enabled, err := loadPolicy(ctx, git, open, repo)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -78,6 +78,16 @@ func resolvePath(path string) (string, error) {
 		rest = filepath.Join(filepath.Base(cur), rest)
 		cur = parent
 	}
+}
+
+// optedIn reports whether the checkout that holds dir has a .collab.yaml. It starts no process.
+func optedIn(dir string) bool {
+	resolved, err := resolvePath(dir)
+	if err != nil {
+		return true // cannot tell without git; let the full check decide
+	}
+	candidate, found := findCheckout(resolved)
+	return found && fileExists(filepath.Join(candidate, config.FileName))
 }
 
 // findCheckout walks up from the directory of resolved to the first directory holding .git.

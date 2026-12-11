@@ -47,7 +47,7 @@ func (e *env) task(t *testing.T, id string, state registry.State, scope ...strin
 	t.Helper()
 	wt := filepath.Join(e.Dir, ".worktrees", id)
 	e.Run("worktree", "add", "-b", "agent/"+id, wt)
-	require.NoError(t, e.reg.Put(registry.Task{ID: id, Branch: "agent/" + id, State: state, Scope: scope, Worktree: wt}))
+	require.NoError(t, e.reg.Put(registry.Task{ID: id, Branch: "agent/" + id, State: state, Scope: scope, Worktree: wt, Base: "main"}))
 	return wt
 }
 

@@ -47,14 +47,10 @@ func Start(ctx context.Context, d Deps, dir string, in StartInput) (registry.Tas
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("locate clone: %w", err)
 	}
-	cfg, err := loadConfig(ctx, d.Git, repo, dir)
-	if err != nil {
-		return registry.Task{}, err
-	}
 	var out registry.Task
 	err = withLock(ctx, d.Reg, func() error {
 		var err error
-		out, err = d.startLocked(ctx, dir, repo, cfg, in, want)
+		out, err = d.startLocked(ctx, dir, repo, in, want)
 		return err
 	})
 	return out, err
@@ -75,10 +71,14 @@ func normalizeScope(in []string) ([]string, error) {
 	return out, nil
 }
 
-func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, cfg *config.Config, in StartInput, want []string) (registry.Task, error) {
+func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, in StartInput, want []string) (registry.Task, error) {
 	tasks, err := d.Reg.List()
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("list tasks: %w", err)
+	}
+	base, cfg, err := d.resolveBase(ctx, dir, repo, tasks)
+	if err != nil {
+		return registry.Task{}, err
 	}
 	if err := checkFree(tasks, in.ID, want, cfg.Shared); err != nil {
 		return registry.Task{}, err
@@ -91,9 +91,9 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, cfg *
 	if err := d.checkUnused(ctx, dir, branch, path); err != nil {
 		return registry.Task{}, err
 	}
-	baseSHA, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", cfg.Base+"^{commit}")
+	baseSHA, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", branchPrefix+base+"^{commit}")
 	if err != nil {
-		return registry.Task{}, fmt.Errorf("resolve base %s: %w", cfg.Base, err)
+		return registry.Task{}, fmt.Errorf("resolve base %s: %w", base, err)
 	}
 	if !repo.Bare {
 		if err := d.ensureExcluded(ctx, top, repo.CommonDir); err != nil {
@@ -104,7 +104,7 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, cfg *
 		return registry.Task{}, fmt.Errorf("create worktree %s: %w", path, err)
 	}
 	t := registry.Task{
-		ID: in.ID, Branch: branch, BaseSHA: baseSHA, Owner: in.Owner,
+		ID: in.ID, Branch: branch, Base: base, BaseSHA: baseSHA, Owner: in.Owner,
 		Worktree: path, State: registry.StateActive, Scope: want,
 	}
 	if err := d.record(t); err != nil {
@@ -115,6 +115,58 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, cfg *
 		return registry.Task{}, fmt.Errorf("read back task: %w", err)
 	}
 	return stored, nil
+}
+
+// resolveBase picks the base branch and returns its committed config.
+// Live tasks fix the base; otherwise the checkout where start runs names it.
+func (d Deps) resolveBase(ctx context.Context, dir string, repo gitx.Repo, tasks []registry.Task) (string, *config.Config, error) {
+	base := registry.PinnedBase(tasks)
+	if base == "" {
+		var err error
+		if base, err = checkoutBase(repo); err != nil {
+			return "", nil, err
+		}
+	}
+	cfg, err := d.validateBase(ctx, dir, base)
+	if err != nil {
+		return "", nil, err
+	}
+	return base, cfg, nil
+}
+
+func checkoutBase(repo gitx.Repo) (string, error) {
+	if repo.Top == "" {
+		return defaultBase, nil
+	}
+	local, err := config.LoadFile(repo.Top)
+	if err != nil {
+		return "", fmt.Errorf("load config: %w", err)
+	}
+	return local.Base, nil
+}
+
+// validateBase accepts a local branch whose own committed config names it as the base.
+func (d Deps) validateBase(ctx context.Context, dir, base string) (*config.Config, error) {
+	switch {
+	case strings.HasPrefix(base, "-"):
+		return nil, fmt.Errorf("%w: %q starts with a dash", ErrBadBase, base)
+	case strings.HasPrefix(base, agentPrefix):
+		return nil, fmt.Errorf("%w: %q is a task branch", ErrBadBase, base)
+	}
+	if _, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", branchPrefix+base); err != nil {
+		if gitx.ExitCode(err) == exitNegative {
+			return nil, fmt.Errorf("%w: branch %q does not exist", ErrBadBase, base)
+		}
+		return nil, fmt.Errorf("check base %s: %w", base, err)
+	}
+	cfg, err := config.LoadRef(ctx, d.Git, dir, branchPrefix+base)
+	if err != nil {
+		return nil, fmt.Errorf("load config from %s: %w", base, err)
+	}
+	if cfg.Base != base {
+		return nil, fmt.Errorf("%w: %s on %q names base %q", ErrBadBase, config.FileName, base, cfg.Base)
+	}
+	return cfg, nil
 }
 
 func (d Deps) record(t registry.Task) error {

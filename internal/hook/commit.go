@@ -18,7 +18,11 @@ const (
 )
 
 // CheckCommit decides whether the staged changes in the worktree at dir may be committed.
+// It starts no git process unless the nearest checkout opted in with .collab.yaml.
 func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
+	if !optedIn(dir) {
+		return allow(), nil
+	}
 	repo, err := gitx.Discover(ctx, git, dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
 		return allow(), nil
@@ -29,7 +33,7 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 	if repo.Top == "" {
 		return allow(), nil
 	}
-	p, enabled, err := loadPolicy(open, repo)
+	p, enabled, err := loadPolicy(ctx, git, open, repo)
 	if err != nil {
 		return Decision{}, err
 	}

@@ -6,13 +6,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
 const (
+	branchPrefix   = "refs/heads/"
 	exitNotIgnored = 1
 	maxListed      = 20
 )
@@ -30,21 +35,38 @@ func allow() Decision { return Decision{Allow: true} }
 
 func deny(reason string) Decision { return Decision{Reason: reason} }
 
-// loadPolicy builds the policy of the checkout at repo from its config and live tasks.
-// ok is false when collab is not enabled there.
-func loadPolicy(open Opener, repo gitx.Repo) (p policy, ok bool, err error) {
-	cfg, err := config.LoadFile(repo.Top)
-	if errors.Is(err, config.ErrNotEnabled) {
-		return policy{}, false, nil
-	}
-	if err != nil {
-		return policy{}, false, fmt.Errorf("load config: %w", err)
+// loadPolicy builds the policy of the checkout at repo from the base branch config and the live tasks.
+// The .collab.yaml in the checkout is only the opt-in marker: a task can edit it, the base branch copy it cannot.
+// ok is false when collab is not enabled there or no task is live.
+func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Repo) (p policy, ok bool, err error) {
+	if _, err := os.Lstat(filepath.Join(repo.Top, config.FileName)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return policy{}, false, nil
+		}
+		return policy{}, false, fmt.Errorf("check %s: %w", config.FileName, err)
 	}
 	tasks, err := open(repo.CommonDir).List()
 	if err != nil {
 		return policy{}, false, fmt.Errorf("list tasks: %w", err)
 	}
-	return newPolicy(repo.Branch, cfg, tasks), true, nil
+	base := registry.PinnedBase(tasks)
+	if base == "" {
+		return policy{}, false, nil
+	}
+	cfg, err := config.LoadRef(ctx, git, repo.Top, branchPrefix+base)
+	if errors.Is(err, config.ErrNotEnabled) {
+		return policy{}, false, nil
+	}
+	if err != nil {
+		return policy{}, false, fmt.Errorf("load config from %s: %w", base, err)
+	}
+	branch := repo.Branch
+	if branch == "" {
+		if branch, err = task.RebaseBranch(ctx, git, repo.Top); err != nil {
+			return policy{}, false, fmt.Errorf("find rebased branch: %w", err)
+		}
+	}
+	return newPolicy(branch, base, cfg, tasks), true, nil
 }
 
 func isIgnored(ctx context.Context, git gitx.Runner, top, rel string) (bool, error) {

@@ -183,10 +183,10 @@ func (i *inspector) checkTask(ctx context.Context, t registry.Task) error {
 }
 
 func (i *inspector) checkIdle(ctx context.Context, t registry.Task, branch string) error {
-	if t.BaseSHA == "" || i.now().Sub(t.CreatedAt) <= IdleAfter {
+	if t.Base == "" || i.now().Sub(t.CreatedAt) <= IdleAfter {
 		return nil
 	}
-	out, err := i.git.Run(ctx, i.repo.CommonDir, "rev-list", "--count", t.BaseSHA+".."+headsPrefix+branch)
+	out, err := i.git.Run(ctx, i.repo.CommonDir, "rev-list", "--count", headsPrefix+t.Base+".."+headsPrefix+branch)
 	if err != nil {
 		return fmt.Errorf("count commits of %s: %w", t.ID, err)
 	}

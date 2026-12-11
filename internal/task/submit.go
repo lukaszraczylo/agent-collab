@@ -27,7 +27,7 @@ func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.T
 	if err != nil {
 		return registry.Task{}, err
 	}
-	repo, id, err := locate(ctx, d.Git, dir, in.ID)
+	id, err := locate(ctx, d.Git, dir, in.ID)
 	if err != nil {
 		return registry.Task{}, err
 	}
@@ -40,7 +40,7 @@ func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.T
 		if err := requireSubmittable(t); err != nil {
 			return err
 		}
-		cfg, err := loadConfig(ctx, d.Git, repo, dir)
+		cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
 		if err != nil {
 			return err
 		}
@@ -71,7 +71,7 @@ func (d Deps) verifyReady(ctx context.Context, t registry.Task, cfg *config.Conf
 	if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
 		return "", err
 	}
-	if err := d.requireCommits(ctx, t, cfg.Base); err != nil {
+	if err := d.requireCommits(ctx, t, t.Base); err != nil {
 		return "", err
 	}
 	if err := d.requireInScope(ctx, t, cfg); err != nil {
@@ -98,7 +98,7 @@ func (d Deps) requireCommits(ctx context.Context, t registry.Task, base string) 
 // requireInScope uses the three-dot diff, so commits that other tasks landed since the merge base do not count.
 func (d Deps) requireInScope(ctx context.Context, t registry.Task, cfg *config.Config) error {
 	out, err := d.Git.Run(ctx, t.Worktree, "diff", "--name-only", "--no-renames", "-z",
-		cfg.Base+"..."+branchPrefix+t.Branch)
+		t.Base+"..."+branchPrefix+t.Branch)
 	if err != nil {
 		return fmt.Errorf("list changes of %s: %w", t.Branch, err)
 	}

@@ -100,7 +100,8 @@ func TestCheckWriteAndCommit(t *testing.T) {
 func TestHooksFailOpenOnBrokenConfig(t *testing.T) {
 	t.Parallel()
 	h := newCollab(t)
-	require.NoError(t, os.WriteFile(filepath.Join(h.repo.Dir, ".collab.yaml"), []byte("base: [\n"), fileMode))
+	h.start("live", "pkg/live")
+	h.commitIn(h.repo.Dir, "break the config", map[string]string{".collab.yaml": "base: [\n"})
 	file := filepath.Join(h.repo.Dir, "README.md")
 	tests := []struct {
 		name   string
@@ -129,7 +130,7 @@ func TestHooksFailOpenOnBrokenConfig(t *testing.T) {
 	}
 	t.Run("start fails closed", func(t *testing.T) {
 		t.Parallel()
-		r := h.cli(h.repo.Dir, "", "start", "a", "--scope", "pkg")
+		r := h.cli(h.repo.Dir, "", "start", "a", "--scope", "docs")
 		assert.Equal(t, cli.ExitError, r.code)
 	})
 }

@@ -44,7 +44,8 @@ func (d Deps) conflictContext(ctx context.Context, t registry.Task, base string,
 	}
 	owners, err := d.commitOwners(ctx, t.Worktree)
 	if err != nil {
-		return nil, err
+		// Attribution is best effort; the worker still needs the conflict list.
+		return out, nil
 	}
 	for i := range out {
 		for j := range out[i].Commits {

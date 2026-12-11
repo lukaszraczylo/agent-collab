@@ -182,3 +182,7 @@ func (h *harness) readFile(rel string) string {
 	require.NoError(h.t, err)
 	return string(data)
 }
+
+func registryAt(h *harness) *registry.FS {
+	return registry.NewFS(filepath.Join(h.repo.Dir, ".git"))
+}

@@ -28,7 +28,12 @@ generated:                      # paths that a command rewrites, never merged by
   - path: go.sum
     regenerate: "go mod tidy"
 ratchet: ["deadcode ./..."]     # a new output line fails the landing
+keep: ["node_modules/"]         # path prefixes whose ignored files survive worktree removal
 ```
+
+`start` fixes the base branch for the task and records it. All live tasks share one base. While any task is live, `start` uses that base. Otherwise it reads `base` from the `.collab.yaml` in the checkout where you run it. The base branch must exist locally, must not be an `agent/` branch, and its own `.collab.yaml` must name it as `base`. `submit`, `sync` and the hooks read the config from the recorded base branch. They never read the copy in a task worktree, so a task cannot widen its own scope.
+
+When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
 
 ## Run a task
 
@@ -75,9 +80,9 @@ To release a task without landing it, run `collab abandon <id>`. The worktree an
 | `start <id> --scope <prefix>... [--owner <name>]` | Claim a scope and create the worktree. The owner defaults to `$COLLAB_OWNER`, then `$USER`. |
 | `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. |
 | `sync [<id>]` | Rebase onto the base branch. |
-| `abandon <id>` | Release the scope of a task. |
+| `abandon <id>` | Release the scope of a task. A queued task cannot be abandoned while `land` runs; run the command again when it finishes. |
 | `land [--wait]` | Land every queued task. |
-| `status [--json] [--all]` | List live tasks and the queue. `--all` adds landed and abandoned tasks. |
+| `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
 | `doctor` | List leftover worktrees, branches and directories. |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. |
@@ -94,7 +99,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --q
 | 0 | Success. |
 | 1 | Error. The message on stderr starts with `collab: `. |
 | 2 | A hook check denied the change. |
-| 3 | `land` left at least one task unlanded, `sync` has conflicts, or `doctor` has findings. |
+| 3 | `land` conflicted, rejected or bounced at least one task, `sync` has conflicts, or `doctor` has findings. |
 
 ## What each landing check catches
 

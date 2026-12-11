@@ -240,3 +240,18 @@ func TestRemedy(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectIdleTaskAfterSyncOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	tk := f.start(t, "a")
+	f.Write("other.txt", "o\n")
+	f.Commit("base moves on", "other.txt")
+	res, err := task.Sync(context.Background(), task.Deps{Git: f.Git, Reg: f.reg}, tk.Worktree, "a")
+	require.NoError(t, err)
+	require.True(t, res.Rebased)
+
+	got := f.inspect(t, doctor.WithClock(func() time.Time { return tk.CreatedAt.Add(25 * time.Hour) }))
+
+	require.Equal(t, []string{doctor.KindIdleTask}, kinds(got), "a task that only synced has no commits of its own")
+}

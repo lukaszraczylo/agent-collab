@@ -17,7 +17,7 @@ type SyncResult struct {
 // Sync rebases the task branch onto the base tip in the task worktree.
 // On conflicts it leaves the rebase in progress for the worker to finish.
 func Sync(ctx context.Context, d Deps, dir, id string) (SyncResult, error) {
-	repo, id, err := locate(ctx, d.Git, dir, id)
+	id, err := locate(ctx, d.Git, dir, id)
 	if err != nil {
 		return SyncResult{}, err
 	}
@@ -31,11 +31,10 @@ func Sync(ctx context.Context, d Deps, dir, id string) (SyncResult, error) {
 	if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
 		return SyncResult{}, err
 	}
-	cfg, err := loadConfig(ctx, d.Git, repo, dir)
-	if err != nil {
+	if err := requireBase(t); err != nil {
 		return SyncResult{}, err
 	}
-	return d.rebaseOnto(ctx, t, cfg.Base)
+	return d.rebaseOnto(ctx, t, t.Base)
 }
 
 func (d Deps) rebaseOnto(ctx context.Context, t registry.Task, base string) (SyncResult, error) {

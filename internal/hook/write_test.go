@@ -204,9 +204,11 @@ func TestCheckWriteErrors(t *testing.T) {
 	t.Parallel()
 	t.Run("bad broken config file", func(t *testing.T) {
 		t.Parallel()
-		e := newPlain(t)
+		e := newEnv(t)
+		wt := e.task(t, "a", registry.StateActive, "pkg/a")
 		e.Write(".collab.yaml", "bogus: [\n")
-		_, err := hook.CheckWrite(context.Background(), e.Git, open, filepath.Join(e.Dir, "x.go"))
+		e.Commit("break the config", ".collab.yaml")
+		_, err := hook.CheckWrite(context.Background(), e.Git, open, filepath.Join(wt, "x.go"))
 		require.Error(t, err)
 	})
 }

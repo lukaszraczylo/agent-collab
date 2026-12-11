@@ -8,6 +8,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/doctor"
 	"github.com/lukaszraczylo/agent-collab/internal/radar"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
 func (a *app) radarCmd(ctx context.Context, args []string) int {
@@ -43,7 +44,11 @@ func (a *app) scan(ctx context.Context) (radar.Report, error) {
 	if err != nil {
 		return radar.Report{}, fmt.Errorf("list tasks: %w", err)
 	}
-	rep, err := radar.Scan(ctx, a.env.Git, a.env.Dir, s.cfg.Base, tasks)
+	base := registry.PinnedBase(tasks)
+	if base == "" {
+		base = s.cfg.Base // no live task: nothing to scan
+	}
+	rep, err := radar.Scan(ctx, a.env.Git, a.env.Dir, base, tasks)
 	if err != nil {
 		return radar.Report{}, fmt.Errorf("scan: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 
 const (
 	stateBounced = "bounced"
+	stateSkipped = "skipped"
 	detailIndent = "  "
 )
 
@@ -50,21 +51,35 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 		a.printf(a.env.Stdout, "queue is empty\n")
 		return ExitOK
 	}
+	return landExit(outcomes)
+}
+
+// landExit is ExitIncomplete when a task conflicted, was rejected or bounced; skipped tasks do not count.
+func landExit(outcomes []queue.Outcome) int {
 	for _, o := range outcomes {
-		if o.State != registry.StateLanded {
+		switch o.State {
+		case registry.StateConflict, registry.StateRejected, registry.StateActive:
 			return ExitIncomplete
 		}
 	}
 	return ExitOK
 }
 
+// outcomeLabel names an outcome; any state other than the four the queue sets is a skipped task.
+func outcomeLabel(s registry.State) string {
+	switch s {
+	case registry.StateLanded, registry.StateConflict, registry.StateRejected:
+		return string(s)
+	case registry.StateActive:
+		return stateBounced
+	default:
+		return stateSkipped
+	}
+}
+
 func (a *app) printOutcomes(outcomes []queue.Outcome) {
 	for _, o := range outcomes {
-		state := string(o.State)
-		if o.State == registry.StateActive {
-			state = stateBounced
-		}
-		line := o.Task + ": " + state
+		line := o.Task + ": " + outcomeLabel(o.State)
 		if o.Head != "" {
 			line += " at " + short(o.Head)
 		}

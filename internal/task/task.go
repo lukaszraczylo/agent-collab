@@ -38,6 +38,7 @@ const (
 
 const (
 	defaultBase  = "main"
+	agentPrefix  = "agent/"
 	branchPrefix = "refs/heads/"
 	scopeSep     = ","
 )
@@ -53,6 +54,8 @@ var (
 	ErrState            = errors.New("task is in the wrong state")
 	ErrSupersede        = errors.New("invalid supersedes entry")
 	ErrRebaseInProgress = errors.New("a rebase is already in progress")
+	ErrBadBase          = errors.New("invalid base branch")
+	ErrLanding          = errors.New("a landing is in progress; run abandon again when it finishes")
 )
 
 // Deps are the collaborators of every task operation.
@@ -90,48 +93,58 @@ func withLock(ctx context.Context, reg registry.Registry, fn func() error) (err 
 	return fn()
 }
 
-// loadConfig reads the base name from the checkout at repo.Top, then the config from the base branch.
-func loadConfig(ctx context.Context, git gitx.Runner, repo gitx.Repo, dir string) (*config.Config, error) {
-	base := defaultBase
-	if repo.Top != "" {
-		local, err := config.LoadFile(repo.Top)
-		if err != nil {
-			return nil, fmt.Errorf("load config: %w", err)
-		}
-		base = local.Base
+func requireBase(t registry.Task) error {
+	if t.Base == "" {
+		return fmt.Errorf("%w: task %q has no recorded base branch; abandon it and start the task again", ErrState, t.ID)
 	}
-	cfg, err := config.LoadRef(ctx, git, dir, base)
+	return nil
+}
+
+// loadBaseConfig reads the config of the task's base branch; the task worktree never supplies it.
+func loadBaseConfig(ctx context.Context, git gitx.Runner, dir string, t registry.Task) (*config.Config, error) {
+	if err := requireBase(t); err != nil {
+		return nil, err
+	}
+	cfg, err := config.LoadRef(ctx, git, dir, branchPrefix+t.Base)
 	if err != nil {
-		return nil, fmt.Errorf("load config from %s: %w", base, err)
+		return nil, fmt.Errorf("load config from %s: %w", t.Base, err)
 	}
 	return cfg, nil
 }
 
-// locate resolves the clone layout and the task id, inferring the id from the checked out branch.
-func locate(ctx context.Context, git gitx.Runner, dir, id string) (gitx.Repo, string, error) {
+// locate resolves the task id, inferring it from the checked out branch or the branch being rebased.
+func locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
 	repo, err := gitx.Discover(ctx, git, dir)
 	if err != nil {
-		return gitx.Repo{}, "", fmt.Errorf("locate clone: %w", err)
+		return "", fmt.Errorf("locate clone: %w", err)
 	}
 	if id != "" {
 		if err := registry.ValidID(id); err != nil {
-			return gitx.Repo{}, "", err
+			return "", err
 		}
-		return repo, id, nil
+		return id, nil
 	}
 	branch := repo.Branch
 	if branch == "" {
-		rb, err := rebaseState(ctx, git, dir)
+		branch, err = RebaseBranch(ctx, git, dir)
 		if err != nil {
-			return gitx.Repo{}, "", err
+			return "", err
 		}
-		branch = rb.branch
 	}
 	inferred, ok := registry.IDFromBranch(branch)
 	if !ok {
-		return gitx.Repo{}, "", fmt.Errorf("%w: %q", ErrNotTaskBranch, branch)
+		return "", fmt.Errorf("%w: %q", ErrNotTaskBranch, branch)
 	}
-	return repo, inferred, nil
+	return inferred, nil
+}
+
+// RebaseBranch returns the branch that an unfinished rebase in the worktree at dir rebases, "" when none runs.
+func RebaseBranch(ctx context.Context, git gitx.Runner, dir string) (string, error) {
+	rb, err := rebaseState(ctx, git, dir)
+	if err != nil {
+		return "", err
+	}
+	return rb.branch, nil
 }
 
 type rebase struct {

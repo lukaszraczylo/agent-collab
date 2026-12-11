@@ -2,6 +2,7 @@ package task_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -187,4 +188,24 @@ func TestSyncUsesWorktreeOfTaskNotDir(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "main", f.Run("symbolic-ref", "--short", "HEAD"))
 	assert.True(t, exists(filepath.Join(tk.Worktree, "other", "y.go")))
+}
+
+func TestSyncConflictWithUnreadableJournal(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	tk := f.start(t, "a", "pkg/a")
+	f.commitIn(t, tk.Worktree, "task edits f", map[string]string{"f.txt": "task\n"})
+	f.commitIn(t, f.Dir, "base edit", map[string]string{"f.txt": "base\n"})
+	journal := filepath.Join(f.Common, "collab", "journal.jsonl")
+	require.NoError(t, os.Remove(journal))
+	require.NoError(t, os.Mkdir(journal, dirMode))
+
+	res, err := syncTask(f, tk.Worktree, "a")
+
+	require.NoError(t, err, "attribution is best effort")
+	require.Len(t, res.Conflicts, 1)
+	require.Len(t, res.Conflicts[0].Commits, 1)
+	assert.Equal(t, "base edit", res.Conflicts[0].Commits[0].Subject)
+	assert.Empty(t, res.Conflicts[0].Commits[0].Task)
+	assert.True(t, rebaseActive(f, tk.Worktree))
 }

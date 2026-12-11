@@ -23,6 +23,7 @@ type statusTask struct {
 	State      string   `json:"state"`
 	Owner      string   `json:"owner"`
 	Branch     string   `json:"branch"`
+	Base       string   `json:"base"`
 	Worktree   string   `json:"worktree"`
 	Detail     string   `json:"detail,omitempty"`
 	Scope      []string `json:"scope"`
@@ -73,7 +74,7 @@ func (a *app) buildStatus(tasks []registry.Task, all bool) statusReport {
 			sc = []string{}
 		}
 		rep.Tasks = append(rep.Tasks, statusTask{
-			ID: t.ID, State: string(t.State), Owner: t.Owner, Branch: t.Branch, Worktree: t.Worktree,
+			ID: t.ID, State: string(t.State), Owner: t.Owner, Branch: t.Branch, Base: t.Base, Worktree: t.Worktree,
 			Detail: t.Detail, Scope: sc, AgeSeconds: int64(now.Sub(t.CreatedAt) / time.Second),
 		})
 	}
@@ -98,10 +99,10 @@ func (a *app) printStatus(rep statusReport) {
 		a.printf(w, "no tasks\n")
 	} else {
 		tw := tabwriter.NewWriter(w, 0, 0, tabPad, ' ', 0)
-		a.printf(tw, "TASK\tSTATE\tOWNER\tAGE\tSCOPE\n")
+		a.printf(tw, "TASK\tSTATE\tOWNER\tAGE\tBASE\tSCOPE\n")
 		for _, t := range rep.Tasks {
 			age := formatAge(time.Duration(t.AgeSeconds) * time.Second)
-			a.printf(tw, "%s\t%s\t%s\t%s\t%s\n", t.ID, t.State, t.Owner, age, strings.Join(t.Scope, ", "))
+			a.printf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.State, t.Owner, age, t.Base, strings.Join(t.Scope, ", "))
 		}
 		if err := tw.Flush(); err != nil {
 			a.printf(a.env.Stderr, "%s%v\n", warnPrefix, err)

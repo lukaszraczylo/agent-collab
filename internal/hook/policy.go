@@ -19,7 +19,7 @@ type policy struct {
 	live       []registry.Task
 }
 
-func newPolicy(branch string, cfg *config.Config, tasks []registry.Task) policy {
+func newPolicy(branch, base string, cfg *config.Config, tasks []registry.Task) policy {
 	p := policy{cfg: cfg}
 	for _, t := range tasks {
 		if t.State.Live() {
@@ -33,10 +33,10 @@ func newPolicy(branch string, cfg *config.Config, tasks []registry.Task) policy 
 			}
 		}
 	}
-	if p.own == nil && branch == cfg.Base && len(p.live) > 0 {
+	if p.own == nil && branch == base && len(p.live) > 0 {
 		p.branchDeny = fmt.Sprintf(
 			"the base checkout (%s) is integration-only while tasks are active (%s); use `collab start` and work in a task worktree",
-			cfg.Base, strings.Join(p.liveIDs(), ", "))
+			base, strings.Join(p.liveIDs(), ", "))
 	}
 	return p
 }
