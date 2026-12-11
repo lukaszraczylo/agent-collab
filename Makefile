@@ -15,5 +15,10 @@ lint:
 
 check: test lint
 
+# Install to GOBIN, else GOPATH/bin. Override with BINDIR=<dir>.
+BINDIR ?= $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
+
 install: build
-	install -m 0755 bin/collab $(shell go env GOBIN)/collab
+	mkdir -p '$(BINDIR)'
+	install -m 0755 bin/collab '$(BINDIR)/collab'
+	@echo 'installed $(BINDIR)/collab'
