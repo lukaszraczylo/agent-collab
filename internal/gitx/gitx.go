@@ -9,7 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
+	"time"
 )
+
+// cancelGrace is how long git gets to clean up after SIGINT before it is killed.
+const cancelGrace = 10 * time.Second
 
 // ErrNotRepo is returned by Discover when dir is not inside a git repository.
 var ErrNotRepo = errors.New("not a git repository")
@@ -58,6 +63,9 @@ func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, erro
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed binary, no shell
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), e.Env...)
+	// SIGINT lets git remove its lock files; SIGKILL would leave them behind.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
+	cmd.WaitDelay = cancelGrace
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

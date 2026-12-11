@@ -26,6 +26,9 @@ var ErrBusy = errors.New("lock is held")
 // ErrInvalidID means an id does not match the allowed pattern.
 var ErrInvalidID = errors.New("invalid task id")
 
+// ErrCorrupt means a stored record does not match the file that holds it.
+var ErrCorrupt = errors.New("corrupt record")
+
 // State is the lifecycle stage of a task.
 type State string
 

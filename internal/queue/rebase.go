@@ -134,7 +134,7 @@ func (l *lander) resolveGenerated(ctx context.Context, wt, baseTip string, files
 		}
 	}
 	for _, f := range files {
-		if _, err := l.git(ctx, wt, "add", "-A", "--", f); err != nil {
+		if _, err := l.gitLit(ctx, wt, "add", "-A", "--", f); err != nil {
 			return nil, fmt.Errorf("stage %s: %w", f, err)
 		}
 	}
@@ -142,7 +142,7 @@ func (l *lander) resolveGenerated(ctx context.Context, wt, baseTip string, files
 }
 
 func (l *lander) restoreBase(ctx context.Context, wt, baseTip, path string) error {
-	listed, err := l.git(ctx, wt, "ls-tree", "--name-only", baseTip, "--", path)
+	listed, err := l.gitLit(ctx, wt, "ls-tree", "--name-only", baseTip, "--", path)
 	if err != nil {
 		return fmt.Errorf("look up %s at %s: %w", path, baseTip, err)
 	}
@@ -150,7 +150,7 @@ func (l *lander) restoreBase(ctx context.Context, wt, baseTip, path string) erro
 	if listed == "" {
 		args = []string{"rm", "-f", "--quiet", "--", path}
 	}
-	if _, err := l.git(ctx, wt, args...); err != nil {
+	if _, err := l.gitLit(ctx, wt, args...); err != nil {
 		return fmt.Errorf("restore %s from base: %w", path, err)
 	}
 	return nil

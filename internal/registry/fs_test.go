@@ -320,8 +320,60 @@ func TestFSJournal(t *testing.T) {
 		_, err = fh.WriteString("not json\n")
 		require.NoError(t, err)
 		require.NoError(t, fh.Close())
-		_, err = f.Entries()
-		require.Error(t, err)
+		got, err := f.Entries()
+		require.NoError(t, err)
+		require.Len(t, got, 1)
+		assert.Equal(t, "ok", got[0].Event)
+	})
+	t.Run("edge torn last line is skipped and counted", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		f := newFS(t, dir)
+		require.NoError(t, f.Journal(registry.Entry{Event: "a"}))
+		require.NoError(t, f.Journal(registry.Entry{Event: "b"}))
+		path := filepath.Join(dir, "collab", "journal.jsonl")
+		fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test temp dir
+		require.NoError(t, err)
+		_, err = fh.WriteString(`{"time":"2026-01-01T00:00:00Z","ev`)
+		require.NoError(t, err)
+		require.NoError(t, fh.Close())
+
+		got, err := f.Entries()
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		_, skipped, err := f.ReadEntries()
+		require.NoError(t, err)
+		assert.Equal(t, 1, skipped)
+	})
+}
+
+func TestFSRecordIDMustMatchFileName(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*registry.FS, string) {
+		t.Helper()
+		dir := t.TempDir()
+		f := newFS(t, dir)
+		require.NoError(t, f.Put(sampleTask("x")))
+		path := filepath.Join(dir, "collab", "tasks", "x.json")
+		raw, err := os.ReadFile(path) // #nosec G304 -- test temp dir
+		require.NoError(t, err)
+		mod := strings.Replace(string(raw), `"id": "x"`, `"id": "../../../victim"`, 1)
+		require.NotEqual(t, string(raw), mod)
+		require.NoError(t, os.WriteFile(path, []byte(mod), 0o600)) // #nosec G703 -- test temp dir
+		return f, path
+	}
+	t.Run("bad Get rejects a mismatched id", func(t *testing.T) {
+		t.Parallel()
+		f, _ := setup(t)
+		_, err := f.Get("x")
+		require.ErrorIs(t, err, registry.ErrCorrupt)
+	})
+	t.Run("bad List names the file", func(t *testing.T) {
+		t.Parallel()
+		f, path := setup(t)
+		_, err := f.List()
+		require.ErrorIs(t, err, registry.ErrCorrupt)
+		assert.Contains(t, err.Error(), path)
 	})
 }
 

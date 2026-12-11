@@ -45,6 +45,7 @@ type Config struct {
 	Shared    []string    `yaml:"shared"`
 	Generated []Generated `yaml:"generated"`
 	Ratchet   []string    `yaml:"ratchet"`
+	Keep      []string    `yaml:"keep"` // ignored paths that cleanup moves aside instead of deleting
 }
 
 // Parse decodes and validates config data. An empty document yields the defaults.
@@ -64,6 +65,13 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("parse %s: shared[%d]: %w", FileName, i, err)
 		}
 		c.Shared[i] = n
+	}
+	for i, s := range c.Keep {
+		n, err := scope.Normalize(s)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: keep[%d]: %w", FileName, i, err)
+		}
+		c.Keep[i] = n
 	}
 	for i := range c.Generated {
 		g := &c.Generated[i]

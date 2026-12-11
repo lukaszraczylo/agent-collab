@@ -239,7 +239,7 @@ func TestLandChecks(t *testing.T) {
 		assert.Equal(t, "main", in.Config.Base)
 	})
 
-	t.Run("check error stops the run and keeps the task queued", func(t *testing.T) {
+	t.Run("check error rejects the task and the run goes on", func(t *testing.T) {
 		t.Parallel()
 		e := newEnv(t, plainCfg, nil)
 		boom := errors.New("cannot read blame")
@@ -247,11 +247,12 @@ func TestLandChecks(t *testing.T) {
 		e.addTask("t1", map[string]string{"a.txt": "a\n"})
 		before := e.baseSHA()
 
-		out, err := e.land(context.Background())
+		out := e.mustLand()
 
-		require.ErrorIs(t, err, boom)
-		assert.Empty(t, out)
-		assert.Equal(t, registry.StateQueued, e.task("t1").State)
+		require.Len(t, out, 1)
+		assert.Equal(t, registry.StateRejected, out[0].State)
+		assert.Contains(t, out[0].Detail, boom.Error())
+		assert.Equal(t, registry.StateRejected, e.task("t1").State)
 		assert.Equal(t, before, e.baseSHA())
 		e.requireNoLandDirs()
 	})
@@ -583,9 +584,25 @@ func TestLandFromTaskWorktree(t *testing.T) {
 
 func TestLandNotEnabled(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, "", nil)
-	_, err := e.land(context.Background())
-	require.ErrorIs(t, err, config.ErrNotEnabled)
+	t.Run("empty queue returns nil", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, "", nil)
+		out, err := e.land(context.Background())
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+	t.Run("queued task is rejected with the reason", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, "", nil)
+		e.addTask("t1", map[string]string{"a.txt": "a\n"})
+		before := e.baseSHA()
+		out, err := e.land(context.Background())
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		assert.Equal(t, registry.StateRejected, out[0].State)
+		assert.Contains(t, out[0].Detail, config.ErrNotEnabled.Error())
+		assert.Equal(t, before, e.baseSHA())
+	})
 }
 
 func TestLandInfrastructureFailure(t *testing.T) {

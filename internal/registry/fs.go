@@ -131,6 +131,9 @@ func (f *FS) Get(id string) (Task, error) {
 	if err := json.Unmarshal(data, &t); err != nil {
 		return Task{}, fmt.Errorf("decode %s: %w", path, err)
 	}
+	if t.ID != id {
+		return Task{}, fmt.Errorf("%w: %s holds id %q", ErrCorrupt, path, t.ID)
+	}
 	return t, nil
 }
 
@@ -236,32 +239,40 @@ func (f *FS) Journal(e Entry) error {
 	return nil
 }
 
-// Entries implements Registry.
+// Entries implements Registry. It skips lines that do not decode; ReadEntries counts them.
 func (f *FS) Entries() ([]Entry, error) {
+	out, _, err := f.ReadEntries()
+	return out, err
+}
+
+// ReadEntries returns the decodable journal entries and the number of lines it skipped.
+func (f *FS) ReadEntries() ([]Entry, int, error) {
 	path := filepath.Join(f.dir, journalName)
 	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the registry dir
 	if errors.Is(err, fs.ErrNotExist) {
-		return []Entry{}, nil
+		return []Entry{}, 0, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, 0, fmt.Errorf("read %s: %w", path, err)
 	}
 	out := []Entry{}
+	skipped := 0
 	sc := bufio.NewScanner(bytes.NewReader(data))
 	sc.Buffer(nil, len(data)+1)
-	for n := 1; sc.Scan(); n++ {
+	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
 		}
 		var e Entry
 		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, fmt.Errorf("decode %s line %d: %w", path, n, err)
+			skipped++
+			continue
 		}
 		out = append(out, e)
 	}
 	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("scan %s: %w", path, err)
+		return nil, 0, fmt.Errorf("scan %s: %w", path, err)
 	}
-	return out, nil
+	return out, skipped, nil
 }

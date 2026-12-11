@@ -127,7 +127,7 @@ func (e *env) addTask(id string, commits ...map[string]string) registry.Task {
 		e.commitIn(wt, id+" commit "+string(rune('a'+i)), files)
 	}
 	task := registry.Task{
-		ID: id, Branch: registry.BranchFor(id), BaseSHA: baseSHA, Worktree: wt,
+		ID: id, Branch: registry.BranchFor(id), Base: baseBranch, BaseSHA: baseSHA, Worktree: wt,
 		State: registry.StateQueued, SubmittedSHA: e.git(wt, "rev-parse", "HEAD"),
 		QueuedAt: e.clock.Now(), Scope: []string{"."},
 	}
@@ -236,3 +236,39 @@ func (f *fakeCheck) Run(_ context.Context, in check.Input) ([]check.Finding, err
 }
 
 var _ gitx.Runner = gitx.Exec{}
+
+// hookGit runs before on every git call, then delegates to the real runner.
+type hookGit struct {
+	gitx.Runner
+	before func(dir string, args []string)
+}
+
+func (h hookGit) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if h.before != nil {
+		h.before(dir, args)
+	}
+	return h.Runner.Run(ctx, dir, args...)
+}
+
+// failFor is a check that errors for one task and passes for the others.
+type failFor struct {
+	err error
+	id  string
+}
+
+func (f failFor) Name() string { return "flaky" }
+
+func (f failFor) Run(_ context.Context, in check.Input) ([]check.Finding, error) {
+	if in.Task.ID == f.id {
+		return nil, f.err
+	}
+	return nil, nil
+}
+
+// setTask rewrites the registry record of id.
+func (e *env) setTask(id string, mutate func(*registry.Task)) {
+	e.t.Helper()
+	task := e.task(id)
+	mutate(&task)
+	require.NoError(e.t, e.reg.Put(task))
+}

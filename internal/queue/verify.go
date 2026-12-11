@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -16,42 +17,100 @@ const (
 	checkNameSep      = ", "
 )
 
-// regenerate reruns every generated command and commits the paths it changed.
-func (l *lander) regenerate(ctx context.Context, wt string, cfg *config.Config) (*verdict, error) {
+// regenerate reruns every generated command and commits the paths it changed. It returns the
+// head the checks and gates must see; side effects outside the generated paths reject the task.
+func (l *lander) regenerate(ctx context.Context, wt string, cfg *config.Config) (string, *verdict, error) {
+	head, err := l.git(ctx, wt, "rev-parse", headRef)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve rebased head: %w", err)
+	}
 	for _, g := range cfg.Generated {
+		label := "regenerate " + g.Path + ": " + g.Regenerate
 		if v, err := l.runRegenerate(ctx, wt, g); err != nil || v != nil {
-			return v, err
+			return "", v, err
 		}
-		status, err := l.git(ctx, wt, "status", "--porcelain", "--", g.Path)
+		if v, err := l.verifyTree(ctx, wt, head, label, false); err != nil || v != nil {
+			return "", v, err
+		}
+		status, err := l.gitLit(ctx, wt, "status", "--porcelain", "--", g.Path)
 		if err != nil {
-			return nil, fmt.Errorf("status of %s: %w", g.Path, err)
+			return "", nil, fmt.Errorf("status of %s: %w", g.Path, err)
 		}
-		if status == "" {
-			continue
+		if status != "" {
+			if head, err = l.commitGenerated(ctx, wt, g); err != nil {
+				return "", nil, err
+			}
 		}
-		if _, err := l.git(ctx, wt, "add", "-A", "--", g.Path); err != nil {
-			return nil, fmt.Errorf("stage %s: %w", g.Path, err)
+		if v, err := l.verifyTree(ctx, wt, head, label, true); err != nil || v != nil {
+			return "", v, err
 		}
-		// A tool commit: the gates run next, and global commit hooks must not veto it.
-		if _, err := l.git(ctx, wt, "commit", "--no-verify", "-m", regenerateSubject+g.Path, "--", g.Path); err != nil {
-			return nil, fmt.Errorf("commit regenerated %s: %w", g.Path, err)
-		}
+	}
+	return head, nil, nil
+}
+
+// commitGenerated commits the regenerated path and returns the new head.
+func (l *lander) commitGenerated(ctx context.Context, wt string, g config.Generated) (string, error) {
+	if _, err := l.gitLit(ctx, wt, "add", "-A", "--", g.Path); err != nil {
+		return "", fmt.Errorf("stage %s: %w", g.Path, err)
+	}
+	// A tool commit: the gates run next, and global commit hooks must not veto it.
+	if _, err := l.gitLit(ctx, wt, "commit", "--no-verify", "-m", regenerateSubject+g.Path, "--", g.Path); err != nil {
+		return "", fmt.Errorf("commit regenerated %s: %w", g.Path, err)
+	}
+	head, err := l.git(ctx, wt, "rev-parse", headRef)
+	if err != nil {
+		return "", fmt.Errorf("resolve head after regenerating %s: %w", g.Path, err)
+	}
+	return head, nil
+}
+
+// verifyTree rejects the task when HEAD is not want or, with clean set, when a tracked file
+// differs from HEAD. Untracked build output is fine. label names the command that ran last.
+func (l *lander) verifyTree(ctx context.Context, wt, want, label string, clean bool) (*verdict, error) {
+	got, err := l.git(ctx, wt, "rev-parse", headRef)
+	if err != nil {
+		return nil, fmt.Errorf("resolve head after %s: %w", label, err)
+	}
+	if got != want {
+		return treeChanged(label, fmt.Sprintf("moved HEAD from %s to %s", want, got)), nil
+	}
+	if !clean {
+		return nil, nil
+	}
+	status, err := l.git(ctx, wt, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return nil, fmt.Errorf("status after %s: %w", label, err)
+	}
+	if status != "" {
+		return treeChanged(label, "left tracked files changed:\n"+status), nil
 	}
 	return nil, nil
 }
 
-// runChecks runs every check, journals waived findings and rejects on blocking ones.
+func treeChanged(label, problem string) *verdict {
+	detail := capHead(label+" "+problem, MaxDetailBytes)
+	return &verdict{
+		state: registry.StateRejected, event: EventRejected, detail: detail,
+		fields: map[string]string{FieldGate: label, FieldDetail: detail},
+	}
+}
+
+// runChecks runs every check, journals waived findings and rejects on blocking ones. A check
+// that cannot run rejects the task; a cancelled context stops the run.
 func (l *lander) runChecks(ctx context.Context, in check.Input) (*verdict, error) {
 	var all []check.Finding
 	for _, c := range l.o.Checks {
 		found, err := c.Run(ctx, in)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("check %s: %w", c.Name(), errors.Join(err, cerr))
+		}
 		if err != nil {
-			return nil, fmt.Errorf("check %s: %w", c.Name(), err)
+			return checkFailed(c.Name(), err), nil
+		}
+		if v, err := l.verifyTree(ctx, in.Dir, in.Head, "check "+c.Name(), true); err != nil || v != nil {
+			return v, err
 		}
 		all = append(all, found...)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("checks: %w", err)
 	}
 	for _, f := range all {
 		if f.Waived {
@@ -65,6 +124,14 @@ func (l *lander) runChecks(ctx context.Context, in check.Input) (*verdict, error
 		return nil, nil
 	}
 	return blockingVerdict(blocking), nil
+}
+
+func checkFailed(name string, err error) *verdict {
+	detail := capHead(fmt.Sprintf("check %s could not run: %v", name, err), MaxDetailBytes)
+	return &verdict{
+		state: registry.StateRejected, event: EventRejected, detail: detail,
+		fields: map[string]string{FieldCheck: name, FieldDetail: detail},
+	}
 }
 
 func (l *lander) journalWaived(task string, f check.Finding) error {
@@ -111,7 +178,7 @@ func contains(list []string, s string) bool {
 }
 
 // runGates runs each gate in order and rejects on the first non-zero exit.
-func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config) (*verdict, error) {
+func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head string) (*verdict, error) {
 	for _, gate := range cfg.Gates {
 		res, err := l.o.Sh.Run(ctx, wt, gate)
 		if err != nil {
@@ -122,6 +189,9 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config) (*
 		}
 		if res.Code != 0 {
 			return rejectedByCommand(gate, res), nil
+		}
+		if v, err := l.verifyTree(ctx, wt, head, gate, true); err != nil || v != nil {
+			return v, err
 		}
 	}
 	return nil, nil

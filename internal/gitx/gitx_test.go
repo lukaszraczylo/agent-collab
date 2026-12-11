@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -152,4 +153,28 @@ func TestDiscover(t *testing.T) {
 		_, err := gitx.Discover(cctx, main.Git, main.Dir)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 	})
+}
+
+func TestExecCancelLetsGitReleaseLocks(t *testing.T) {
+	t.Parallel()
+	r := testrepo.New(t)
+	started := filepath.Join(t.TempDir(), "started")
+	hook := "#!/bin/sh\ntouch " + started + "\nsleep 3\n"
+	hookPath := filepath.Join(r.Dir, ".git", "hooks", "pre-commit")
+	require.NoError(t, os.WriteFile(hookPath, []byte(hook), 0o700)) // #nosec G306 -- hook must be executable
+	r.Write("a.txt", "a\n")
+	r.Run("add", "a.txt")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.Git.Run(ctx, r.Dir, "commit", "-m", "x", "--", "a.txt")
+		done <- err
+	}()
+	require.Eventually(t, func() bool { _, err := os.Stat(started); return err == nil }, 10*time.Second, 10*time.Millisecond)
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+
+	assert.NoFileExists(t, filepath.Join(r.Dir, ".git", "index.lock"), "git must get SIGINT to remove its lock")
 }

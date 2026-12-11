@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
@@ -35,6 +36,8 @@ const (
 	FieldReason     = "reason"
 	FieldPath       = "path"
 	FieldCommit     = "commit"
+	FieldOverrode   = "overrode"
+	FieldKept       = "kept"
 )
 
 const (
@@ -44,6 +47,9 @@ const (
 	DetailChangedAfterSubmit = "changed after submit; submit again"
 
 	headRef = "HEAD"
+
+	detailNoBase = "task record has no base; start the task again"
+	skipPrefix   = "skipped: "
 )
 
 // Options configures Land.
@@ -72,7 +78,7 @@ type verdict struct {
 	head   string
 }
 
-// lander holds the per-run state of one Land call.
+// lander holds the per-run state of one Land call. base is set per task.
 type lander struct {
 	commonDir string
 	base      string
@@ -85,10 +91,6 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	repo, err := gitx.Discover(ctx, o.Git, dir)
 	if err != nil {
 		return nil, fmt.Errorf("discover repository: %w", err)
-	}
-	base, err := baseBranch(ctx, o.Git, repo)
-	if err != nil {
-		return nil, err
 	}
 	unlock, err := o.Reg.LandLock(ctx, o.Wait)
 	if err != nil {
@@ -104,8 +106,11 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
-	l := &lander{o: o, commonDir: repo.CommonDir, base: base}
+	l := &lander{o: o, commonDir: repo.CommonDir}
 	for _, t := range registry.Queued(tasks) {
+		if err := ctx.Err(); err != nil {
+			return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
+		}
 		out, err := l.landOne(ctx, t)
 		if err != nil {
 			return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
@@ -115,77 +120,105 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	return outcomes, nil
 }
 
-// baseBranch reads the base branch name from the checkout around dir, or from HEAD of a
-// bare repository that has no checkout.
-func baseBranch(ctx context.Context, git gitx.Runner, repo gitx.Repo) (string, error) {
-	if repo.Top != "" {
-		cfg, err := config.LoadFile(repo.Top)
-		if err == nil {
-			return cfg.Base, nil
-		}
-		if !errors.Is(err, config.ErrNotEnabled) {
-			return "", fmt.Errorf("load config: %w", err)
-		}
-	}
-	cfg, err := config.LoadRef(ctx, git, repo.CommonDir, headRef)
-	if err != nil {
-		return "", fmt.Errorf("load config: %w", err)
-	}
-	return cfg.Base, nil
-}
-
 func (l *lander) baseRef() string { return "refs/heads/" + l.base }
 
 func (l *lander) git(ctx context.Context, dir string, args ...string) (string, error) {
 	return l.o.Git.Run(ctx, dir, args...)
 }
 
+// gitLit runs git with pathspec magic off, for paths that came out of git itself.
+func (l *lander) gitLit(ctx context.Context, dir string, args ...string) (string, error) {
+	return l.o.Git.Run(ctx, dir, append([]string{"--literal-pathspecs"}, args...)...)
+}
+
 // landOne takes a task from the queue to its final state.
 func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) {
-	baseTip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", l.baseRef())
-	if err != nil {
-		return Outcome{}, fmt.Errorf("resolve base %s: %w", l.base, err)
+	if cur, ok, err := l.stillQueued(ctx, t); err != nil {
+		return Outcome{}, err
+	} else if !ok {
+		return skipped(t, cur), nil
 	}
-	cfg, err := config.LoadRef(ctx, l.o.Git, l.commonDir, baseTip)
-	if err != nil {
-		return Outcome{}, fmt.Errorf("load config at %s: %w", baseTip, err)
-	}
-	v, err := l.bounce(ctx, t)
+	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base}
+	v, baseTip, err := tl.prepareBase(ctx, t)
 	if err != nil {
 		return Outcome{}, err
 	}
+	var cfg *config.Config
 	if v == nil {
-		v, err = l.attempt(ctx, t, cfg, baseTip)
+		cfg, v, err = tl.loadConfig(ctx, baseTip)
 		if err != nil {
 			return Outcome{}, err
 		}
 	}
-	return l.settle(ctx, t, *v)
+	if v == nil {
+		v, err = tl.bounce(ctx, t, baseTip)
+		if err != nil {
+			return Outcome{}, err
+		}
+	}
+	var head string
+	if v == nil {
+		v, head, err = tl.attempt(ctx, t, cfg, baseTip)
+		if err != nil {
+			return Outcome{}, err
+		}
+	}
+	if v != nil {
+		return tl.settle(ctx, t, *v)
+	}
+	return tl.land(ctx, t, baseTip, head, cfg.Keep)
 }
 
-// attempt rebases and verifies the task, then fast-forwards the base when all passes.
-func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Config, baseTip string) (v *verdict, err error) {
+// prepareBase checks the task's base name and resolves its tip. A verdict rejects the task.
+func (l *lander) prepareBase(ctx context.Context, t registry.Task) (*verdict, string, error) {
+	switch {
+	case t.Base == "":
+		return rejectedBy(detailNoBase), "", nil
+	case strings.HasPrefix(t.Base, "-"):
+		return rejectedBy(fmt.Sprintf("task record has an invalid base %q; start the task again", t.Base)), "", nil
+	}
+	tip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", l.baseRef())
+	if gitx.ExitCode(err) > 0 {
+		return rejectedBy(fmt.Sprintf("base branch %s does not exist", t.Base)), "", nil
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("resolve base %s: %w", t.Base, err)
+	}
+	return nil, tip, nil
+}
+
+// loadConfig reads the config at the base tip; a base without one rejects the task.
+func (l *lander) loadConfig(ctx context.Context, baseTip string) (*config.Config, *verdict, error) {
+	cfg, err := config.LoadRef(ctx, l.o.Git, l.commonDir, baseTip)
+	if errors.Is(err, config.ErrNotEnabled) {
+		return nil, rejectedBy(err.Error()), nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("load config at %s: %w", baseTip, err)
+	}
+	return cfg, nil, nil
+}
+
+func rejectedBy(reason string) *verdict {
+	return &verdict{
+		state: registry.StateRejected, event: EventRejected, detail: reason,
+		fields: map[string]string{FieldReason: reason},
+	}
+}
+
+// attempt rebases and verifies the task in a throwaway worktree. It returns the rebased head
+// when the task is ready to land, or a verdict that ends it.
+func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Config, baseTip string) (v *verdict, head string, err error) {
 	wt, err := l.addLandTree(ctx, t)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() {
 		if rerr := l.removeLandTree(context.WithoutCancel(ctx), wt); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}()
-	v, head, err := l.prepare(ctx, wt, t, cfg, baseTip)
-	if err != nil || v != nil {
-		return v, err
-	}
-	if err := l.fastForward(ctx, baseTip, head); err != nil {
-		return nil, err
-	}
-	note := l.cleanup(ctx, t, head)
-	return &verdict{
-		state: registry.StateLanded, event: EventLanded, detail: note, head: head,
-		fields: map[string]string{FieldBaseBefore: baseTip, FieldBaseAfter: head, FieldHead: head},
-	}, nil
+	return l.prepare(ctx, wt, t, cfg, baseTip)
 }
 
 // prepare rebases onto baseTip and runs regeneration, checks and gates in the land worktree.
@@ -193,12 +226,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if v, err := l.rebase(ctx, wt, cfg, baseTip); err != nil || v != nil {
 		return v, "", err
 	}
-	if v, err := l.regenerate(ctx, wt, cfg); err != nil || v != nil {
+	head, v, err := l.regenerate(ctx, wt, cfg)
+	if err != nil || v != nil {
 		return v, "", err
-	}
-	head, err := l.git(ctx, wt, "rev-parse", headRef)
-	if err != nil {
-		return nil, "", fmt.Errorf("resolve rebased head: %w", err)
 	}
 	in := check.Input{
 		Config: cfg, Dir: wt, CommonDir: l.commonDir, BaseSHA: t.BaseSHA,
@@ -207,14 +237,60 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if v, err := l.runChecks(ctx, in); err != nil || v != nil {
 		return v, "", err
 	}
-	v, err := l.runGates(ctx, wt, cfg)
+	v, err = l.runGates(ctx, wt, cfg, head)
 	return v, head, err
 }
 
-// settle records the final state and journal line of a task.
-func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcome, error) {
-	if err := l.setState(ctx, t.ID, v.state, v.detail); err != nil {
+// land moves the base to head and records the landing. From the fast-forward on, a cancelled
+// context must not leave half the work undone.
+func (l *lander) land(ctx context.Context, t registry.Task, baseTip, head string, keep []string) (Outcome, error) {
+	if cur, ok, err := l.stillQueued(ctx, t); err != nil {
 		return Outcome{}, err
+	} else if !ok {
+		return skipped(t, cur), nil
+	}
+	if err := ctx.Err(); err != nil {
+		return Outcome{}, err
+	}
+	ctx = context.WithoutCancel(ctx)
+	if err := l.fastForward(ctx, baseTip, head); err != nil {
+		return Outcome{}, err
+	}
+	overrode, err := l.markLanded(ctx, t)
+	if err != nil {
+		return Outcome{}, err
+	}
+	res := l.cleanup(ctx, t, head, keep)
+	if res.note != "" {
+		if err := l.setDetail(ctx, t.ID, res.note); err != nil {
+			return Outcome{}, err
+		}
+	}
+	fields := map[string]string{FieldBaseBefore: baseTip, FieldBaseAfter: head, FieldHead: head}
+	if overrode != "" {
+		fields[FieldOverrode] = overrode
+	}
+	if res.kept != "" {
+		fields[FieldKept] = res.kept
+	}
+	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
+		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
+	}
+	return Outcome{Task: t.ID, State: registry.StateLanded, Detail: res.note, Head: head}, nil
+}
+
+// settle records a verdict that did not land the task. It writes nothing when the task
+// changed since it was listed.
+func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcome, error) {
+	cur, ok, err := l.compareAndSet(ctx, t, func(cur *registry.Task) {
+		cur.State, cur.Detail = v.state, v.detail
+		cur.QueuedAt = time.Time{}
+	})
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !ok {
+		return skipped(t, cur), nil
 	}
 	entry := registry.Entry{Event: v.event, Task: t.ID, Fields: v.fields}
 	if err := l.o.Reg.Journal(entry); err != nil {
@@ -223,8 +299,17 @@ func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcom
 	return Outcome{Task: t.ID, State: v.state, Detail: v.detail, Head: v.head}, nil
 }
 
-// setState rewrites the task under the registry lock, so concurrent edits survive.
-func (l *lander) setState(ctx context.Context, id string, state registry.State, detail string) (err error) {
+// skipped is the outcome of a task that is no longer the queued submission the run listed.
+func skipped(t registry.Task, cur registry.Task) Outcome {
+	why := "no longer queued"
+	if cur.State == registry.StateQueued {
+		why = "submitted again"
+	}
+	return Outcome{Task: t.ID, State: cur.State, Detail: skipPrefix + why}
+}
+
+// withLock runs fn under the registry lock.
+func (l *lander) withLock(ctx context.Context, fn func() error) (err error) {
 	unlock, err := l.o.Reg.Lock(ctx)
 	if err != nil {
 		return fmt.Errorf("lock registry: %w", err)
@@ -234,14 +319,84 @@ func (l *lander) setState(ctx context.Context, id string, state registry.State, 
 			err = errors.Join(err, fmt.Errorf("unlock registry: %w", uerr))
 		}
 	}()
-	cur, err := l.o.Reg.Get(id)
+	return fn()
+}
+
+// stillQueued reports whether the stored task is still the queued submission of the snapshot.
+func (l *lander) stillQueued(ctx context.Context, t registry.Task) (cur registry.Task, ok bool, err error) {
+	err = l.withLock(ctx, func() error {
+		var gerr error
+		cur, gerr = l.o.Reg.Get(t.ID)
+		return gerr
+	})
+	if errors.Is(err, registry.ErrNotFound) {
+		return registry.Task{ID: t.ID}, false, nil
+	}
 	if err != nil {
-		return fmt.Errorf("get task %s: %w", id, err)
+		return cur, false, fmt.Errorf("get task %s: %w", t.ID, err)
 	}
-	cur.State, cur.Detail = state, detail
-	cur.QueuedAt = time.Time{}
-	if err := l.o.Reg.Put(cur); err != nil {
-		return fmt.Errorf("put task %s: %w", id, err)
-	}
-	return nil
+	return cur, sameSubmission(cur, t), nil
+}
+
+func sameSubmission(cur, snap registry.Task) bool {
+	return cur.State == registry.StateQueued && cur.SubmittedSHA == snap.SubmittedSHA
+}
+
+// compareAndSet applies mutate only while the stored task is still the queued snapshot.
+func (l *lander) compareAndSet(ctx context.Context, snap registry.Task, mutate func(*registry.Task)) (cur registry.Task, ok bool, err error) {
+	err = l.withLock(ctx, func() error {
+		var gerr error
+		if cur, gerr = l.o.Reg.Get(snap.ID); gerr != nil {
+			return fmt.Errorf("get task %s: %w", snap.ID, gerr)
+		}
+		if !sameSubmission(cur, snap) {
+			return nil
+		}
+		mutate(&cur)
+		ok = true
+		if perr := l.o.Reg.Put(cur); perr != nil {
+			return fmt.Errorf("put task %s: %w", snap.ID, perr)
+		}
+		return nil
+	})
+	return cur, ok, err
+}
+
+// markLanded records the landing after the base moved. The work is on the base whatever the
+// record says now; it returns the state it overrode, if any.
+func (l *lander) markLanded(ctx context.Context, snap registry.Task) (overrode string, err error) {
+	err = l.withLock(ctx, func() error {
+		cur, gerr := l.o.Reg.Get(snap.ID)
+		if gerr != nil {
+			return fmt.Errorf("get task %s: %w", snap.ID, gerr)
+		}
+		if !sameSubmission(cur, snap) {
+			overrode = fmt.Sprintf("%s submitted %s", cur.State, cur.SubmittedSHA)
+		}
+		cur.State, cur.Detail, cur.SubmittedSHA = registry.StateLanded, "", snap.SubmittedSHA
+		cur.QueuedAt = time.Time{}
+		if perr := l.o.Reg.Put(cur); perr != nil {
+			return fmt.Errorf("put task %s: %w", snap.ID, perr)
+		}
+		return nil
+	})
+	return overrode, err
+}
+
+// setDetail updates the Detail of a landed task.
+func (l *lander) setDetail(ctx context.Context, id, detail string) error {
+	return l.withLock(ctx, func() error {
+		cur, err := l.o.Reg.Get(id)
+		if err != nil {
+			return fmt.Errorf("get task %s: %w", id, err)
+		}
+		if cur.State != registry.StateLanded {
+			return nil
+		}
+		cur.Detail = detail
+		if err := l.o.Reg.Put(cur); err != nil {
+			return fmt.Errorf("put task %s: %w", id, err)
+		}
+		return nil
+	})
 }

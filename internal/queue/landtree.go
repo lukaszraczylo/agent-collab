@@ -20,9 +20,31 @@ const (
 	porcelainBranch   = "branch "
 )
 
+// stateDir returns <common dir>/collab/<sub>/<id>. It refuses an id that could leave <sub>.
+func (l *lander) stateDir(sub, id string) (string, error) {
+	if err := registry.ValidID(id); err != nil {
+		return "", err
+	}
+	root := filepath.Join(l.commonDir, collabDir, sub)
+	p := filepath.Join(root, id)
+	if !within(root, p) {
+		return "", fmt.Errorf("path %s is outside %s", p, root)
+	}
+	return p, nil
+}
+
+// within reports whether p is a strict descendant of root.
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
 // addLandTree creates the throwaway detached worktree of the submitted tip.
 func (l *lander) addLandTree(ctx context.Context, t registry.Task) (string, error) {
-	wt := filepath.Join(l.commonDir, collabDir, landDir, t.ID)
+	wt, err := l.stateDir(landDir, t.ID)
+	if err != nil {
+		return "", err
+	}
 	if err := l.removeLandTree(ctx, wt); err != nil {
 		return "", fmt.Errorf("clear stale land worktree: %w", err)
 	}
@@ -37,6 +59,9 @@ func (l *lander) addLandTree(ctx context.Context, t registry.Task) (string, erro
 
 // removeLandTree deletes the worktree directory and its registration. A missing worktree is fine.
 func (l *lander) removeLandTree(ctx context.Context, wt string) error {
+	if root := filepath.Join(l.commonDir, collabDir, landDir); !within(root, wt) {
+		return fmt.Errorf("refuse to remove %s: outside %s", wt, root)
+	}
 	if pathExists(wt) {
 		// The directory can be a leftover that git does not know; RemoveAll below covers it.
 		_, _ = l.git(ctx, l.commonDir, "worktree", "remove", "--force", "--force", wt)

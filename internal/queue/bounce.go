@@ -26,11 +26,14 @@ func bounced(reason string) *verdict {
 }
 
 // bounce returns a verdict when the task moved after submit, and nil when it can land.
-func (l *lander) bounce(ctx context.Context, t registry.Task) (*verdict, error) {
+func (l *lander) bounce(ctx context.Context, t registry.Task, baseTip string) (*verdict, error) {
 	branch := branchOf(t)
 	tip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	switch {
 	case gitx.ExitCode(err) == exitNotFound:
+		if l.onBase(ctx, t.SubmittedSHA, baseTip) {
+			return recovered(branch, baseTip), nil
+		}
 		return bounced(fmt.Sprintf("branch %s is missing; start the task again", branch)), nil
 	case err != nil:
 		return nil, fmt.Errorf("resolve branch %s: %w", branch, err)
@@ -50,6 +53,24 @@ func (l *lander) bounce(ctx context.Context, t registry.Task) (*verdict, error) 
 			capHead(status, MaxDetailBytes)), nil
 	}
 	return nil, nil
+}
+
+// onBase reports whether sha is already part of the base history.
+func (l *lander) onBase(ctx context.Context, sha, baseTip string) bool {
+	if sha == "" {
+		return false
+	}
+	_, err := l.git(ctx, l.commonDir, "merge-base", "--is-ancestor", sha, baseTip)
+	return err == nil
+}
+
+// recovered ends a task whose landing was cut short after the base moved.
+func recovered(branch, baseTip string) *verdict {
+	detail := fmt.Sprintf("recovered: branch %s is gone and its commits are on the base", branch)
+	return &verdict{
+		state: registry.StateLanded, event: EventLanded, detail: detail, head: baseTip,
+		fields: map[string]string{FieldBaseAfter: baseTip, FieldHead: baseTip, FieldReason: detail},
+	}
 }
 
 func pathExists(p string) bool {

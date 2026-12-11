@@ -42,6 +42,12 @@ func TestParse(t *testing.T) {
 				Ratchet:   []string{"deadcode ./..."},
 			},
 		},
+		{
+			name: "good keep is normalised",
+			in:   "keep: [\"./notes/\", \".env\"]\n",
+			want: config.Config{Base: "main", Keep: []string{"notes", ".env"}},
+		},
+		{name: "bad keep escape", in: "keep: [\"../x\"]\n", wantErr: "keep[0]"},
 		{name: "edge empty file gives defaults", in: "", want: config.Config{Base: "main"}},
 		{name: "edge comment only gives defaults", in: "# nothing\n", want: config.Config{Base: "main"}},
 		{name: "edge empty base falls back to main", in: "base: \"\"\n", want: config.Config{Base: "main"}},
