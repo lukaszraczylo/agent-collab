@@ -387,7 +387,7 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 
 | Check | Catches | Known limit |
 |---|---|---|
-| `scope` | A changed, added or deleted path outside the scope, the `shared` paths and the `generated` paths. A rename counts both paths. | None known. |
+| `scope` | A changed, added or deleted path outside the scope, the `shared` paths and the `generated` paths. A rename counts both paths. A path in the scope of another live task, unless it is shared or generated. This happens only when the `shared` list changed after the tasks started. | None known. |
 | `conflict-markers` | An added line that starts with `<<<<<<< ` or `>>>>>>> `. The finding names the first one in each file. | It ignores `=======` and every line that the task did not add. |
 | `revert-guard` | A task that removes or changes lines that other tasks landed after it started, keeps lines that they removed, or brings back a file that they deleted. See below. | It does not catch a semantic revert that changes no line, or the restore of a line without a letter or digit. |
 | `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
@@ -428,7 +428,7 @@ A reformat or line-ending commit that lands in the window takes the blame for ev
 The check runs each `ratchet` command on the base tip and on the task, in two worktrees. It reports each output line that occurs more often in the task output than in the base output.
 
 - It compares lines as a multiset. Blank lines and surrounding spaces do not count.
-- It drops the line number and the column number that follow a file name with an extension, so an edit above a finding does not make it new.
+- It drops the line number and the column number that follow a file name, with or without an extension (`Makefile:12`), so an edit above a finding does not make it new.
 - It replaces the worktree root path with `$WORKTREE` in both outputs before the comparison. The command can print absolute paths.
 - It caches the base output in `<git common dir>/collab/ratchet/cache/`, one file for each base tip and command. When it writes a new cache file, it deletes the cache files of other tips that are older than 7 days.
 - A base run that an interrupt or a signal stops is not cached. The check fails instead.
@@ -465,6 +465,13 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 - Confirm: `collab doctor` prints `landing-interrupted: <id>: landing of <sha> stopped after the fast-forward to <sha>; the task is still queued`.
 - Action: run `collab land`. It finishes the bookkeeping. It does not run the checks or the gates again, and it does not move the base. The `landed` journal entry carries `recovered` set to `true`.
 - Covered by test: `TestLandRecoversInterruptedLanding` in `internal/queue/recover_test.go`. `TestLandWritesIntentBeforeFastForward` covers the `landing-intent` entry that makes this possible.
+
+### `collab land` was killed after the task was marked landed
+
+- Symptom: the task is `landed`, but its worktree or its `agent/<id>` branch still exists, and the journal has no `landed` entry for it.
+- Confirm: `collab doctor` prints `orphan-worktree` or `orphan-branch` for the task.
+- Action: run `collab land`. Before it lands queued tasks, it removes the worktree and the branch of each landed task whose landing intent has no `landed` entry, and writes that entry with `recovered` set to `true`.
+- Covered by test: `TestLandFinishesLandedTaskAfterCrash` in `internal/queue/finishlanded_test.go`. The Lean model `lean4/Collab/Landing.lean` proves that one complete run finishes a landing after a crash at any step.
 
 ### `collab land` was killed earlier
 

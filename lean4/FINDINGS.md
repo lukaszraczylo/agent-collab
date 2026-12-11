@@ -29,8 +29,26 @@ Found four commands that bash runs as `git worktree add` but the detector passed
 
 Fix: the lexer drops a backslash-newline and splits at a backquote. After `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` or `xargs`, the command starts at the first `git` word. The theorems `*_detected` prove that the model now detects each command, and `detach_allowed` and `wrapped_other_program_allowed` prove two allowed cases.
 
+## Ratchet (`Collab/Ratchet.lean`)
+
+- `newLines_count`: the ratchet reports a line exactly once when the head output holds it more often than the base output, and never otherwise. `newLines_nil_iff` gives the pass condition.
+- Found: the theorem assumes keys without positions. `dropPositions` removed positions only after a file name with an extension, so a finding in `Makefile:12` that moved to line 14 counted as new.
+- Fix: positions are dropped after any file name.
+
+## Landing under crashes (`Collab/Landing.lean`)
+
+- `crash_safe`: at every crash point, a landed task is on the base, and the base moved at most once.
+- Found: `old_plan_leaves_leftovers`. A crash after `markLanded` and before the `landed` entry left the worktree, the branch and an open intent for good, because the next run looked only at queued tasks. `old_cleanup_keeps_moved_branch`: a crash between `update-ref` and `branch -d` made every later cleanup keep the branch.
+- Fix: `collab land` first finishes each landed task whose intent has no `landed` entry (`finishLanded`). `cleanup` continues when the branch already points at the head or is gone. `recover_complete` proves that one complete run after a crash at any step ends with the task landed, the base moved once, the journal closed, and no worktree or branch. `recover_closed` proves that a crash during recovery leads to a state that `recover_complete` covers, so any sequence of crashes ends the same way.
+
+## Write and landing policy (`Collab/Policy.lean`)
+
+- Found: `shared_drift_breaks_exclusion`. `collab start` checks overlaps against the `shared` list at the start. When a later landing removes a path from `shared`, two live tasks can both hold it, and the hooks and the queue let both change it.
+- Fix: the task hooks and the queue scope check refuse a path that another live task holds, unless the current config makes it shared or generated. `exclusive` proves the exclusion for any config history. `allowed_eq_old_without_drift` proves that nothing changes while the start-time `shared` list is in force.
+
 ## Checked and found sound
 
+- Submit and abandon cannot change a task while `collab land` lands it: `submit` refuses a queued task, and `abandon` refuses a queued task while the land lock is held. So `markLanded` never overrides another submission in practice.
 - The queue fast-forward (`queue.fastForward`): `merge --ff-only` can only move the base to the tested head, and the gates fail a run that leaves tracked files changed. No model was needed beyond reading the code.
 - The guard reads the config from the base tip, so a task cannot add its own paths to `generated` to skip the guard.
 
