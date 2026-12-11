@@ -1,0 +1,79 @@
+version: 2
+
+project_name: agent-collab
+
+builds:
+  - id: collab
+    main: ./cmd/collab
+    binary: collab
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/lukaszraczylo/agent-collab/internal/cli.version={{.Version}}
+
+archives:
+  - id: collab
+    formats: [tar.gz]
+    name_template: "agent-collab-{{ .Os }}-{{ .Arch }}"
+    files:
+      - README.md
+
+checksum:
+  name_template: "agent-collab-checksums.txt"
+  algorithm: sha256
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^Merge'
+      - '^WIP'
+      - '^chore: '
+
+release:
+  github:
+    owner: lukaszraczylo
+    name: agent-collab
+  name_template: "version {{.Version}}"
+  draft: false
+  prerelease: auto
+
+homebrew_casks:
+  - name: agent-collab
+    binaries:
+      - collab
+    repository:
+      owner: lukaszraczylo
+      name: homebrew-taps
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/lukaszraczylo/agent-collab
+    description: "Scope claims and a local merge queue for parallel coding agents"
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/collab"]
+          end
+
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
