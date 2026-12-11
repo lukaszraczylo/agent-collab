@@ -57,11 +57,15 @@ type cleanupResult struct {
 func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep []string) cleanupResult {
 	branch := branchOf(t)
 	ref := "refs/heads/" + branch
+	// A cleanup that a crash stopped leaves the branch at the head or deletes it; both continue.
+	// Lean: Collab.Landing.recover_complete.
 	tip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", "--quiet", ref)
+	gone := gitx.ExitCode(err) == exitNotFound && tip == ""
 	switch {
+	case gone:
 	case err != nil:
 		return cleanupResult{note: fmt.Sprintf("landed; worktree %s and branch %s kept: cannot resolve the branch: %v", t.Worktree, branch, err)}
-	case tip != t.SubmittedSHA:
+	case tip != t.SubmittedSHA && tip != head:
 		return cleanupResult{note: fmt.Sprintf("landed; worktree %s and branch %s kept: the branch moved to %s after submit", t.Worktree, branch, tip)}
 	}
 	var res cleanupResult
@@ -80,10 +84,18 @@ func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep
 	if _, err := l.git(ctx, l.commonDir, "worktree", "prune"); err != nil {
 		notes = append(notes, fmt.Sprintf("prune failed: %v", err))
 	}
-	if _, err := l.git(ctx, l.commonDir, "update-ref", ref, head, t.SubmittedSHA); err != nil {
-		notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
-	} else if _, err := l.git(ctx, l.commonDir, "branch", "-d", branch); err != nil {
-		notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
+	switch {
+	case gone:
+	case tip != head:
+		if _, err := l.git(ctx, l.commonDir, "update-ref", ref, head, t.SubmittedSHA); err != nil {
+			notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
+			break
+		}
+		fallthrough
+	default:
+		if _, err := l.git(ctx, l.commonDir, "branch", "-d", branch); err != nil {
+			notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
+		}
 	}
 	res.note = strings.Join(notes, noteSep)
 	return res.withKept()
@@ -99,6 +111,51 @@ func (r cleanupResult) withKept() cleanupResult {
 	}
 	r.note += "ignored files kept in " + r.kept
 	return r
+}
+
+// finishLanded completes the landings that a crash stopped after markLanded: the task is landed,
+// but no landed entry closes its intent. It cleans up and writes the landed entry.
+// Lean: Collab.Landing.recover_complete.
+func (l *lander) finishLanded(ctx context.Context, tasks []registry.Task) ([]Outcome, error) {
+	var landed []registry.Task
+	for _, t := range tasks {
+		if t.State == registry.StateLanded {
+			landed = append(landed, t)
+		}
+	}
+	if len(landed) == 0 {
+		return nil, nil
+	}
+	entries, err := l.o.Reg.Entries()
+	if err != nil {
+		return nil, fmt.Errorf("read journal: %w", err)
+	}
+	var outcomes []Outcome
+	for _, t := range landed {
+		intent, ok := openIntent(entries, t)
+		if !ok {
+			continue
+		}
+		tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base}
+		var keep []string
+		if v, tip, err := tl.prepareBase(ctx, t); err != nil {
+			return outcomes, err
+		} else if v == nil {
+			cfg, v, err := tl.loadConfig(ctx, tip)
+			if err != nil {
+				return outcomes, err
+			}
+			if v == nil {
+				keep = cfg.Keep
+			}
+		}
+		out, err := tl.completeLanding(context.WithoutCancel(ctx), t, intent.Fields[FieldBaseBefore], intent.Fields[FieldHead], keep, true, "")
+		if err != nil {
+			return outcomes, err
+		}
+		outcomes = append(outcomes, out)
+	}
+	return outcomes, nil
 }
 
 // recoverLanding finishes the bookkeeping of a landing that stopped after the fast-forward.

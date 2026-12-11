@@ -115,6 +115,9 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
 	l := &lander{o: o, commonDir: repo.CommonDir}
+	if outcomes, err = l.finishLanded(ctx, tasks); err != nil {
+		return outcomes, err
+	}
 	for _, t := range registry.Queued(tasks) {
 		if err := ctx.Err(); err != nil {
 			return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
@@ -285,6 +288,11 @@ func (l *lander) finishLanding(ctx context.Context, t registry.Task, baseBefore,
 	if err != nil {
 		return Outcome{}, err
 	}
+	return l.completeLanding(ctx, t, baseBefore, head, keep, recovered, overrode)
+}
+
+// completeLanding cleans up after a landing and writes the landed entry that closes its intent.
+func (l *lander) completeLanding(ctx context.Context, t registry.Task, baseBefore, head string, keep []string, recovered bool, overrode string) (Outcome, error) {
 	res := l.cleanup(ctx, t, head, keep)
 	if recovered {
 		res.note = joinNotes(noteRecovered, res.note)
