@@ -1,0 +1,5 @@
+# Branch that tasks land on. Default: main. The branch must exist locally.
+base: main
+
+# No gates, no ratchet, no shared or generated paths: every task is checked
+# for scope, conflict markers and reverted lines only.

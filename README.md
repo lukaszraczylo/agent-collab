@@ -1,24 +1,204 @@
 # collab
 
-`collab` coordinates parallel coding agents in one git clone. Each task claims path prefixes and works in its own worktree on the branch `agent/<id>`. A serial merge queue then lands the queued tasks on the base branch, one at a time.
+`collab` lets several coding agents work in one git clone without breaking each other's work. Each task claims path prefixes and works in its own worktree on the branch `agent/<id>`. A serial merge queue lands the queued tasks on the base branch, one at a time.
 
-Git alone does not stop agents from editing the same files, reverting landed work, or merging a change that breaks the base. `collab` adds a claim at start, a conflict check while agents work, and a set of checks at landing. It only acts in a repository that has a `.collab.yaml` file.
+Parallel agents fail in four ways: one agent reverts work that another landed, two agents edit the same files and conflict, a task leaves stray files and branches behind, and two clean merges together break the build. `collab` answers with four layers:
+
+1. Scope claims: `start` refuses a scope that overlaps a live task.
+2. Radar: `radar` lists live tasks that touch the same files, and tasks that fell behind the base.
+3. Serial queue: `land` rebases and checks one task at a time.
+4. Landing checks: scope, conflict markers, reverted lines, a ratchet, and your gate commands run on the rebased tree.
+
+`collab` acts only in a repository that has a `.collab.yaml` file. See [Trust model](#trust-model) before you enable it.
+
+## Contents
+
+- [Install](#install)
+- [Quickstart: your first two parallel tasks](#quickstart-your-first-two-parallel-tasks)
+- [Trust model](#trust-model)
+- [What is enforced where](#what-is-enforced-where)
+- [Platforms and limits](#platforms-and-limits)
+- [Configure a repository](#configure-a-repository)
+- [Run a task](#run-a-task)
+- [Commands](#commands)
+- [Exit codes](#exit-codes)
+- [What each landing check catches](#what-each-landing-check-catches)
+- [Where state lives](#where-state-lives)
+- [Hooks](docs/hooks.md)
+- [Security](SECURITY.md)
 
 ## Install
 
-Build the binary and copy it to a directory on your `PATH`.
+Requirements: macOS or Linux, and git 2.43 or later (tested on 2.43 and 2.47; older versions reject an option that the landing checks need). Go is needed only for a source build.
+
+### Homebrew
+
+Available from the first release. The cask installs the binary `collab`.
 
 ```sh
-make build
-cp bin/collab ~/.local/bin/
+brew install --cask lukaszraczylo/taps/agent-collab
+```
+
+### Release archive
+
+Each release holds one archive for each platform, named `agent-collab-<os>-<arch>.tar.gz`. `<os>` is `darwin` or `linux`. `<arch>` is `amd64` or `arm64`. The release also holds the checksum file `agent-collab-checksums.txt` and its cosign bundle `agent-collab-checksums.txt.sigstore.json`.
+
+```sh
+shasum -a 256 -c agent-collab-checksums.txt --ignore-missing
+tar -xzf agent-collab-linux-amd64.tar.gz collab
+```
+
+Move `collab` to a directory on your `PATH`.
+
+### From source
+
+```sh
+make install
+```
+
+`make install` builds `bin/collab` and copies it to `$BINDIR/collab`. `BINDIR` defaults to `GOBIN`, then to `$(go env GOPATH)/bin`. The command creates the directory and prints the destination. Make sure that directory is on your `PATH`. A source build needs the Go version in `go.mod`.
+
+### Check the install
+
+```sh
 collab version
 ```
 
-`make build` needs Go and git 2.38 or later. It sets the version from `git describe`.
+The optional editor and git hooks are in [docs/hooks.md](docs/hooks.md).
 
-## Enable collab in a repository
+## Quickstart: your first two parallel tasks
 
-Commit a `.collab.yaml` file to the base branch. A repository without the file sees no change in behaviour.
+This quickstart uses a scratch repository. It needs no hooks.
+
+Create the repository and commit a minimal `.collab.yaml`:
+
+```sh
+mkdir demo && cd demo && git init -q -b main .
+mkdir -p internal/login internal/billing
+echo 'package login' > internal/login/login.go
+echo 'package billing' > internal/billing/billing.go
+printf 'base: main\n' > .collab.yaml
+git add . && git commit -q -m "chore: initial commit"
+export COLLAB_OWNER=alice
+```
+
+Start two tasks with disjoint scopes. `start` prints the worktree path on stdout and a message on stderr.
+
+```sh
+collab start fix-login --scope internal/login
+collab start fix-billing --scope internal/billing --scope docs/billing.md
+```
+
+```text
+/<repo>/.worktrees/fix-login
+collab: started fix-login on agent/fix-login from 0e2e79de, scope internal/login
+/<repo>/.worktrees/fix-billing
+collab: started fix-billing on agent/fix-billing from 0e2e79de, scope internal/billing, docs/billing.md
+```
+
+A third task with an overlapping scope fails with exit 1:
+
+```sh
+collab start rework-login --scope internal/login/oauth
+```
+
+```text
+collab: scope clashes with a live task: "internal/login/oauth" overlaps "internal/login" held by task "fix-login"
+```
+
+Edit and commit in each worktree, then queue it. `submit` needs a clean worktree.
+
+```sh
+(cd .worktrees/fix-login \
+  && echo 'func Login() {}' >> internal/login/login.go \
+  && git add internal/login/login.go && git commit -q -m "fix(login): add Login" \
+  && collab submit)
+(cd .worktrees/fix-billing \
+  && echo 'func Bill() {}' >> internal/billing/billing.go \
+  && git add internal/billing/billing.go && git commit -q -m "fix(billing): add Bill" \
+  && collab submit)
+collab status
+```
+
+```text
+fix-login: queued at a39c205a
+fix-billing: queued at 092bbc20
+TASK         STATE   OWNER  AGE  BASE  SCOPE
+fix-billing  queued  alice  6s   main  internal/billing, docs/billing.md
+fix-login    queued  alice  9s   main  internal/login
+
+queue:
+  1. fix-login
+  2. fix-billing
+```
+
+Land the queue from the base checkout, the directory where you ran `git init`:
+
+```sh
+collab land
+collab status
+git log --oneline
+```
+
+```text
+fix-login: landed at a39c205a
+fix-billing: landed at b21c9ec8
+no tasks
+
+queue: empty
+b21c9ec fix(billing): add Bill
+a39c205 fix(login): add Login
+0e2e79d chore: initial commit
+```
+
+Your commit hashes differ. The queue order follows the order of `submit`. `fix-billing` lands at a new hash because `land` rebases it onto `fix-login`.
+
+`land` never pushes. Run `git push` yourself when you want the commits on a remote.
+
+To clean up, delete the `demo` directory.
+
+## Trust model
+
+- The `gates`, `ratchet` and `regenerate` commands in `.collab.yaml` run as shell commands (`sh -c`), as you, unsandboxed, with your environment. They run on every `collab land`, and they run the code of the task.
+- The commands come from the base branch, not from the task branch. `land` reads `.collab.yaml` from the base tip with `config.LoadRef` (`internal/queue/queue.go:195`).
+- Use `collab` only in repositories that you trust.
+- `collab` coordinates cooperating agents. It is not a security boundary.
+- A process that runs as you can move the base branch, edit `<git common dir>/collab`, change hooks, or commit with `--no-verify`.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## What is enforced where
+
+Each row is a path that an agent can take. "Blocked at" names the first point that stops it. "Caught at landing by" names the check that finds it later. "Not covered" names what no part of `collab` stops.
+
+| Path | Blocked at | Caught at landing by | Not covered |
+|---|---|---|---|
+| Edit with an editor tool that calls the hook | The editor hook denies a write outside the scope, and any write in the base checkout while tasks are live. | `submit` and the `scope` check. | An editor tool without the hook. |
+| Edit through a shell command | Nothing. | `submit` refuses a task with out-of-scope paths. The `scope` check repeats it. | An edit inside your own scope is always allowed. |
+| Commit | The `pre-commit` hook denies staged paths outside the scope, and every commit on the base branch while tasks are live. | `submit` and the `scope` check. | A repository without the hook installed. |
+| Commit with `--no-verify` | Nothing. | In a task branch, `submit` and the `scope` check. | A commit made directly on the base branch. Landing does not audit it. A later task that removes its lines fails the `revert-guard`. |
+| `git add -A` or `git commit -a` in a shared checkout | In the base checkout, the `pre-commit` hook denies the commit. A task worktree stages only its own files. | The `scope` check, for a task branch. | Without the hook, the commit on the base branch holds every uncommitted file in that checkout. |
+| `git stash` | Nothing. | Nothing. | The stash list is shared by all worktrees of the clone. One agent can pop the stash of another. |
+| Manual `git merge` or fast-forward onto the base | Nothing. A fast-forward runs no `pre-commit` hook. | Nothing. | The task stays `active`. `submit` then fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
+| A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. |
+| A second clone (CI, a pod, another machine) | Nothing. | Nothing. | The clone shares no state with the first one. |
+
+Two limits apply to the whole table:
+
+- A session that never runs `collab start` gets no protection. It works in the base checkout or in its own branch. Only the hooks reach it, and only in the base checkout.
+- A separate clone shares no claims, no queue and no journal. Land from one clone only.
+
+## Platforms and limits
+
+- macOS and Linux only. There is no Windows build, because the code uses `flock` and process groups.
+- git 2.43 or later (tested on 2.43 and 2.47).
+- Each landing makes a temporary checkout of the task. The ratchet adds one checkout of the base tip. Large repositories land slowly.
+- Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, case-insensitive name clashes, and a git directory on NFS (`flock`).
+- The state format can change before 1.0.
+
+## Configure a repository
+
+Commit a `.collab.yaml` file to the base branch. A repository without the file sees no change in behaviour. Complete files to copy: [examples/collab/minimal.collab.yaml](examples/collab/minimal.collab.yaml) and [examples/collab/go.collab.yaml](examples/collab/go.collab.yaml).
 
 ```yaml
 base: main                      # branch that tasks land on; default main
@@ -85,12 +265,12 @@ To release a task without landing it, run `collab abandon <id>`. The worktree an
 | `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
 | `doctor` | List leftover worktrees, branches and directories. |
-| `check-write <path>` | Editor hook. Denies a write outside the task scope. |
-| `check-commit` | Git `pre-commit` hook. Denies a commit outside the task scope. |
-| `hook pre-write` | Claude Code `PreToolUse` hook. Reads the hook JSON on stdin. |
+| `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
+| `check-commit` | Git `pre-commit` hook. Denies a commit outside the task scope. See [docs/hooks.md](docs/hooks.md). |
+| `hook pre-write` | Claude Code `PreToolUse` hook. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
 | `version` | Print the version. |
 
-The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --quiet` fail open. On an internal error they print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. All other commands fail closed.
+The hook commands `check-write`, `check-commit`, `hook pre-write` and `radar --quiet` fail open. On an internal error they print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
 
 ## Exit codes
 
@@ -140,6 +320,8 @@ A waiver matches a finding when all of these hold:
 
 `land` writes a `waived` event to the journal for each waived finding.
 
+A reformat or line-ending commit that lands in the window takes the blame for every line it touches. A later task that edits those lines fails the guard. Land format-only changes before tasks start, or pass `--supersedes <sha>:<path> --reason <text>` to `submit`.
+
 ### Ratchet
 
 The check runs each `ratchet` command on the base tip and on the task, in two worktrees. It reports each output line that occurs more often in the task output than in the base output.
@@ -149,6 +331,21 @@ The check runs each `ratchet` command on the base tip and on the task, in two wo
 - It replaces the worktree root path with `$WORKTREE` in both outputs before the comparison. The command can print absolute paths.
 - It caches the base output in `<git common dir>/collab/ratchet/cache/`, one file for each base tip and command. When it writes a new cache file, it deletes the cache files of other tips that are older than 7 days.
 - A base run that an interrupt or a signal stops is not cached. The check fails instead.
+
+#### Example: detect duplicated code
+
+`collab` has no built-in duplicate detection. A ratchet command can add it. The command must print one line for each finding. This recipe uses `dupl` for Go. It prints `file.go:50-57: duplicate of other.go:10-17`.
+
+```yaml
+ratchet:
+  - dupl -t 30 -plumbing . | sed -E 's/:[0-9]+-[0-9]+//g'
+```
+
+The ratchet drops the position `:50` but leaves the `-57` end of a `dupl` range. The `sed` removes both, so an edit above a clone does not make it new. Without `sed`, a line shift would fail the task.
+
+The ratchet compares output lines as a multiset and ignores positions after a file name. A line that occurs more often in the task output than in the base output fails the landing. Lines that exist on the base do not fail.
+
+Tested with `dupl` in a scratch repository: a task that copied a function into a new file was rejected with `a.go: duplicate of b.go` and `b.go: duplicate of a.go`. The threshold `-t 30` is an example. Tune it for your code.
 
 ### Queue behaviour
 

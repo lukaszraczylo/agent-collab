@@ -1,0 +1,4 @@
+#!/bin/sh
+# Deny a commit outside the task scope. Do nothing when collab is not on PATH.
+command -v collab >/dev/null 2>&1 || exit 0
+exec collab check-commit

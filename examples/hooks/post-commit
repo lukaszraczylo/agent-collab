@@ -1,0 +1,4 @@
+#!/bin/sh
+# Print conflicts between live tasks after each commit. Never fail the commit.
+command -v collab >/dev/null 2>&1 || exit 0
+collab radar --quiet || true

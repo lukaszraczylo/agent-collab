@@ -1,0 +1,25 @@
+# Branch that tasks land on. Default: main.
+base: main
+
+# Commands that must exit 0 on the rebased tree. The first failure rejects the task.
+gates:
+  - go build ./...
+  - go vet ./...
+  - go test -race ./...
+
+# Commands whose output lines must not grow. A new output line rejects the task.
+ratchet:
+  - deadcode -test ./...
+
+# Paths that several task scopes can touch.
+shared:
+  - CHANGELOG.md
+
+# Paths that a command rewrites. Landing runs the command and commits the result.
+generated:
+  - path: go.sum
+    regenerate: go mod tidy
+
+# Ignored path prefixes that survive worktree removal (moved aside, not deleted).
+keep:
+  - .env.local
