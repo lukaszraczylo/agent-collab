@@ -29,3 +29,30 @@ func TestCopyTree(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "sub/f.txt", link)
 }
+
+func TestCopyTreeDoesNotFollowSymlinks(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("s\n"), 0o600))
+	root := t.TempDir()
+	nested := filepath.Join(root, "nested")
+	require.NoError(t, os.MkdirAll(nested, 0o750))
+	require.NoError(t, os.Symlink(outside, filepath.Join(nested, "dirlink")))
+	rootLink := filepath.Join(root, "rootlink")
+	require.NoError(t, os.Symlink(outside, rootLink))
+
+	for _, src := range []string{nested, rootLink} {
+		dst := filepath.Join(t.TempDir(), "dst")
+
+		require.NoError(t, copyTree(src, dst))
+
+		link := dst
+		if src == nested {
+			link = filepath.Join(dst, "dirlink")
+		}
+		info, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&os.ModeSymlink, "%s must stay a link", link)
+	}
+	assert.FileExists(t, filepath.Join(outside, "secret.txt"))
+}
