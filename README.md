@@ -231,7 +231,7 @@ A commit appears in the report only while a live task exists that started before
 ## Platforms and limits
 
 - macOS and Linux only. There is no Windows build, because the code uses `flock` and process groups.
-- git 2.43 or later (tested on 2.43 and 2.47).
+- git 2.43 or later (tested on 2.43 and 2.47). `make test-git-floor` runs the tests against git 2.43 in a container; it needs Docker.
 - Each landing makes a temporary checkout of the task. The ratchet adds one checkout of the base tip. Large repositories land slowly.
 - Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, case-insensitive name clashes, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.

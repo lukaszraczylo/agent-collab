@@ -1,4 +1,4 @@
-.PHONY: build install test lint check
+.PHONY: build install test lint check test-git-floor
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X github.com/lukaszraczylo/agent-collab/internal/cli.version=$(VERSION)
@@ -22,3 +22,7 @@ install: build
 	mkdir -p '$(BINDIR)'
 	install -m 0755 bin/collab '$(BINDIR)/collab'
 	@echo 'installed $(BINDIR)/collab'
+
+# Runs the tests against the oldest supported git, in a container.
+test-git-floor:
+	scripts/test-git-floor.sh
