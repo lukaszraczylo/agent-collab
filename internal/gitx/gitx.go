@@ -1,0 +1,77 @@
+// Package gitx runs git behind an interface and discovers repository layout.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+)
+
+// ErrNotRepo is returned by Discover when dir is not inside a git repository.
+var ErrNotRepo = errors.New("not a git repository")
+
+// Runner runs git commands.
+type Runner interface {
+	// Run executes git with args in dir and returns stdout without trailing newlines.
+	Run(ctx context.Context, dir string, args ...string) (string, error)
+}
+
+// Error describes a git invocation that exited non-zero.
+type Error struct {
+	Stdout string
+	Stderr string
+	Args   []string
+	Code   int
+}
+
+// Error implements error.
+func (e *Error) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
+	if msg == "" {
+		msg = strings.TrimSpace(e.Stdout)
+	}
+	return fmt.Sprintf("git %s: exit %d: %s", strings.Join(e.Args, " "), e.Code, msg)
+}
+
+// ExitCode returns the exit code of a wrapped *Error, or -1 when err holds none.
+func ExitCode(err error) int {
+	var ge *Error
+	if errors.As(err, &ge) {
+		return ge.Code
+	}
+	return -1
+}
+
+// Exec runs the real git binary.
+type Exec struct {
+	// Env is appended to os.Environ(), so later entries win.
+	Env []string
+}
+
+// Run implements Runner.
+func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	// The binary name is fixed; only arguments vary and they never pass through a shell.
+	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed binary, no shell
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), e.Env...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	out := strings.TrimRight(stdout.String(), "\n")
+	if err == nil {
+		return out, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), ctxErr)
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		return out, &Error{Args: args, Stdout: out, Stderr: stderr.String(), Code: ee.ExitCode()}
+	}
+	return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+}

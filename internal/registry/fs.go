@@ -1,0 +1,267 @@
+package registry
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	stateDirName = "collab"
+	tasksDirName = "tasks"
+	journalName  = "journal.jsonl"
+	lockName     = "registry.lock"
+	landLockName = "land.lock"
+	taskExt      = ".json"
+	tmpSuffix    = ".tmp"
+
+	dirMode  = 0o700
+	fileMode = 0o600
+
+	lockPoll = 10 * time.Millisecond
+)
+
+// FS is the filesystem Registry under <commonDir>/collab.
+type FS struct {
+	// Now supplies timestamps; NewFS sets time.Now.
+	Now func() time.Time
+	dir string
+}
+
+var _ Registry = (*FS)(nil)
+
+// NewFS returns a Registry rooted at commonDir/collab. Nothing is created until first use.
+func NewFS(commonDir string) *FS {
+	return &FS{Now: time.Now, dir: filepath.Join(commonDir, stateDirName)}
+}
+
+func (f *FS) now() time.Time {
+	if f.Now == nil {
+		return time.Now()
+	}
+	return f.Now()
+}
+
+func (f *FS) tasksDir() string { return filepath.Join(f.dir, tasksDirName) }
+
+func (f *FS) taskPath(id string) string { return filepath.Join(f.tasksDir(), id+taskExt) }
+
+// Lock implements Registry.
+func (f *FS) Lock(ctx context.Context) (func() error, error) {
+	return f.flock(ctx, lockName, true)
+}
+
+// LandLock implements Registry.
+func (f *FS) LandLock(ctx context.Context, wait bool) (func() error, error) {
+	return f.flock(ctx, landLockName, wait)
+}
+
+// flock uses one open file description per call, so it also excludes goroutines of this process.
+func (f *FS) flock(ctx context.Context, name string, wait bool) (func() error, error) {
+	if err := os.MkdirAll(f.dir, dirMode); err != nil {
+		return nil, fmt.Errorf("create %s: %w", f.dir, err)
+	}
+	path := filepath.Join(f.dir, name)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, fileMode) // #nosec G304 -- fixed name under the registry dir
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	for {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) // #nosec G115 -- fd fits in int
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, err))
+		}
+		if !wait {
+			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, ErrBusy))
+		}
+		select {
+		case <-ctx.Done():
+			return nil, closeAfter(file, fmt.Errorf("lock %s: %w", path, ctx.Err()))
+		case <-time.After(lockPoll):
+		}
+	}
+	var once sync.Once
+	var unlockErr error
+	return func() error {
+		once.Do(func() {
+			// Closing the descriptor releases the flock.
+			if err := file.Close(); err != nil {
+				unlockErr = fmt.Errorf("unlock %s: %w", path, err)
+			}
+		})
+		return unlockErr
+	}, nil
+}
+
+func closeAfter(file *os.File, err error) error {
+	if cerr := file.Close(); cerr != nil {
+		return errors.Join(err, cerr)
+	}
+	return err
+}
+
+// Get implements Registry.
+func (f *FS) Get(id string) (Task, error) {
+	if err := ValidID(id); err != nil {
+		return Task{}, err
+	}
+	path := f.taskPath(id)
+	data, err := os.ReadFile(path) // #nosec G304 -- id validated, no separators possible
+	if errors.Is(err, fs.ErrNotExist) {
+		return Task{}, fmt.Errorf("task %q: %w", id, ErrNotFound)
+	}
+	if err != nil {
+		return Task{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	var t Task
+	if err := json.Unmarshal(data, &t); err != nil {
+		return Task{}, fmt.Errorf("decode %s: %w", path, err)
+	}
+	return t, nil
+}
+
+// Put implements Registry.
+func (f *FS) Put(t Task) error {
+	if err := ValidID(t.ID); err != nil {
+		return err
+	}
+	now := f.now()
+	t.UpdatedAt = now
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = now
+	}
+	data, err := json.MarshalIndent(t, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode task %q: %w", t.ID, err)
+	}
+	if err := os.MkdirAll(f.tasksDir(), dirMode); err != nil {
+		return fmt.Errorf("create %s: %w", f.tasksDir(), err)
+	}
+	return writeAtomic(f.tasksDir(), f.taskPath(t.ID), data)
+}
+
+// writeAtomic renames a fully written temp file into place so readers never see a partial file.
+func writeAtomic(dir, dest string, data []byte) (err error) {
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(dest)+".*"+tmpSuffix)
+	if err != nil {
+		return fmt.Errorf("create temp in %s: %w", dir, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmp.Name()))
+		}
+	}()
+	if _, err = tmp.Write(data); err != nil {
+		return errors.Join(fmt.Errorf("write %s: %w", tmp.Name(), err), tmp.Close())
+	}
+	if err = tmp.Sync(); err != nil {
+		return errors.Join(fmt.Errorf("sync %s: %w", tmp.Name(), err), tmp.Close())
+	}
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", tmp.Name(), err)
+	}
+	if err = os.Rename(tmp.Name(), dest); err != nil {
+		return fmt.Errorf("rename to %s: %w", dest, err)
+	}
+	return nil
+}
+
+// List implements Registry.
+func (f *FS) List() ([]Task, error) {
+	entries, err := os.ReadDir(f.tasksDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Task{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", f.tasksDir(), err)
+	}
+	tasks := make([]Task, 0, len(entries))
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || strings.HasPrefix(name, ".") || !strings.HasSuffix(name, taskExt) {
+			continue
+		}
+		t, err := f.Get(strings.TrimSuffix(name, taskExt))
+		if errors.Is(err, ErrInvalidID) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		tasks = append(tasks, t)
+	}
+	sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
+	return tasks, nil
+}
+
+// Journal implements Registry.
+func (f *FS) Journal(e Entry) error {
+	if e.Time.IsZero() {
+		e.Time = f.now()
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("encode journal entry %q: %w", e.Event, err)
+	}
+	line = append(line, '\n')
+	if err := os.MkdirAll(f.dir, dirMode); err != nil {
+		return fmt.Errorf("create %s: %w", f.dir, err)
+	}
+	path := filepath.Join(f.dir, journalName)
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, fileMode) // #nosec G304 -- fixed name under the registry dir
+	if err != nil {
+		return fmt.Errorf("open %s: %w", path, err)
+	}
+	// One write call keeps concurrent O_APPEND lines from interleaving.
+	if _, err := file.Write(line); err != nil {
+		return errors.Join(fmt.Errorf("append %s: %w", path, err), file.Close())
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", path, err)
+	}
+	return nil
+}
+
+// Entries implements Registry.
+func (f *FS) Entries() ([]Entry, error) {
+	path := filepath.Join(f.dir, journalName)
+	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the registry dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return []Entry{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	out := []Entry{}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
+	for n := 1; sc.Scan(); n++ {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal(line, &e); err != nil {
+			return nil, fmt.Errorf("decode %s line %d: %w", path, n, err)
+		}
+		out = append(out, e)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, fmt.Errorf("scan %s: %w", path, err)
+	}
+	return out, nil
+}

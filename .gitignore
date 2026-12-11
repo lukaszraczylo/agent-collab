@@ -1,0 +1,5 @@
+/bin/
+/.worktrees/
+/docs/superpowers/
+*.test
+*.out
