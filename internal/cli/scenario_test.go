@@ -47,7 +47,14 @@ func TestScenarioTextualConflictThenResolve(t *testing.T) {
 	assert.Contains(t, r.out, "b: conflict")
 	landed := h.mainTip()
 	assert.NotEqual(t, before, landed)
-	assert.Contains(t, r.out, landed[:8], "the landed head is printed")
+	assert.Contains(t, r.out, "a: landed at "+landed[:8], "the base stopped at the head of a; b moved nothing")
+	var afterA string
+	for _, e := range h.journal() {
+		if e.Event == "landed" && e.Task == "a" {
+			afterA = e.Fields["base_after"]
+		}
+	}
+	assert.Equal(t, afterA, h.mainTip(), "the conflict leaves the base where the landing of a put it")
 
 	s := h.cli(wtB, "", "sync")
 	assert.Equal(t, cli.ExitIncomplete, s.code, s.out+s.err)
