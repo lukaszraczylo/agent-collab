@@ -51,7 +51,7 @@ func TestHooksIgnoreEditedConfigInTaskWorktree(t *testing.T) {
 	assert.False(t, d.Allow)
 }
 
-func TestHooksWithoutLiveTaskDoNotLoadTheRef(t *testing.T) {
+func TestHooksWithoutLiveTaskLoadTheRefOncePerCall(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
 	rec := &recorder{inner: e.Git}
@@ -64,7 +64,13 @@ func TestHooksWithoutLiveTaskDoNotLoadTheRef(t *testing.T) {
 	d, err = hook.CheckCommit(ctx, rec, open, e.Dir)
 	require.NoError(t, err)
 	assert.True(t, d.Allow)
-	assert.NotContains(t, rec.calls, "show")
+	shows := 0
+	for _, c := range rec.calls {
+		if c == "show" {
+			shows++
+		}
+	}
+	assert.Equal(t, 2, shows, "one config read per call, from the checked-out branch")
 }
 
 func TestCheckCommitNeverOptedInStartsNoGit(t *testing.T) {

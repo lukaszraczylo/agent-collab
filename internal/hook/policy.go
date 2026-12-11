@@ -11,7 +11,8 @@ import (
 
 // policy answers, for one checkout, which repository paths may change.
 type policy struct {
-	cfg *config.Config
+	cfg  *config.Config
+	base string
 	// own is the live task of an agent/<id> branch.
 	own *registry.Task
 	// branchDeny is set on the base branch while tasks are live; it blocks every path.
@@ -20,7 +21,7 @@ type policy struct {
 }
 
 func newPolicy(branch, base string, cfg *config.Config, tasks []registry.Task) policy {
-	p := policy{cfg: cfg}
+	p := policy{cfg: cfg, base: base}
 	for _, t := range tasks {
 		if t.State.Live() {
 			p.live = append(p.live, t)
@@ -33,12 +34,25 @@ func newPolicy(branch, base string, cfg *config.Config, tasks []registry.Task) p
 			}
 		}
 	}
-	if p.own == nil && branch == base && len(p.live) > 0 {
-		p.branchDeny = fmt.Sprintf(
-			"the base checkout (%s) is integration-only while tasks are active (%s); use `collab start` and work in a task worktree",
-			base, strings.Join(p.liveIDs(), ", "))
+	if p.own == nil && branch == base && (len(p.live) > 0 || cfg.Strict) {
+		p.branchDeny = p.baseDenial()
 	}
 	return p
+}
+
+func (p policy) baseDenial() string {
+	if p.cfg.Strict {
+		reason := fmt.Sprintf(
+			"this repository runs in strict mode: the base checkout (%s) is integration-only; start work with `collab start <id> --scope <prefix>` and use the task worktree",
+			p.base)
+		if len(p.live) > 0 {
+			reason += fmt.Sprintf(" (active tasks: %s)", strings.Join(p.liveIDs(), ", "))
+		}
+		return reason
+	}
+	return fmt.Sprintf(
+		"the base checkout (%s) is integration-only while tasks are active (%s); use `collab start` and work in a task worktree",
+		p.base, strings.Join(p.liveIDs(), ", "))
 }
 
 func (p policy) liveIDs() []string {

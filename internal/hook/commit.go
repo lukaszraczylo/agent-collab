@@ -2,7 +2,6 @@ package hook
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -20,27 +19,14 @@ const (
 // CheckCommit decides whether the staged changes in the worktree at dir may be committed.
 // It starts no git process unless the nearest checkout opted in with .collab.yaml.
 func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
-	if !optedIn(dir) {
-		return allow(), nil
-	}
-	repo, err := gitx.Discover(ctx, git, dir)
-	if errors.Is(err, gitx.ErrNotRepo) {
-		return allow(), nil
-	}
-	if err != nil {
-		return Decision{}, fmt.Errorf("discover %s: %w", dir, err)
-	}
-	if repo.Top == "" {
-		return allow(), nil
-	}
-	p, enabled, err := loadPolicy(ctx, git, open, repo)
+	p, top, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
 	if err != nil {
 		return Decision{}, err
 	}
 	if !enabled {
 		return allow(), nil
 	}
-	staged, err := stagedPaths(ctx, git, repo.Top)
+	staged, err := stagedPaths(ctx, git, top)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -48,9 +34,23 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 		return allow(), nil
 	}
 	if p.branchDeny != "" {
-		return p.denyBranch(ctx, git, repo.Top, staged)
+		return p.denyBranch(ctx, git, top, staged)
 	}
 	return denyPaths(p, staged), nil
+}
+
+// CheckMerge decides whether git may create a merge commit in the worktree at dir.
+// It runs for git's pre-merge-commit hook; a fast-forward merge runs no hook, so it cannot see one.
+// It starts no git process unless the nearest checkout opted in with .collab.yaml.
+func CheckMerge(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
+	p, _, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
+	if err != nil {
+		return Decision{}, err
+	}
+	if !enabled || p.branchDeny == "" {
+		return allow(), nil
+	}
+	return deny(fmt.Sprintf("merge denied: merges onto %s go through `collab land`; %s", p.base, p.branchDeny)), nil
 }
 
 func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {

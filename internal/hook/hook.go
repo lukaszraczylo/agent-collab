@@ -37,7 +37,8 @@ func deny(reason string) Decision { return Decision{Reason: reason} }
 
 // loadPolicy builds the policy of the checkout at repo from the base branch config and the live tasks.
 // The .collab.yaml in the checkout is only the opt-in marker: a task can edit it, the base branch copy it cannot.
-// ok is false when collab is not enabled there or no task is live.
+// With no live task the config comes from the checked-out branch, and only a strict base checkout yields a policy.
+// ok is false when collab is not enabled there or nothing restricts the checkout.
 func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Repo) (p policy, ok bool, err error) {
 	if _, err := os.Lstat(filepath.Join(repo.Top, config.FileName)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -50,8 +51,12 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 		return policy{}, false, fmt.Errorf("list tasks: %w", err)
 	}
 	base := registry.PinnedBase(tasks)
-	if base == "" {
-		return policy{}, false, nil
+	idle := base == ""
+	if idle {
+		if repo.Branch == "" {
+			return policy{}, false, nil
+		}
+		base = repo.Branch
 	}
 	cfg, err := config.LoadRef(ctx, git, repo.Top, branchPrefix+base)
 	if errors.Is(err, config.ErrNotEnabled) {
@@ -60,6 +65,9 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 	if err != nil {
 		return policy{}, false, fmt.Errorf("load config from %s: %w", base, err)
 	}
+	if idle && (!cfg.Strict || cfg.Base != base) {
+		return policy{}, false, nil
+	}
 	branch := repo.Branch
 	if branch == "" {
 		if branch, err = task.RebaseBranch(ctx, git, repo.Top); err != nil {
@@ -67,6 +75,29 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 		}
 	}
 	return newPolicy(branch, base, cfg, tasks), true, nil
+}
+
+// loadCheckoutPolicy resolves the checkout that holds dir and loads its policy.
+// It starts no git process unless that checkout opted in with .collab.yaml.
+func loadCheckoutPolicy(ctx context.Context, git gitx.Runner, open Opener, dir string) (p policy, top string, ok bool, err error) {
+	if !optedIn(dir) {
+		return policy{}, "", false, nil
+	}
+	repo, err := gitx.Discover(ctx, git, dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return policy{}, "", false, nil
+	}
+	if err != nil {
+		return policy{}, "", false, fmt.Errorf("discover %s: %w", dir, err)
+	}
+	if repo.Top == "" {
+		return policy{}, "", false, nil
+	}
+	p, ok, err = loadPolicy(ctx, git, open, repo)
+	if err != nil || !ok {
+		return policy{}, "", false, err
+	}
+	return p, repo.Top, true, nil
 }
 
 func isIgnored(ctx context.Context, git gitx.Runner, top, rel string) (bool, error) {
