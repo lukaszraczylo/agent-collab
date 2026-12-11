@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/lukaszraczylo/agent-collab/internal/audit"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -31,12 +32,13 @@ type statusTask struct {
 }
 
 type statusReport struct {
-	Tasks []statusTask `json:"tasks"`
-	Queue []string     `json:"queue"`
+	Tasks        []statusTask   `json:"tasks"`
+	Queue        []string       `json:"queue"`
+	Unjournalled []audit.Commit `json:"unjournalled_commits"`
 }
 
 func (a *app) statusCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("status", "[--json] [--all]")
+	fs := a.newFlags("status")
 	asJSON := fs.Bool("json", false, "print one JSON object")
 	all := fs.Bool("all", false, "include landed and abandoned tasks")
 	pos, code, ok := parse(fs, args)
@@ -50,11 +52,15 @@ func (a *app) statusCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	tasks, err := s.reg.List()
+	tasks, unreadable, err := s.reg.Scan()
 	if err != nil {
-		return a.fail(fmt.Errorf("list tasks: %w", err))
+		return a.fail(fmt.Errorf("scan tasks: %w", err))
+	}
+	for _, u := range unreadable {
+		a.printf(a.env.Stderr, "%sunreadable task file %s: %s\n", warnPrefix, u.Path, oneLine(u.Err.Error()))
 	}
 	rep := a.buildStatus(tasks, *all)
+	rep.Unjournalled = a.auditBase(ctx, s.reg, s.repo.CommonDir, tasks)
 	if *asJSON {
 		return a.printJSON(rep)
 	}
@@ -63,7 +69,7 @@ func (a *app) statusCmd(ctx context.Context, args []string) int {
 }
 
 func (a *app) buildStatus(tasks []registry.Task, all bool) statusReport {
-	rep := statusReport{Tasks: []statusTask{}, Queue: []string{}}
+	rep := statusReport{Tasks: []statusTask{}, Queue: []string{}, Unjournalled: []audit.Commit{}}
 	now := a.env.Now()
 	for _, t := range tasks {
 		if !all && !t.State.Live() {
@@ -119,11 +125,14 @@ func (a *app) printStatus(rep statusReport) {
 	a.printf(w, "\nqueue:")
 	if len(rep.Queue) == 0 {
 		a.printf(w, " empty\n")
-		return
+	} else {
+		a.printf(w, "\n")
+		for i, id := range rep.Queue {
+			a.printf(w, "  %d. %s\n", i+1, id)
+		}
 	}
-	a.printf(w, "\n")
-	for i, id := range rep.Queue {
-		a.printf(w, "  %d. %s\n", i+1, id)
+	if n := len(rep.Unjournalled); n > 0 {
+		a.printf(w, "\n%s\n", unjournalledLine(n))
 	}
 }
 

@@ -196,7 +196,7 @@ func TestStatus(t *testing.T) {
 		t.Parallel()
 		h2 := newCollab(t)
 		r := h2.mustOK(h2.base("status", "--json"))
-		assert.JSONEq(t, `{"tasks":[],"queue":[]}`, r.out)
+		assert.JSONEq(t, `{"tasks":[],"queue":[],"unjournalled_commits":[]}`, r.out)
 	})
 	t.Run("text shows the queue", func(t *testing.T) {
 		t.Parallel()
@@ -301,7 +301,7 @@ func TestExitCodes(t *testing.T) {
 		{name: "start without scope", args: []string{"start", "a"}, code: cli.ExitError, errHas: "collab: "},
 		{name: "start with bad id", args: []string{"start", "A B", "--scope", "x"}, code: cli.ExitError, errHas: "invalid task id"},
 		{name: "start unknown flag", args: []string{"start", "a", "--nope"}, code: cli.ExitError, errHas: "nope"},
-		{name: "start help flag", args: []string{"start", "-h"}, code: cli.ExitOK, errHas: "usage: collab start"},
+		{name: "start help flag", args: []string{"start", "-h"}, code: cli.ExitOK, outHas: "usage: collab start"},
 		{name: "submit supersedes without reason", args: []string{"submit", "a", "--supersedes", "abc1234:f"}, code: cli.ExitError, errHas: "--reason"},
 		{name: "submit malformed supersedes", args: []string{"submit", "a", "--supersedes", "abc1234", "--reason", "r"}, code: cli.ExitError, errHas: "<sha>:<path>"},
 		{name: "submit unknown task", args: []string{"submit", "ghost"}, code: cli.ExitError, errHas: "task not found"},

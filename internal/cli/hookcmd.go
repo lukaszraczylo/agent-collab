@@ -44,7 +44,7 @@ func (a *app) absPath(p string) string {
 }
 
 func (a *app) checkWriteCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("check-write", "<path>")
+	fs := a.newFlags("check-write")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code

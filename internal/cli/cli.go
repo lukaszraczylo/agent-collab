@@ -51,7 +51,8 @@ type Env struct {
 }
 
 type app struct {
-	env Env
+	env     Env
+	helping bool
 }
 
 type handler func(a *app, ctx context.Context, args []string) int
@@ -64,14 +65,24 @@ func Run(ctx context.Context, env Env, args []string) int {
 	}
 	name, rest := args[0], args[1:]
 	switch name {
-	case "help", "-h", "--help":
+	case flagHelpShort, flagHelpLong:
 		return a.help(a.env.Stdout)
+	case helpCommand:
+		return a.helpCmd(ctx, rest)
 	}
 	h, ok := commands()[name]
 	if !ok {
 		a.printf(a.env.Stderr, errPrefix+"unknown command %q\n", name)
 		a.help(a.env.Stderr)
 		return ExitError
+	}
+	if wantsHelp(rest) {
+		return a.commandHelp(ctx, name)
+	}
+	if !versionExempt(name) {
+		if err := a.requireGit(ctx); err != nil {
+			return a.fail(err)
+		}
 	}
 	return h(a, ctx, rest)
 }
@@ -139,6 +150,20 @@ func (a *app) help(w io.Writer) int {
 	return ExitOK
 }
 
+func (a *app) helpCmd(ctx context.Context, args []string) int {
+	if wantsHelp(args) {
+		return a.commandHelp(ctx, helpCommand)
+	}
+	switch len(args) {
+	case 0:
+		return a.help(a.env.Stdout)
+	case 1:
+		return a.commandHelp(ctx, args[0])
+	default:
+		return a.usageError("help takes at most one command")
+	}
+}
+
 func (a *app) versionCmd(_ context.Context, args []string) int {
 	return a.noArgs("version", args, func() int {
 		a.printf(a.env.Stdout, "%s\n", version)
@@ -204,11 +229,17 @@ func (s *stringList) Set(v string) error {
 	return nil
 }
 
-// newFlags returns a flag set that reports to Stderr and prints a one-line synopsis.
-func (a *app) newFlags(name, synopsis string) *flag.FlagSet {
+// newFlags returns a flag set that reports errors to Stderr with a one-line synopsis, and prints the full help to Stdout when help was asked for.
+func (a *app) newFlags(name string) *flag.FlagSet {
 	fs := flag.NewFlagSet("collab "+name, flag.ContinueOnError)
 	fs.SetOutput(a.env.Stderr)
-	fs.Usage = func() { a.printf(a.env.Stderr, "usage: collab %s %s\n", name, synopsis) }
+	fs.Usage = func() {
+		if a.helping {
+			a.writeHelp(a.env.Stdout, name, fs)
+			return
+		}
+		a.printf(a.env.Stderr, "usage: collab %s %s\n", name, commandDocs()[name].synopsis)
+	}
 	return fs
 }
 

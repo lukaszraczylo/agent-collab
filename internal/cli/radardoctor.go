@@ -12,7 +12,7 @@ import (
 )
 
 func (a *app) radarCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("radar", "[--quiet]")
+	fs := a.newFlags("radar")
 	quiet := fs.Bool("quiet", false, "print only conflicts, to stderr; ignore every error")
 	pos, code, ok := parse(fs, args)
 	if !ok {
@@ -68,7 +68,7 @@ func (a *app) printRadar(w interface{ Write([]byte) (int, error) }, rep radar.Re
 }
 
 func (a *app) doctorCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("doctor", "")
+	fs := a.newFlags("doctor")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -80,9 +80,12 @@ func (a *app) doctorCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	findings, err := doctor.Inspect(ctx, a.env.Git, s.reg, s.repo, doctor.WithClock(a.env.Now))
+	findings, err := doctor.Inspect(ctx, a.env.Git, s.reg, s.repo, doctor.WithClock(a.env.Now), doctor.WithBase(s.cfg.Base))
 	if err != nil {
 		return a.fail(err)
+	}
+	if a.optedIn(ctx, s) {
+		defer a.printf(a.env.Stdout, "%s\n", claudeHookNote)
 	}
 	if len(findings) == 0 {
 		a.printf(a.env.Stdout, "no findings\n")
@@ -98,4 +101,20 @@ func (a *app) doctorCmd(ctx context.Context, args []string) int {
 	a.printf(a.env.Stdout, "%s", buf.String())
 	a.printf(a.env.Stdout, "%d finding(s); collab doctor removes nothing\n", len(findings))
 	return ExitIncomplete
+}
+
+const claudeHookNote = "note: collab cannot check the Claude Code PreToolUse hook from here; " +
+	"run `collab check-write <path>` in a task worktree to see what it would answer"
+
+// optedIn reports whether the base branch that tasks use holds a .collab.yaml.
+func (a *app) optedIn(ctx context.Context, s session) bool {
+	tasks, _, err := s.reg.Scan()
+	if err != nil {
+		return false
+	}
+	base := registry.PinnedBase(tasks)
+	if base == "" {
+		base = s.cfg.Base
+	}
+	return doctor.OptedIn(ctx, a.env.Git, s.repo.CommonDir, base)
 }

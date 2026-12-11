@@ -41,7 +41,7 @@ func (a *app) owner(flagValue string) string {
 }
 
 func (a *app) startCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("start", "<id> --scope <prefix> [--scope ...] [--owner <name>]")
+	fs := a.newFlags("start")
 	var scopes stringList
 	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
 	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then $USER")
@@ -69,7 +69,7 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 }
 
 func (a *app) submitCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("submit", "[<id>] [--supersedes <sha>:<path> ... --reason <text>]")
+	fs := a.newFlags("submit")
 	var supersedes stringList
 	fs.Var(&supersedes, "supersedes", "<sha>:<path> of landed lines this task removes on purpose (repeatable)")
 	reason := fs.String("reason", "", "why the lines go; required with --supersedes")
@@ -119,7 +119,7 @@ func parseSupersedes(entries []string, reason string) ([]registry.Supersede, err
 }
 
 func (a *app) syncCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("sync", "[<id>]")
+	fs := a.newFlags("sync")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -169,7 +169,7 @@ func (a *app) printConflicts(files []task.FileContext) {
 }
 
 func (a *app) abandonCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("abandon", "<id>")
+	fs := a.newFlags("abandon")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code

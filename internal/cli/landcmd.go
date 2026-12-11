@@ -27,7 +27,7 @@ func (a *app) landChecks() []check.Check {
 }
 
 func (a *app) landCmd(ctx context.Context, args []string) int {
-	fs := a.newFlags("land", "[--wait]")
+	fs := a.newFlags("land")
 	wait := fs.Bool("wait", false, "wait for another land run instead of failing")
 	pos, code, ok := parse(fs, args)
 	if !ok {
@@ -39,6 +39,9 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	commonDir, err := a.commonDir(ctx)
 	if err != nil {
 		return a.fail(err)
+	}
+	if commits := a.auditBase(ctx, a.registry(commonDir), commonDir, nil); len(commits) > 0 {
+		a.printf(a.env.Stderr, "%s%s\n", warnPrefix, unjournalledLine(len(commits)))
 	}
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait,

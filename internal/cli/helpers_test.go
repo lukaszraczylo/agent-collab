@@ -24,7 +24,9 @@ const (
 	dirMode  = 0o750
 	fileMode = 0o600
 
-	testUser = "tester"
+	testUser   = "tester"
+	hookScript = "#!/bin/sh\n# collab check-commit\n"
+	hookMode   = 0o700
 
 	configYAML = `base: main
 gates:
@@ -81,11 +83,23 @@ func newHarness(t *testing.T, cfg string, files map[string]string) *harness {
 	if len(paths) > 0 {
 		repo.Commit("seed", paths...)
 	}
+	if cfg != "" {
+		installHook(t, repo)
+	}
 	env := append(slices.Clone(repo.Env), "GIT_EDITOR=true")
 	return &harness{
 		t: t, repo: repo, git: gitx.Exec{Env: env}, sh: cmdx.Sh{Env: repo.Env},
 		clock: &stepClock{}, env: map[string]string{"USER": testUser},
 	}
+}
+
+// installHook writes a pre-commit hook that doctor accepts; it runs nothing.
+func installHook(t *testing.T, repo *testrepo.Repo) {
+	t.Helper()
+	path := filepath.Join(repo.Dir, ".git", "hooks", "pre-commit")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), dirMode))
+	require.NoError(t, os.WriteFile(path, []byte(hookScript), fileMode))
+	require.NoError(t, os.Chmod(path, hookMode)) // #nosec G302 -- the hook must be executable
 }
 
 // newCollab creates a collab-enabled repository with the standard seed files.

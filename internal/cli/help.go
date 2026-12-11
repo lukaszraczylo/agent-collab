@@ -1,0 +1,202 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"text/tabwriter"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+)
+
+const (
+	flagHelpLong  = "--help"
+	flagHelpShort = "-h"
+	argsEnd       = "--"
+	helpCommand   = "help"
+)
+
+// exitText describes one exit code of a command.
+type exitText struct {
+	text string
+	code int
+}
+
+// commandDoc is the help of one command.
+type commandDoc struct {
+	synopsis string
+	about    string
+	exits    []exitText
+	// flagged commands read their flags through a flag set, which supplies the flag lines.
+	flagged bool
+}
+
+var (
+	exitOKText    = exitText{text: "success", code: ExitOK}
+	exitErrorText = exitText{text: "error; the message on stderr starts with `collab: `", code: ExitError}
+)
+
+func commandDocs() map[string]commandDoc {
+	return map[string]commandDoc{
+		"start": {
+			synopsis: "<id> --scope <prefix> [--scope ...] [--owner <name>]", flagged: true,
+			about: "Claims the path prefixes for a new task and records the base branch. " +
+				"It creates the branch agent/<id> and its worktree, and writes the task record under <git common dir>/collab. " +
+				"It prints the worktree path on stdout.",
+			exits: []exitText{exitOKText, {text: "error, for example a scope that another live task holds", code: ExitError}},
+		},
+		"submit": {
+			synopsis: "[<id>] [--supersedes <sha>:<path> ... --reason <text>]", flagged: true,
+			about: "Checks that the task worktree is clean and that its commits stay inside the scope. " +
+				"It then marks the task queued in the registry and records the submitted commit and the waivers.",
+			exits: []exitText{exitOKText, exitErrorText},
+		},
+		"sync": {
+			synopsis: "[<id>]", flagged: true,
+			about: "Rebases the task branch onto the base branch. It rewrites the task branch in its worktree. " +
+				"On a conflict it stops inside the rebase and lists the base commits that touch each conflicted file.",
+			exits: []exitText{exitOKText, exitErrorText, {text: "the rebase stopped with conflicts", code: ExitIncomplete}},
+		},
+		"abandon": {
+			synopsis: "<id>", flagged: true,
+			about: "Releases the scope of a task and marks it abandoned in the registry. " +
+				"The worktree and the branch stay on disk; `collab doctor` prints the commands that remove them.",
+			exits: []exitText{exitOKText, exitErrorText},
+		},
+		"land": {
+			synopsis: "[--wait]", flagged: true,
+			about: "Lands every queued task on the base branch in queue order. " +
+				"For each task it rebases in a temporary worktree, runs the checks and the gates, and fast-forwards the base. " +
+				"It updates the task records, appends to the journal and removes the worktree of each landed task.",
+			exits: []exitText{exitOKText, exitErrorText, {text: "a task conflicted, was rejected or bounced", code: ExitIncomplete}},
+		},
+		"status": {
+			synopsis: "[--json] [--all]", flagged: true,
+			about: "Lists the live tasks with their base branch, and the landing queue. " +
+				"It reports commits that reached the base outside collab land. It changes nothing on disk.",
+			exits: []exitText{exitOKText, exitErrorText},
+		},
+		"radar": {
+			synopsis: "[--quiet]", flagged: true,
+			about: "Lists the live tasks whose changes conflict, and the tasks that fell behind the base branch. " +
+				"It changes nothing on disk.",
+			exits: []exitText{exitOKText, {text: "error; with --quiet every error exits 0", code: ExitError}},
+		},
+		"doctor": {
+			synopsis: "", flagged: true,
+			about: "Lists leftover worktrees, branches and directories, and problems in the registry, the journal and the hooks. " +
+				"For each finding it prints the command that clears it. It removes nothing.",
+			exits: []exitText{{text: "no findings", code: ExitOK}, exitErrorText, {text: "at least one finding", code: ExitIncomplete}},
+		},
+		"check-write": {
+			synopsis: "<path>", flagged: true,
+			about: "Editor hook. It answers whether a write to the path is inside the scope of the task of the current directory. " +
+				"It changes nothing on disk and fails open on an internal error.",
+			exits: []exitText{
+				{text: "the write is allowed, or an internal error occurred (a warning goes to stderr)", code: ExitOK},
+				{text: "usage error", code: ExitError}, {text: "the write is denied; the reason goes to stderr", code: ExitDenied},
+			},
+		},
+		"check-commit": {
+			synopsis: "",
+			about: "Git pre-commit hook. It checks the staged paths against the scope of the task of the current directory. " +
+				"It changes nothing on disk and fails open on an internal error.",
+			exits: []exitText{
+				{text: "the commit is allowed, or an internal error occurred (a warning goes to stderr)", code: ExitOK},
+				{text: "usage error", code: ExitError}, {text: "the commit is denied; the reason goes to stderr", code: ExitDenied},
+			},
+		},
+		"hook": {
+			synopsis: "pre-write",
+			about: "Claude Code PreToolUse hook. It reads the hook JSON on stdin and prints a deny response on stdout when the write is outside the scope. " +
+				"It changes nothing on disk and fails open on an internal error.",
+			exits: []exitText{{text: "allowed, denied with a JSON response, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
+		},
+		"version": {
+			synopsis: "",
+			about:    "Prints the version of collab. It changes nothing on disk.",
+			exits:    []exitText{exitOKText, {text: "an argument was given", code: ExitError}},
+		},
+		helpCommand: {
+			synopsis: "[<command>]",
+			about: "Prints the list of commands, or the help of one command. " +
+				"`collab <command> --help` and `collab <command> -h` print the same help.",
+			exits: []exitText{exitOKText, {text: "unknown command", code: ExitError}},
+		},
+	}
+}
+
+// versionExempt lists the commands that never check the git version: the hooks must stay fast and fail open.
+func versionExempt(name string) bool {
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand}, name)
+}
+
+// wantsHelp reports whether args ask for help; a "--" ends the search.
+func wantsHelp(args []string) bool {
+	for _, a := range args {
+		if a == argsEnd {
+			return false
+		}
+		if a == flagHelpLong || a == flagHelpShort {
+			return true
+		}
+	}
+	return false
+}
+
+// commandHelp prints the help of the command name, or an error for an unknown one.
+func (a *app) commandHelp(ctx context.Context, name string) int {
+	doc, ok := commandDocs()[name]
+	if !ok {
+		a.printf(a.env.Stderr, errPrefix+"unknown command %q\n", name)
+		a.help(a.env.Stderr)
+		return ExitError
+	}
+	if doc.flagged {
+		a.helping = true
+		return commands()[name](a, ctx, []string{flagHelpShort})
+	}
+	a.writeHelp(a.env.Stdout, name, nil)
+	return ExitOK
+}
+
+func (a *app) writeHelp(w io.Writer, name string, fs *flag.FlagSet) {
+	doc := commandDocs()[name]
+	usage := "usage: collab " + name
+	if doc.synopsis != "" {
+		usage += " " + doc.synopsis
+	}
+	a.printf(w, "%s\n\n%s\n\nFlags:\n", usage, doc.about)
+	tw := tabwriter.NewWriter(w, 0, 0, tabPad, ' ', 0)
+	if fs != nil {
+		fs.VisitAll(func(f *flag.Flag) {
+			label, desc := flag.UnquoteUsage(f)
+			if label != "" {
+				label = " <" + label + ">"
+			}
+			a.printf(tw, "  --%s%s\t%s\n", f.Name, label, desc)
+		})
+	}
+	a.printf(tw, "  %s, %s\tprint this help\n", flagHelpShort, flagHelpLong)
+	if err := tw.Flush(); err != nil {
+		a.printf(a.env.Stderr, "%s%v\n", warnPrefix, err)
+	}
+	a.printf(w, "\nExit codes:\n")
+	for _, e := range doc.exits {
+		a.printf(w, "  %d  %s\n", e.code, e.text)
+	}
+}
+
+// requireGit stops with a one-line error when the installed git is older than the minimum.
+func (a *app) requireGit(ctx context.Context) error {
+	v, err := gitx.InstalledVersion(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return err
+	}
+	if !v.Supported() {
+		return fmt.Errorf("git %s found; collab needs git %s or later", v, gitx.MinVersion())
+	}
+	return nil
+}
