@@ -84,6 +84,30 @@ func TestScenarioStatusStaleLandingMarker(t *testing.T) {
 	assert.Equal(t, cli.ExitOK, r.code)
 }
 
+func TestScenarioStatusUnreadableLandingMarker(t *testing.T) {
+	t.Parallel()
+	for name, content := range map[string]string{"zero length": "", "garbage": "{not json"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newCollab(t)
+			h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+			path := queue.CurrentPath(filepath.Join(h.repo.Dir, ".git"))
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), dirMode))
+			require.NoError(t, os.WriteFile(path, []byte(content), fileMode))
+
+			r := h.mustOK(h.base("status"))
+
+			assert.Regexp(t, `(?m)^a\s+queued\s`, r.out)
+			assert.Contains(t, r.err, "unreadable landing marker")
+			assert.Contains(t, r.out, "stale landing marker")
+			assert.Equal(t, cli.ExitOK, r.code)
+
+			j := h.mustOK(h.base("status", "--json"))
+			assert.Contains(t, j.out, `"stale": true`)
+		})
+	}
+}
+
 func TestScenarioUnsubmitThenSubmitMovesToBack(t *testing.T) {
 	t.Parallel()
 	h := newCollab(t)

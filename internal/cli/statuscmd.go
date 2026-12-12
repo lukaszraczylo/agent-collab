@@ -74,9 +74,7 @@ func (a *app) statusCmd(ctx context.Context, args []string) int {
 		a.printf(a.env.Stderr, "%sunreadable task file %s: %s\n", warnPrefix, u.Path, oneLine(u.Err.Error()))
 	}
 	rep := a.buildStatus(tasks, *all)
-	if err := a.applyLanding(&rep, s.repo.CommonDir); err != nil {
-		return a.fail(err)
-	}
+	a.applyLanding(&rep, s.repo.CommonDir)
 	rep.Unjournalled = a.auditBase(ctx, s.reg, s.repo.CommonDir, tasks)
 	if *asJSON {
 		return a.printJSON(rep)
@@ -108,28 +106,29 @@ func (a *app) buildStatus(tasks []registry.Task, all bool) statusReport {
 }
 
 // applyLanding adds the landing marker to the report and shows the landing task as such. A
-// marker whose land process is gone is reported as stale and changes no task.
-func (a *app) applyLanding(rep *statusReport, commonDir string) error {
+// marker whose land process is gone, or that cannot be read, is reported as stale and changes no task.
+func (a *app) applyLanding(rep *statusReport, commonDir string) {
 	cur, ok, err := queue.ReadCurrent(commonDir)
 	if err != nil {
-		return fmt.Errorf("read landing marker: %w", err)
+		a.printf(a.env.Stderr, "%sunreadable landing marker: %s\n", warnPrefix, oneLine(err.Error()))
+		rep.Landing = &statusLanding{Stale: true}
+		return
 	}
 	if !ok {
-		return nil
+		return
 	}
 	rep.Landing = &statusLanding{
 		Task: cur.Task, Phase: cur.Phase, ElapsedSeconds: int64(a.env.Now().Sub(cur.Started) / time.Second),
 		Stale: !cur.Alive(),
 	}
 	if rep.Landing.Stale {
-		return nil
+		return
 	}
 	for i := range rep.Tasks {
 		if rep.Tasks[i].ID == cur.Task && rep.Tasks[i].State == string(registry.StateQueued) {
 			rep.Tasks[i].State = stateLanding
 		}
 	}
-	return nil
 }
 
 func (a *app) printJSON(rep statusReport) int {
@@ -166,9 +165,12 @@ func (a *app) printStatus(rep statusReport) {
 	}
 	if l := rep.Landing; l != nil {
 		elapsed := formatAge(time.Duration(l.ElapsedSeconds) * time.Second)
-		if l.Stale {
+		switch {
+		case l.Stale && l.Task == "":
+			a.printf(w, "\nstale landing marker: unreadable; no land run holds it\n")
+		case l.Stale:
 			a.printf(w, "\nstale landing marker: %s, %s, %s ago; no land run holds it\n", l.Task, l.Phase, elapsed)
-		} else {
+		default:
 			a.printf(w, "\nlanding: %s, %s, %s\n", l.Task, l.Phase, elapsed)
 		}
 	}
