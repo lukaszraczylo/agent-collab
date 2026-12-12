@@ -2,6 +2,8 @@ package task_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -199,6 +201,48 @@ func TestAmendRemoveRefusedWhenBranchTouchesPrefix(t *testing.T) {
 	require.ErrorIs(t, err, task.ErrScopeInUse)
 	assert.Contains(t, err.Error(), "docs/deep/x.md")
 	assert.Equal(t, []string{"pkg/a", "docs"}, f.get(t, "a").Scope)
+}
+
+func TestAmendRemoveRefusedForUncommittedChange(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(t *testing.T, f *fixture, wt string){
+		"untracked file": func(t *testing.T, _ *fixture, wt string) {
+			require.NoError(t, os.MkdirAll(filepath.Join(wt, "docs", "deep"), dirMode))
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "docs", "deep", "new.md"), []byte("x\n"), fileMode))
+		},
+		"modified tracked file": func(t *testing.T, _ *fixture, wt string) {
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "f.txt"), []byte("changed\n"), fileMode))
+		},
+		"staged file": func(t *testing.T, f *fixture, wt string) {
+			require.NoError(t, os.WriteFile(filepath.Join(wt, "docs.txt"), []byte("x\n"), fileMode))
+			f.RunIn(wt, "add", "--", "docs.txt")
+		},
+	}
+	remove := map[string]string{"untracked file": "docs", "modified tracked file": "f.txt", "staged file": "docs.txt"}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, baseConfig)
+			tk := f.start(t, "a", "pkg/a", remove[name])
+			change(t, f, tk.Worktree)
+
+			_, err := amend(f, task.AmendInput{ID: "a", Remove: []string{remove[name]}})
+
+			require.ErrorIs(t, err, task.ErrScopeInUse)
+			assert.Equal(t, []string{"pkg/a", remove[name]}, f.get(t, "a").Scope)
+		})
+	}
+}
+
+func TestAmendRemoveIgnoresUncommittedChangeOutsidePrefix(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	tk := f.start(t, "a", "pkg/a", "docs")
+	require.NoError(t, os.WriteFile(filepath.Join(tk.Worktree, "f.txt"), []byte("changed\n"), fileMode))
+
+	_, err := amend(f, task.AmendInput{ID: "a", Remove: []string{"docs"}})
+
+	require.NoError(t, err)
 }
 
 func TestAmendRemoveRefusedForParentOfTouchedPath(t *testing.T) {

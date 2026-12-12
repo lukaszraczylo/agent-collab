@@ -15,6 +15,8 @@ import (
 const (
 	FieldAdded   = "added"
 	FieldRemoved = "removed"
+
+	statusPrefixLen = 3 // "XY " before each path of git status --porcelain
 )
 
 // Sentinel errors of Amend; callers match them with errors.Is.
@@ -133,8 +135,12 @@ func (d Deps) removeFrom(ctx context.Context, t registry.Task, remove []string) 
 	if err != nil {
 		return nil, fmt.Errorf("list changes of %s: %w", t.Branch, err)
 	}
+	pending, err := d.Git.Run(ctx, t.Worktree, "status", "--porcelain", "--untracked-files=all", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list uncommitted changes of %s: %w", t.Branch, err)
+	}
 	var used []string
-	for _, p := range splitNUL(changed) {
+	for _, p := range append(splitNUL(changed), statusPaths(pending)...) {
 		if scope.Allowed(p, remove) {
 			used = append(used, p)
 		}
@@ -143,6 +149,24 @@ func (d Deps) removeFrom(ctx context.Context, t registry.Task, remove []string) 
 		return nil, fmt.Errorf("%w: %s", ErrScopeInUse, strings.Join(used, ", "))
 	}
 	return kept, nil
+}
+
+// statusPaths returns the paths in the output of git status --porcelain -z, with both sides of a rename or copy.
+func statusPaths(out string) []string {
+	entries := splitNUL(out)
+	var paths []string
+	for i := 0; i < len(entries); i++ {
+		e := entries[i]
+		if len(e) < statusPrefixLen {
+			continue
+		}
+		paths = append(paths, e[statusPrefixLen:])
+		if strings.ContainsAny(e[:2], "RC") && i+1 < len(entries) {
+			i++
+			paths = append(paths, entries[i])
+		}
+	}
+	return paths
 }
 
 func normalizeOptional(in []string) ([]string, error) {
