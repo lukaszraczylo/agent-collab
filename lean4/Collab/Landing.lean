@@ -10,6 +10,10 @@ run then starts from the stored state.
 
 Omitted: the checks and gates (they pass), other tasks, a base that other writers move, and the
 journal entries of other tasks. The land lock (`registry.LandLock`) makes runs serial.
+
+`Queue` (end of file) models the run over many tasks: `unsubmit`, an explicit id order (`collab land <id>...`)
+and the gate timeout. It omits the crash points above, the rebase and conflict detail, and
+tasks submitted during a run (they only add `begin`/`ff` steps for new ids).
 -/
 
 namespace Collab.Landing
@@ -110,5 +114,202 @@ theorem old_cleanup_keeps_moved_branch :
 theorem cleanup_after_moved_branch :
     run (run (crashed 3) [.rmWorktree, .moveRef]) finish = done := by
   decide
+
+namespace Queue
+
+/-- The phases of one task in a land run. `landing` is the phase that `collab/land/current.json` records
+(`marker.phase` in `internal/queue/current.go`); `rejected` stands for every settlement that does not
+land (rejected, conflict). -/
+inductive Phase | active | queued | landing | landed | rejected
+  deriving DecidableEq, Repr
+
+/-- The queue state. `cur` is the task of the landing in progress, which holds the land lock
+(`Land` in `internal/queue/queue.go`). `base` lists the landed ids in landing order. -/
+structure Sys where
+  phase : ℕ → Phase
+  cur : Option ℕ
+  base : List ℕ
+
+/-- The actions: `submit` and `unsubmit` (`internal/task/unsubmit.go`, `internal/task/submit.go`) come from
+workers, the others from `landOne` in `internal/queue/queue.go`. `timeout` is a gate that ran past
+`gate_timeout` (`runGate` in `internal/queue/verify.go`). -/
+inductive Act
+  | submit (i : ℕ) | unsubmit (i : ℕ) | begin (i : ℕ) | ff (i : ℕ) | reject (i : ℕ) | timeout (i : ℕ)
+
+/-- Set the phase of one task. -/
+def setPhase (s : Sys) (i : ℕ) (p : Phase) : ℕ → Phase := Function.update s.phase i p
+
+/-- A landing that a gate, a check or a timeout rejects: the task leaves `landing`, the base does not move. -/
+def settleRejected (s : Sys) (i : ℕ) : Sys :=
+  if s.phase i = .landing ∧ s.cur = some i then
+    { s with phase := setPhase s i .rejected, cur := none } else s
+
+/-- One action. A guard that fails leaves the state as it was. `unsubmit` needs a free land lock, as
+`Abandon` does (`internal/task/abandon.go`). -/
+def step (s : Sys) : Act → Sys
+  | .submit i =>
+      if s.phase i = .active ∨ s.phase i = .rejected then { s with phase := setPhase s i .queued } else s
+  | .unsubmit i =>
+      if s.phase i = .queued ∧ s.cur = none then { s with phase := setPhase s i .active } else s
+  | .begin i =>
+      if s.phase i = .queued ∧ s.cur = none then
+        { s with phase := setPhase s i .landing, cur := some i } else s
+  | .ff i =>
+      if s.phase i = .landing ∧ s.cur = some i then
+        { phase := setPhase s i .landed, cur := none, base := s.base ++ [i] } else s
+  | .reject i => settleRejected s i
+  | .timeout i => settleRejected s i
+
+/-- A run of actions. -/
+def run (s : Sys) (l : List Act) : Sys := l.foldl step s
+
+/-- A task is on the base exactly once when it is landed, and not at all otherwise. -/
+def Inv (s : Sys) : Prop := ∀ i, s.base.count i = if s.phase i = .landed then 1 else 0
+
+/-- Moving one task between non-landed phases keeps the invariant. -/
+theorem inv_retag {s : Sys} (h : Inv s) {i : ℕ} {p : Phase} (h1 : s.phase i ≠ .landed) (h2 : p ≠ .landed)
+    (cur : Option ℕ) : Inv { s with phase := setPhase s i p, cur := cur } := by
+  intro j
+  by_cases hj : j = i
+  · subst hj
+    have := h j
+    simp [setPhase, h1, h2] at this ⊢
+    exact this
+  · simpa [setPhase, Function.update_of_ne hj] using h j
+
+/-- A fast-forward adds the landing task to the base once. -/
+theorem inv_ff {s : Sys} (h : Inv s) {i : ℕ} (h1 : s.phase i ≠ .landed) :
+    Inv { phase := setPhase s i .landed, cur := none, base := s.base ++ [i] } := by
+  intro j
+  by_cases hj : j = i
+  · subst hj
+    have := h j
+    simp [setPhase, h1, List.count_append] at this ⊢
+    exact this
+  · have := h j
+    simp [setPhase, Function.update_of_ne hj, List.count_append, Ne.symm hj] at this ⊢
+    exact this
+
+/-- Every action keeps the invariant. -/
+theorem step_inv {s : Sys} (h : Inv s) (a : Act) : Inv (step s a) := by
+  cases a with
+  | submit i =>
+    simp only [step]; split_ifs with hc
+    · exact inv_retag h (by rcases hc with hc | hc <;> simp [hc]) (by simp) s.cur
+    · exact h
+  | unsubmit i =>
+    simp only [step]; split_ifs with hc
+    · exact inv_retag h (by simp [hc.1]) (by simp) s.cur
+    · exact h
+  | begin i =>
+    simp only [step]; split_ifs with hc
+    · exact inv_retag h (by simp [hc.1]) (by simp) _
+    · exact h
+  | ff i =>
+    simp only [step]; split_ifs with hc
+    · exact inv_ff h (by simp [hc.1])
+    · exact h
+  | reject i =>
+    simp only [step, settleRejected]; split_ifs with hc
+    · exact inv_retag h (by simp [hc.1]) (by simp) _
+    · exact h
+  | timeout i =>
+    simp only [step, settleRejected]; split_ifs with hc
+    · exact inv_retag h (by simp [hc.1]) (by simp) _
+    · exact h
+
+/-- Any run of actions keeps the invariant. -/
+theorem run_inv {s : Sys} (h : Inv s) (l : List Act) : Inv (run s l) := by
+  induction l generalizing s with
+  | nil => exact h
+  | cons a l ih => exact ih (step_inv h a)
+
+/-- Each task lands at most once, from any state that satisfies the invariant, whatever the
+submits, unsubmits, rejections and timeouts in between. -/
+theorem lands_at_most_once {s : Sys} (h : Inv s) (l : List Act) (i : ℕ) :
+    (run s l).base.count i ≤ 1 := by
+  have := run_inv h l i
+  split_ifs at this <;> omega
+
+/-- Unsubmit never removes the task whose landing is in progress. -/
+theorem unsubmit_keeps_landing (s : Sys) (i j : ℕ) (hj : s.phase j = .landing) :
+    (step s (.unsubmit i)).phase j = .landing ∧ (step s (.unsubmit i)).cur = s.cur := by
+  simp only [step]
+  split_ifs with hc
+  · refine ⟨?_, rfl⟩
+    have hne : j ≠ i := by
+      rintro rfl
+      simp [hj] at hc
+    simp [setPhase, Function.update_of_ne hne, hj]
+  · exact ⟨hj, rfl⟩
+
+/-- Unsubmit changes nothing while a land run holds the lock. -/
+theorem unsubmit_refused_while_landing (s : Sys) (i : ℕ) (h : s.cur ≠ none) :
+    step s (.unsubmit i) = s := by
+  simp [step, h]
+
+/-- A series of unsubmits keeps the landing task. -/
+theorem unsubmits_keep_landing (s : Sys) (j : ℕ) (hj : s.phase j = .landing) (l : List ℕ) :
+    (run s (l.map .unsubmit)).phase j = .landing := by
+  induction l generalizing s with
+  | nil => exact hj
+  | cons i l ih => exact ih _ ((unsubmit_keeps_landing s i j hj).1)
+
+/-- A gate timeout settles the task as rejected, never landed, and leaves the base where it was.
+The run goes on: nothing holds the lock afterwards. -/
+theorem timeout_not_landed (s : Sys) (i : ℕ) (h : s.phase i = .landing ∧ s.cur = some i) :
+    (step s (.timeout i)).base = s.base ∧ (step s (.timeout i)).phase i = .rejected ∧
+      (step s (.timeout i)).cur = none := by
+  simp [step, settleRejected, h, setPhase]
+
+/-- A timeout is a rejection, so every theorem about rejections covers it. -/
+theorem timeout_is_reject (s : Sys) (i : ℕ) : step s (.timeout i) = step s (.reject i) := rfl
+
+/-- A timeout never moves the base, whatever the state. -/
+theorem timeout_keeps_base (s : Sys) (i : ℕ) : (step s (.timeout i)).base = s.base := by
+  simp only [step, settleRejected]
+  split_ifs <;> rfl
+
+/-- Landing one task: `begin` then `ff`. -/
+def landOne (s : Sys) (i : ℕ) : Sys := step (step s (.begin i)) (.ff i)
+
+/-- Landing named ids in the given order. -/
+def landIds (s : Sys) (ids : List ℕ) : Sys := ids.foldl landOne s
+
+theorem landOne_queued (s : Sys) (i : ℕ) (hq : s.phase i = .queued) (hc : s.cur = none) :
+    landOne s i = { phase := Function.update s.phase i .landed, cur := none, base := s.base ++ [i] } := by
+  simp [landOne, step, setPhase, hq, hc]
+
+/-- `collab land a b`: the base gains exactly the named tasks in that order, the lock is free
+afterwards, and every other task keeps its phase. -/
+theorem land_ids_order (ids : List ℕ) (hn : ids.Nodup) :
+    ∀ s : Sys, s.cur = none → (∀ i ∈ ids, s.phase i = .queued) →
+      (landIds s ids).base = s.base ++ ids ∧ (landIds s ids).cur = none ∧
+        ∀ j, j ∉ ids → (landIds s ids).phase j = s.phase j := by
+  induction ids with
+  | nil => intro s hc _; simp [landIds, hc]
+  | cons i ids ih =>
+    intro s hc hq
+    have hi : s.phase i = .queued := hq i (by simp)
+    have hn' := List.nodup_cons.mp hn
+    have hs := landOne_queued s i hi hc
+    have hq' : ∀ k ∈ ids, (landOne s i).phase k = .queued := by
+      intro k hk
+      have hki : k ≠ i := fun e => hn'.1 (e ▸ hk)
+      rw [hs]
+      simpa [Function.update_of_ne hki] using hq k (by simp [hk])
+    obtain ⟨h1, h2, h3⟩ := ih hn'.2 (landOne s i) (by rw [hs]) hq'
+    refine ⟨?_, ?_, ?_⟩
+    · simp only [landIds, List.foldl_cons] at h1 ⊢
+      rw [h1, hs]; simp
+    · simpa [landIds] using h2
+    · intro j hj
+      have hji : j ≠ i := fun e => hj (by simp [e])
+      have := h3 j (fun hm => hj (by simp [hm]))
+      simp only [landIds, List.foldl_cons] at this ⊢
+      rw [this, hs]
+      simp [Function.update_of_ne hji]
+
+end Queue
 
 end Collab.Landing
