@@ -83,34 +83,67 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, in St
 	if err := checkFree(tasks, in.ID, want, cfg.Shared); err != nil {
 		return registry.Task{}, err
 	}
-	top, path, err := worktreePath(repo, in.ID)
+	slot, err := d.reserve(ctx, dir, repo, in.ID)
 	if err != nil {
-		return registry.Task{}, err
-	}
-	branch := registry.BranchFor(in.ID)
-	if err := d.checkUnused(ctx, dir, branch, path); err != nil {
 		return registry.Task{}, err
 	}
 	baseSHA, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", branchPrefix+base+"^{commit}")
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("resolve base %s: %w", base, err)
 	}
+	return d.create(ctx, dir, repo, slot, newTask{
+		task: registry.Task{
+			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Scope: want,
+		},
+		startAt: baseSHA,
+		event:   EventStarted,
+		fields:  map[string]string{FieldBaseSHA: baseSHA, FieldScope: strings.Join(want, scopeSep)},
+	})
+}
+
+// slot is the branch and worktree location reserved for a new task.
+type slot struct {
+	top, path, branch string
+}
+
+// newTask is a task record plus the commit its branch starts at and the journal entry that announces it.
+type newTask struct {
+	fields  map[string]string
+	startAt string
+	event   string
+	task    registry.Task
+}
+
+// reserve picks the branch and worktree location of task id and checks that both are unused.
+func (d Deps) reserve(ctx context.Context, dir string, repo gitx.Repo, id string) (slot, error) {
+	top, path, err := worktreePath(repo, id)
+	if err != nil {
+		return slot{}, err
+	}
+	branch := registry.BranchFor(id)
+	if err := d.checkUnused(ctx, dir, branch, path); err != nil {
+		return slot{}, err
+	}
+	return slot{top: top, path: path, branch: branch}, nil
+}
+
+// create makes the worktree on the new branch at nt.startAt and stores the active task record.
+// A failed record leaves no worktree or branch.
+func (d Deps) create(ctx context.Context, dir string, repo gitx.Repo, s slot, nt newTask) (registry.Task, error) {
 	if !repo.Bare {
-		if err := d.ensureExcluded(ctx, top, repo.CommonDir); err != nil {
+		if err := d.ensureExcluded(ctx, s.top, repo.CommonDir); err != nil {
 			return registry.Task{}, err
 		}
 	}
-	if _, err := d.Git.Run(ctx, dir, "worktree", "add", "-b", branch, path, baseSHA); err != nil {
-		return registry.Task{}, fmt.Errorf("create worktree %s: %w", path, err)
+	if _, err := d.Git.Run(ctx, dir, "worktree", "add", "-b", s.branch, s.path, nt.startAt); err != nil {
+		return registry.Task{}, fmt.Errorf("create worktree %s: %w", s.path, err)
 	}
-	t := registry.Task{
-		ID: in.ID, Branch: branch, Base: base, BaseSHA: baseSHA, Owner: in.Owner,
-		Worktree: path, State: registry.StateActive, Scope: want,
+	t := nt.task
+	t.Branch, t.Worktree, t.State = s.branch, s.path, registry.StateActive
+	if err := d.record(t, nt.event, nt.fields); err != nil {
+		return registry.Task{}, errors.Join(err, d.rollback(ctx, dir, s.branch, s.path))
 	}
-	if err := d.record(t); err != nil {
-		return registry.Task{}, errors.Join(err, d.rollback(ctx, dir, branch, path))
-	}
-	stored, err := d.Reg.Get(in.ID)
+	stored, err := d.Reg.Get(t.ID)
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("read back task: %w", err)
 	}
@@ -169,17 +202,14 @@ func (d Deps) validateBase(ctx context.Context, dir, base string) (*config.Confi
 	return cfg, nil
 }
 
-func (d Deps) record(t registry.Task) error {
+func (d Deps) record(t registry.Task, event string, fields map[string]string) error {
 	if err := d.Reg.Put(t); err != nil {
 		return fmt.Errorf("store task %q: %w", t.ID, err)
 	}
-	return d.journal(EventStarted, t.ID, map[string]string{
-		FieldBaseSHA: t.BaseSHA,
-		FieldScope:   strings.Join(t.Scope, scopeSep),
-	})
+	return d.journal(event, t.ID, fields)
 }
 
-// rollback removes what startLocked created, so a failed start leaves no worktree or branch.
+// rollback removes what create made, so a failed start or adopt leaves no worktree or branch.
 func (d Deps) rollback(ctx context.Context, dir, branch, path string) error {
 	_, rmErr := d.Git.Run(ctx, dir, "worktree", "remove", "--force", path)
 	_, brErr := d.Git.Run(ctx, dir, "branch", "-D", branch)
