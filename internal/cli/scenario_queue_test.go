@@ -158,3 +158,58 @@ func TestScenarioSyncOfQueuedTaskRefused(t *testing.T) {
 	assert.Contains(t, r.err, "collab unsubmit a")
 	assert.Equal(t, tip, h.gitIn(wt, "rev-parse", "HEAD"))
 }
+
+// slowGateHarness has a gate that sleeps on the first task and writes an artifact.
+func slowGateHarness(t *testing.T, extra string) *harness {
+	t.Helper()
+	cfg := "base: main\ngate_timeout: 1s\n" + extra + "gates:\n  - sh slow.sh\n"
+	return newHarness(t, cfg, map[string]string{
+		"slow.sh":   "mkdir -p out; echo report > out/report.txt; echo started; if [ -f pkg/a/x.txt ]; then sleep 61.41; fi\n",
+		"pkg/.keep": "",
+	})
+}
+
+func TestScenarioGateTimeoutRejectsTask(t *testing.T) {
+	t.Parallel()
+	h := slowGateHarness(t, "artifacts:\n  - out\n")
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.submitWork("b", "pkg/b", map[string]string{"pkg/b/x.txt": "x\n"})
+	before := h.mainTip()
+
+	r := h.base("land")
+
+	assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
+	assert.Contains(t, r.out, "a: rejected")
+	assert.Contains(t, r.out, "gate timed out after 1s: sh slow.sh")
+	assert.Contains(t, r.out, "b: landed")
+	assert.NotEqual(t, before, h.mainTip())
+	assert.Contains(t, r.err, "collab: a: gate 1/1 sh slow.sh (log: ")
+	common := filepath.Join(h.repo.Dir, ".git")
+	log, err := os.ReadFile(filepath.Join(common, "collab", "logs", "a.log")) // #nosec G304 -- test path
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "started")
+	assert.FileExists(t, filepath.Join(common, "collab", "rejected", "a", "out", "report.txt"))
+	assert.Contains(t, r.out, filepath.Join(common, "collab", "rejected", "a"))
+	assert.Error(t, exec.Command("pgrep", "-f", "sleep 61.41").Run(), "a gate process survived the timeout")
+}
+
+func TestScenarioDirtyBaseRefusedBeforeGate(t *testing.T) {
+	t.Parallel()
+	counter := filepath.Join(t.TempDir(), "counter")
+	h := newHarness(t, "base: main\ngates:\n  - echo run >> "+counter+"\n", map[string]string{"pkg/.keep": ""})
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	require.NoError(t, os.WriteFile(filepath.Join(h.repo.Dir, "README.md"), []byte("local edit\n"), fileMode))
+
+	r := h.base("land")
+
+	assert.Equal(t, cli.ExitError, r.code, r.out+r.err)
+	assert.Contains(t, r.err, "tracked changes")
+	assert.NoFileExists(t, counter, "a gate ran against a dirty base")
+	var failed int
+	for _, e := range h.journal() {
+		if e.Event == queue.EventLandFailed {
+			failed++
+		}
+	}
+	assert.Equal(t, 1, failed)
+}
