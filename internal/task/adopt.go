@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
-	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
 // EventAdopted is the journal event of a branch registered as a task after the fact.
@@ -78,7 +76,7 @@ func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in Ad
 	if err != nil {
 		return registry.Task{}, err
 	}
-	if err := d.requireAdoptScope(ctx, dir, baseSHA, sha, want, cfg); err != nil {
+	if err := d.requirePathsAllowed(ctx, dir, baseSHA+".."+sha, sha, want, cfg); err != nil {
 		return registry.Task{}, err
 	}
 	return d.create(ctx, dir, repo, s, newTask{
@@ -113,23 +111,4 @@ func (d Deps) mergeBase(ctx context.Context, dir, ref, base string) (sha, baseSH
 		return "", "", fmt.Errorf("%w: %s is an ancestor of %s", ErrNothingToLand, ref, base)
 	}
 	return sha, baseSHA, nil
-}
-
-// requireAdoptScope refuses a branch that changes paths outside the scope, shared paths and generated paths.
-func (d Deps) requireAdoptScope(ctx context.Context, dir, baseSHA, sha string, want []string, cfg *config.Config) error {
-	out, err := d.Git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", baseSHA, sha)
-	if err != nil {
-		return fmt.Errorf("list changes of %s: %w", sha, err)
-	}
-	generated := cfg.GeneratedPaths()
-	var bad []string
-	for _, p := range splitNUL(out) {
-		if !scope.Allowed(p, want, cfg.Shared, generated) {
-			bad = append(bad, p)
-		}
-	}
-	if len(bad) > 0 {
-		return fmt.Errorf("%w: %s (scope: %s)", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(want, ", "))
-	}
-	return nil
 }

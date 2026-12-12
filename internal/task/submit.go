@@ -133,20 +133,25 @@ func (d Deps) requireCommits(ctx context.Context, t registry.Task, base string) 
 
 // requireInScope uses the three-dot diff, so commits that other tasks landed since the merge base do not count.
 func (d Deps) requireInScope(ctx context.Context, t registry.Task, cfg *config.Config) error {
-	out, err := d.Git.Run(ctx, t.Worktree, "diff", "--name-only", "--no-renames", "-z",
-		t.Base+"..."+branchPrefix+t.Branch)
+	return d.requirePathsAllowed(ctx, t.Worktree, t.Base+"..."+branchPrefix+t.Branch, t.Branch, t.Scope, cfg)
+}
+
+// requirePathsAllowed refuses a diff range that changes paths outside the scope, shared paths and generated paths.
+// The label names the change in a git error.
+func (d Deps) requirePathsAllowed(ctx context.Context, dir, diffRange, label string, want []string, cfg *config.Config) error {
+	out, err := d.Git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", diffRange)
 	if err != nil {
-		return fmt.Errorf("list changes of %s: %w", t.Branch, err)
+		return fmt.Errorf("list changes of %s: %w", label, err)
 	}
 	generated := cfg.GeneratedPaths()
 	var bad []string
 	for _, p := range splitNUL(out) {
-		if !scope.Allowed(p, t.Scope, cfg.Shared, generated) {
+		if !scope.Allowed(p, want, cfg.Shared, generated) {
 			bad = append(bad, p)
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("%w: %s (scope: %s)", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(t.Scope, ", "))
+		return fmt.Errorf("%w: %s (scope: %s)", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(want, ", "))
 	}
 	return nil
 }
