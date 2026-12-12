@@ -80,3 +80,51 @@ func TestNoArtifactsWithoutConfigOrOnLanding(t *testing.T) {
 		assert.NoDirExists(t, e.rejectedDir("t1"))
 	})
 }
+
+func TestArtifactThroughSymlinkedDirStaysOutside(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(outside, "logs"), 0o750))
+	keep := filepath.Join(outside, "logs", "x.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("x"), fileMode))
+	e := newEnv(t, "base: main\nartifacts:\n  - build/logs\ngates:\n  - '"+e0Gate(outside, "build")+"'\n", nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateRejected, out[0].State)
+	assert.Contains(t, out[0].Detail, "build/logs")
+	assert.FileExists(t, keep)
+	assert.NoFileExists(t, filepath.Join(e.rejectedDir("t1"), "build", "logs", "x.txt"))
+
+	e.setTask("t1", func(tk *registry.Task) { tk.State, tk.QueuedAt = registry.StateQueued, e.clock.Now() })
+	out = e.mustLand()
+	require.Len(t, out, 1)
+	assert.FileExists(t, keep, "the next attempt must not delete files outside the tree")
+}
+
+func TestArtifactSymlinkAsFinalComponentMovesOnlyTheLink(t *testing.T) {
+	t.Parallel()
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "x.txt")
+	require.NoError(t, os.WriteFile(keep, []byte("x"), fileMode))
+	e := newEnv(t, "base: main\nartifacts:\n  - link\ngates:\n  - '"+e0Gate(outside, "link")+"'\n", nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateRejected, out[0].State)
+	info, err := os.Lstat(filepath.Join(e.rejectedDir("t1"), "link"))
+	require.NoError(t, err)
+	assert.NotZero(t, info.Mode()&os.ModeSymlink, "the link itself is kept")
+	assert.FileExists(t, keep)
+	e.setTask("t1", func(tk *registry.Task) { tk.State, tk.QueuedAt = registry.StateQueued, e.clock.Now() })
+	e.mustLand()
+	assert.FileExists(t, keep)
+}
+
+func e0Gate(outside, link string) string {
+	return "ln -s " + outside + " " + link + " && exit 1"
+}
