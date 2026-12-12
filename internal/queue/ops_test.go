@@ -3,8 +3,10 @@ package queue_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,4 +141,33 @@ func TestOnOutcomeFiresAsEachTaskSettles(t *testing.T) {
 	require.Len(t, out, 2)
 	assert.Equal(t, []string{"t1", "t2"}, seen)
 	assert.Equal(t, []string{"t1"}, seenWhenT2Checked, "t1 must be reported before t2 is checked")
+}
+
+func TestGateTimeoutRejectsAndRunContinues(t *testing.T) {
+	t.Parallel()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	const marker = "61.37"
+	gate := "if [ -f a.txt ]; then echo $$ > " + pidFile + "; echo started; sleep " + marker + "; fi"
+	e := newEnv(t, "base: main\ngate_timeout: 1s\ngates:\n  - '"+gate+"'\n", nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.addTask("t2", map[string]string{"b.txt": "b\n"})
+	before := e.baseSHA()
+
+	start := time.Now()
+	out := e.mustLand()
+
+	require.Len(t, out, 2)
+	assert.Equal(t, registry.StateRejected, out[0].State)
+	assert.Contains(t, out[0].Detail, "gate timed out after 1s: "+gate)
+	assert.Equal(t, registry.StateLanded, out[1].State)
+	assert.Less(t, time.Since(start), 30*time.Second)
+	assert.NotEqual(t, before, e.baseSHA())
+	assert.False(t, e.onBase("a.txt"))
+	assert.Equal(t, registry.StateRejected, e.task("t1").State)
+	rejected := e.events(queue.EventRejected)
+	require.Len(t, rejected, 1)
+	assert.Equal(t, gate, rejected[0].Fields[queue.FieldGate])
+	pgrep := exec.Command("pgrep", "-f", "sleep "+marker)
+	assert.Error(t, pgrep.Run(), "a gate process survived the timeout")
+	e.requireNoLandDirs()
 }

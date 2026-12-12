@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
+	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
@@ -177,15 +179,15 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// runGates runs each gate in order and rejects on the first non-zero exit.
+// runGates runs each gate in order and rejects on the first non-zero exit or timeout.
 func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head string) (*verdict, error) {
 	for _, gate := range cfg.Gates {
-		res, err := l.o.Sh.Run(ctx, wt, gate)
+		res, timedOut, err := l.runGate(ctx, wt, gate, cfg.GateTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("gate %q: %w", gate, err)
+		if timedOut {
+			return gateTimedOut(gate, cfg.GateTimeout, res), nil
 		}
 		if res.Code != 0 {
 			return rejectedByCommand(gate, res), nil
@@ -195,4 +197,35 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 		}
 	}
 	return nil, nil
+}
+
+// runGate runs one gate under the gate timeout, when set. timedOut is true only when the limit
+// ended the gate; a cancelled parent context stays an error.
+func (l *lander) runGate(ctx context.Context, wt, gate string, limit time.Duration) (res cmdx.Result, timedOut bool, err error) {
+	gctx := ctx
+	if limit > 0 {
+		var cancel context.CancelFunc
+		gctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	res, err = l.o.Sh.Run(gctx, wt, gate)
+	if ctx.Err() != nil {
+		return res, false, errors.Join(err, ctx.Err())
+	}
+	if limit > 0 && errors.Is(gctx.Err(), context.DeadlineExceeded) {
+		return res, true, nil
+	}
+	return res, false, err
+}
+
+func gateTimedOut(gate string, limit time.Duration, res cmdx.Result) *verdict {
+	tail := capTail(res.Output, MaxDetailBytes)
+	detail := fmt.Sprintf("gate timed out after %s: %s", limit, gate)
+	if tail != "" {
+		detail += "\n" + tail
+	}
+	return &verdict{
+		state: registry.StateRejected, event: EventRejected, detail: detail,
+		fields: map[string]string{FieldGate: gate, FieldDetail: detail},
+	}
 }
