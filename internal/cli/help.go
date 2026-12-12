@@ -60,9 +60,12 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, exitErrorText, {text: "the rebase stopped with conflicts", code: ExitIncomplete}},
 		},
 		"abandon": {
-			synopsis: "<id>", flagged: true,
+			synopsis: "[--remove [--discard]] <id>", flagged: true,
 			about: "Releases the scope of a task and marks it abandoned in the registry. " +
-				"The worktree and the branch stay on disk; `collab doctor` prints the commands that remove them.",
+				"The worktree and the branch stay on disk unless you pass --remove; `collab doctor` prints the commands that remove them. " +
+				"--remove deletes the worktree and the branch after the state change. " +
+				"It moves the ignored files that `keep` covers to <git common dir>/collab/kept/<id> first. " +
+				"It refuses uncommitted changes and commits that are not on the base branch; --discard drops them.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"scope": {

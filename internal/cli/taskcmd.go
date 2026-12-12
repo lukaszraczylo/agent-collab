@@ -170,6 +170,8 @@ func (a *app) printConflicts(files []task.FileContext) {
 
 func (a *app) abandonCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("abandon")
+	remove := fs.Bool("remove", false, "delete the task worktree and branch after abandoning")
+	discard := fs.Bool("discard", false, "with --remove, drop uncommitted changes and unlanded commits")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -177,9 +179,15 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 	if len(pos) != 1 {
 		return a.usageError("abandon needs exactly one task id")
 	}
+	if *discard && !*remove {
+		return a.usageError("abandon --discard needs --remove")
+	}
 	commonDir, err := a.commonDir(ctx)
 	if err != nil {
 		return a.fail(err)
+	}
+	if *remove {
+		return a.abandonRemove(ctx, commonDir, pos[0], *discard)
 	}
 	t, err := task.Abandon(ctx, a.taskDeps(commonDir), a.env.Dir, pos[0])
 	if err != nil {
@@ -187,5 +195,23 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 	}
 	a.printf(a.env.Stdout, "%s: abandoned; worktree %s and branch %s stay until you run collab doctor\n",
 		t.ID, t.Worktree, t.Branch)
+	return ExitOK
+}
+
+func (a *app) abandonRemove(ctx context.Context, commonDir, id string, discard bool) int {
+	t, rm, err := task.Remove(ctx, a.taskDeps(commonDir), a.env.Dir, id, discard)
+	if err != nil {
+		return a.fail(err)
+	}
+	a.printf(a.env.Stdout, "%s: abandoned\n", t.ID)
+	if rm.Kept != "" {
+		a.printf(a.env.Stdout, "  kept ignored files in %s\n", rm.Kept)
+	}
+	if rm.Worktree != "" {
+		a.printf(a.env.Stdout, "  removed worktree %s\n", rm.Worktree)
+	}
+	if rm.Branch != "" {
+		a.printf(a.env.Stdout, "  removed branch %s\n", rm.Branch)
+	}
 	return ExitOK
 }

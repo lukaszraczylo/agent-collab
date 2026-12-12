@@ -132,7 +132,8 @@ Commands:
   submit [<id>] [--supersedes <sha>:<path> ... --reason <text>]
                           queue the task for landing
   sync [<id>]             rebase the task onto the base branch
-  abandon <id>            release the scope of a task
+  abandon [--remove [--discard]] <id>
+                          release the scope of a task; --remove deletes its worktree and branch
   scope add|rm <id> <prefix>...
                           widen or narrow the scope of a live task
   land [--wait]           land the queued tasks on the base branch
