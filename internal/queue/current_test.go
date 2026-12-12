@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,10 +54,11 @@ func TestLandingMarkerClearedAfterRejection(t *testing.T) {
 
 func TestLandingMarkerClearedAfterFailure(t *testing.T) {
 	t.Parallel()
-	e := newEnv(t, "base: main\ngates:\n  - 'sleep 30'\n", nil)
+	e := newEnv(t, plainCfg, nil)
 	e.addTask("t1", map[string]string{"a.txt": "a\n"})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	e.opts.Checks = append(e.opts.Checks, &fakeCheck{name: "cancel", run: cancel})
 
 	_, err := e.land(ctx)
 
