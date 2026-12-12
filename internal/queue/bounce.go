@@ -25,6 +25,13 @@ func bounced(reason string) *verdict {
 	}
 }
 
+// bouncedAt is a bounce that names the branch tip it found.
+func bouncedAt(reason, tip string) *verdict {
+	v := bounced(reason)
+	v.fields[FieldTip] = tip
+	return v
+}
+
 // bounce returns a verdict when the task moved after submit, and nil when it can land.
 func (l *lander) bounce(ctx context.Context, t registry.Task, baseTip string) (*verdict, error) {
 	branch := branchOf(t)
@@ -39,7 +46,7 @@ func (l *lander) bounce(ctx context.Context, t registry.Task, baseTip string) (*
 		return nil, fmt.Errorf("resolve branch %s: %w", branch, err)
 	}
 	if tip != t.SubmittedSHA {
-		return bounced(DetailChangedAfterSubmit), nil
+		return bouncedAt(DetailChangedAfterSubmit, tip), nil
 	}
 	if t.Worktree == "" || !pathExists(t.Worktree) {
 		return nil, nil

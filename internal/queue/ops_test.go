@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -52,4 +53,69 @@ func TestLandPicksUpTaskSubmittedDuringRun(t *testing.T) {
 	}
 	assert.Equal(t, registry.StateLanded, e.task("t2").State)
 	e.requireLinearHistory()
+}
+
+func TestLandingStartedJournaled(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.addTask("t2", map[string]string{"b.txt": "b\n"})
+
+	e.mustLand()
+
+	started := e.events(queue.EventLandingStarted)
+	require.Len(t, started, 2)
+	assert.Equal(t, "t1", started[0].Task)
+	assert.Equal(t, "t2", started[1].Task)
+	assert.Empty(t, e.events(queue.EventLandFailed))
+}
+
+func TestLandFailedJournaledWhenRunStops(t *testing.T) {
+	t.Parallel()
+	t.Run("cancelled run", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, plainCfg, nil)
+		e.addTask("t1", map[string]string{"a.txt": "a\n"})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		e.opts.Checks = append(e.opts.Checks, &fakeCheck{name: "cancel", run: cancel})
+
+		_, err := e.land(ctx)
+
+		require.ErrorIs(t, err, context.Canceled)
+		failed := e.events(queue.EventLandFailed)
+		require.Len(t, failed, 1)
+		assert.Equal(t, "t1", failed[0].Task)
+		assert.Contains(t, failed[0].Fields[queue.FieldDetail], "context canceled")
+		assert.Equal(t, registry.StateQueued, e.task("t1").State)
+	})
+	t.Run("dirty base", func(t *testing.T) {
+		t.Parallel()
+		e := newEnv(t, plainCfg, nil)
+		e.addTask("t1", map[string]string{"a.txt": "a\n"})
+		require.NoError(t, os.WriteFile(filepath.Join(e.repo.Dir, "README.md"), []byte("edit\n"), fileMode))
+
+		_, err := e.land(context.Background())
+
+		require.Error(t, err)
+		failed := e.events(queue.EventLandFailed)
+		require.Len(t, failed, 1)
+		assert.Contains(t, failed[0].Fields[queue.FieldDetail], "README.md")
+	})
+}
+
+func TestBouncedEntryNamesNewTip(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	task := e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.commitIn(task.Worktree, "late", map[string]string{"late.txt": "l\n"})
+	tip := e.git(task.Worktree, "rev-parse", "HEAD")
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateActive, out[0].State)
+	bounced := e.events(queue.EventBounced)
+	require.Len(t, bounced, 1)
+	assert.Equal(t, tip, bounced[0].Fields[queue.FieldTip])
 }

@@ -2,7 +2,10 @@ package cli
 
 import (
 	"context"
+	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/guard"
@@ -43,6 +46,9 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	if commits := a.auditBase(ctx, a.registry(commonDir), commonDir, nil); len(commits) > 0 {
 		a.printf(a.env.Stderr, "%s%s\n", warnPrefix, unjournalledLine(len(commits)))
 	}
+	// An interrupt cancels the run, so Land journals land-failed before the process exits.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait,
 	})

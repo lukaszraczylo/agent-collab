@@ -22,6 +22,10 @@ const (
 	EventRejected = "rejected"
 	EventBounced  = "bounced"
 	EventWaived   = "waived"
+	// EventLandingStarted is written when a task's landing begins, before any rebase or gate.
+	EventLandingStarted = "landing-started"
+	// EventLandFailed is written with FieldDetail when a land run stops with an error.
+	EventLandFailed = "land-failed"
 	// EventLandingIntent is written before the fast-forward, with FieldSubmitted, FieldHead and FieldBaseBefore.
 	EventLandingIntent = "landing-intent"
 )
@@ -41,6 +45,8 @@ const (
 	FieldOverrode   = "overrode"
 	FieldKept       = "kept"
 	FieldSubmitted  = "sha"
+	// FieldTip is the new tip of a branch that moved after submit.
+	FieldTip = "tip"
 	// FieldRecovered is "true" on a landed entry that finished an interrupted landing.
 	FieldRecovered = "recovered"
 )
@@ -90,6 +96,7 @@ type verdict struct {
 type lander struct {
 	commonDir string
 	base      string
+	running   string // id of the task being landed, for the land-failed entry
 	o         Options
 }
 
@@ -116,6 +123,11 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
 	l := &lander{o: o, commonDir: repo.CommonDir}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, l.journalLandFailed(l.running, err))
+		}
+	}()
 	if outcomes, err = l.finishLanded(ctx, tasks); err != nil {
 		return outcomes, err
 	}
@@ -131,6 +143,7 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
 			}
 			seen[submissionKey(t)] = true
+			l.running = t.ID
 			out, err := l.landOne(ctx, t)
 			if err != nil {
 				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
@@ -161,6 +174,25 @@ func unseenQueued(tasks []registry.Task, seen map[string]bool) []registry.Task {
 
 func submissionKey(t registry.Task) string { return t.ID + "@" + t.SubmittedSHA }
 
+func (l *lander) journalLandingStarted(t registry.Task) error {
+	entry := registry.Entry{Event: EventLandingStarted, Task: t.ID, Fields: map[string]string{FieldSubmitted: t.SubmittedSHA}}
+	if err := l.o.Reg.Journal(entry); err != nil {
+		return fmt.Errorf("journal %s: %w", EventLandingStarted, err)
+	}
+	return nil
+}
+
+// journalLandFailed records why a run stopped, task being the one in progress.
+func (l *lander) journalLandFailed(task string, cause error) error {
+	entry := registry.Entry{Event: EventLandFailed, Task: task, Fields: map[string]string{
+		FieldDetail: capHead(cause.Error(), MaxDetailBytes),
+	}}
+	if err := l.o.Reg.Journal(entry); err != nil {
+		return fmt.Errorf("journal %s: %w", EventLandFailed, err)
+	}
+	return nil
+}
+
 func (l *lander) baseRef() string { return "refs/heads/" + l.base }
 
 func (l *lander) git(ctx context.Context, dir string, args ...string) (string, error) {
@@ -178,6 +210,9 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 		return Outcome{}, err
 	} else if !ok {
 		return skipped(t, cur), nil
+	}
+	if err := l.journalLandingStarted(t); err != nil {
+		return Outcome{}, err
 	}
 	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base}
 	v, baseTip, err := tl.prepareBase(ctx, t)
