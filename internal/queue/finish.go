@@ -11,6 +11,27 @@ import (
 
 const noteSep = "; "
 
+// requireCleanBase errors when the base checkout has tracked changes. A base without a
+// checkout is clean.
+func (l *lander) requireCleanBase(ctx context.Context) error {
+	wt, found, err := l.baseWorktree(ctx)
+	if err != nil || !found {
+		return err
+	}
+	return l.requireCleanCheckout(ctx, wt)
+}
+
+func (l *lander) requireCleanCheckout(ctx context.Context, wt string) error {
+	dirty, err := l.git(ctx, wt, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return fmt.Errorf("status of base checkout %s: %w", wt, err)
+	}
+	if dirty != "" {
+		return fmt.Errorf("base checkout %s has tracked changes:\n%s", wt, dirty)
+	}
+	return nil
+}
+
 // fastForward moves the base branch to head. It errors when the base checkout has tracked
 // changes or the base is no longer at baseTip.
 func (l *lander) fastForward(ctx context.Context, baseTip, head string) error {
@@ -24,12 +45,8 @@ func (l *lander) fastForward(ctx context.Context, baseTip, head string) error {
 		}
 		return nil
 	}
-	dirty, err := l.git(ctx, wt, "status", "--porcelain", "--untracked-files=no")
-	if err != nil {
-		return fmt.Errorf("status of base checkout %s: %w", wt, err)
-	}
-	if dirty != "" {
-		return fmt.Errorf("base checkout %s has tracked changes:\n%s", wt, dirty)
+	if err := l.requireCleanCheckout(ctx, wt); err != nil {
+		return err
 	}
 	// merge --ff-only has no compare-and-swap, so check the tip right before it.
 	tip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", l.baseRef())

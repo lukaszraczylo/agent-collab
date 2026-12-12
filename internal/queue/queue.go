@@ -174,6 +174,10 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 	}
 	var head string
 	if v == nil {
+		// A dirty base fails the fast-forward, so refuse before a gate spends minutes.
+		if err = tl.requireCleanBase(ctx); err != nil {
+			return Outcome{}, err
+		}
 		v, head, err = tl.attempt(ctx, t, cfg, baseTip)
 		if err != nil {
 			return Outcome{}, err
