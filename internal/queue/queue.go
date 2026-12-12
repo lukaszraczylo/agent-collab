@@ -110,6 +110,7 @@ type lander struct {
 	commonDir string
 	base      string
 	running   string // id of the task being landed, for the land-failed entry
+	mark      *marker
 	o         Options
 }
 
@@ -136,10 +137,12 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
 	l := &lander{o: o, commonDir: repo.CommonDir}
+	l.mark = l.newMarker()
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, l.journalLandFailed(l.running, err))
 		}
+		err = errors.Join(err, l.mark.clear())
 	}()
 	outcomes, err = l.finishLanded(ctx, tasks)
 	for _, out := range outcomes {
@@ -162,6 +165,9 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 			seen[submissionKey(t)] = true
 			l.running = t.ID
 			out, err := l.landOne(ctx, t)
+			if cerr := l.mark.clear(); cerr != nil {
+				err = errors.Join(err, cerr)
+			}
 			if err != nil {
 				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
 			}
@@ -238,7 +244,11 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 	if err := l.journalLandingStarted(t); err != nil {
 		return Outcome{}, err
 	}
-	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base}
+	l.mark.begin(t.ID)
+	if err := l.mark.phase(PhaseRebase); err != nil {
+		return Outcome{}, err
+	}
+	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base, mark: l.mark}
 	v, baseTip, err := tl.prepareBase(ctx, t)
 	if err != nil {
 		return Outcome{}, err
@@ -335,6 +345,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if v, err := l.rebase(ctx, wt, cfg, baseTip); err != nil || v != nil {
 		return v, "", err
 	}
+	if err := l.mark.phase(PhaseChecks); err != nil {
+		return nil, "", err
+	}
 	head, v, err := l.regenerate(ctx, wt, cfg)
 	if err != nil || v != nil {
 		return v, "", err
@@ -349,6 +362,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	}
 	if v, err := l.runChecks(ctx, in); err != nil || v != nil {
 		return v, "", err
+	}
+	if err := l.mark.phase(PhaseGates); err != nil {
+		return nil, "", err
 	}
 	v, err = l.runGates(ctx, wt, cfg, head, t.ID)
 	return v, head, err
@@ -366,6 +382,9 @@ func (l *lander) land(ctx context.Context, t registry.Task, baseTip, head string
 		return Outcome{}, err
 	}
 	ctx = context.WithoutCancel(ctx)
+	if err := l.mark.phase(PhaseFastForward); err != nil {
+		return Outcome{}, err
+	}
 	intent := registry.Entry{Event: EventLandingIntent, Task: t.ID, Fields: map[string]string{
 		FieldSubmitted: t.SubmittedSHA, FieldHead: head, FieldBaseBefore: baseTip,
 	}}

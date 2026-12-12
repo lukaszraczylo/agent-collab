@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/audit"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -31,11 +32,24 @@ type statusTask struct {
 	AgeSeconds int64    `json:"age_seconds"`
 }
 
+// statusLanding is the landing in progress, from the marker the land run writes.
+type statusLanding struct {
+	Task           string `json:"task"`
+	Phase          string `json:"phase"`
+	ElapsedSeconds int64  `json:"elapsed_seconds"`
+	// Stale is true when the process that wrote the marker is gone.
+	Stale bool `json:"stale,omitempty"`
+}
+
 type statusReport struct {
+	Landing      *statusLanding `json:"landing,omitempty"`
 	Tasks        []statusTask   `json:"tasks"`
 	Queue        []string       `json:"queue"`
 	Unjournalled []audit.Commit `json:"unjournalled_commits"`
 }
+
+// stateLanding is the status shown for a queued task whose landing runs now.
+const stateLanding = "landing"
 
 func (a *app) statusCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("status")
@@ -60,6 +74,9 @@ func (a *app) statusCmd(ctx context.Context, args []string) int {
 		a.printf(a.env.Stderr, "%sunreadable task file %s: %s\n", warnPrefix, u.Path, oneLine(u.Err.Error()))
 	}
 	rep := a.buildStatus(tasks, *all)
+	if err := a.applyLanding(&rep, s.repo.CommonDir); err != nil {
+		return a.fail(err)
+	}
 	rep.Unjournalled = a.auditBase(ctx, s.reg, s.repo.CommonDir, tasks)
 	if *asJSON {
 		return a.printJSON(rep)
@@ -88,6 +105,31 @@ func (a *app) buildStatus(tasks []registry.Task, all bool) statusReport {
 		rep.Queue = append(rep.Queue, t.ID)
 	}
 	return rep
+}
+
+// applyLanding adds the landing marker to the report and shows the landing task as such. A
+// marker whose land process is gone is reported as stale and changes no task.
+func (a *app) applyLanding(rep *statusReport, commonDir string) error {
+	cur, ok, err := queue.ReadCurrent(commonDir)
+	if err != nil {
+		return fmt.Errorf("read landing marker: %w", err)
+	}
+	if !ok {
+		return nil
+	}
+	rep.Landing = &statusLanding{
+		Task: cur.Task, Phase: cur.Phase, ElapsedSeconds: int64(a.env.Now().Sub(cur.Started) / time.Second),
+		Stale: !cur.Alive(),
+	}
+	if rep.Landing.Stale {
+		return nil
+	}
+	for i := range rep.Tasks {
+		if rep.Tasks[i].ID == cur.Task && rep.Tasks[i].State == string(registry.StateQueued) {
+			rep.Tasks[i].State = stateLanding
+		}
+	}
+	return nil
 }
 
 func (a *app) printJSON(rep statusReport) int {
@@ -120,6 +162,14 @@ func (a *app) printStatus(rep statusReport) {
 					a.printf(w, "%s%s\n", detailIndent, l)
 				}
 			}
+		}
+	}
+	if l := rep.Landing; l != nil {
+		elapsed := formatAge(time.Duration(l.ElapsedSeconds) * time.Second)
+		if l.Stale {
+			a.printf(w, "\nstale landing marker: %s, %s, %s ago; no land run holds it\n", l.Task, l.Phase, elapsed)
+		} else {
+			a.printf(w, "\nlanding: %s, %s, %s\n", l.Task, l.Phase, elapsed)
 		}
 	}
 	a.printf(w, "\nqueue:")
