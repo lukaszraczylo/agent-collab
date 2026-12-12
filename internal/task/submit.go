@@ -33,7 +33,7 @@ func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.T
 	if err != nil {
 		return registry.Task{}, err
 	}
-	id, err := locate(ctx, d.Git, dir, in.ID)
+	id, err := Locate(ctx, d.Git, dir, in.ID)
 	if err != nil {
 		return registry.Task{}, err
 	}

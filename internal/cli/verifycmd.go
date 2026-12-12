@@ -42,7 +42,7 @@ func (a *app) verifyCmd(ctx context.Context, args []string) int {
 	if len(pos) == 1 {
 		id = pos[0]
 	}
-	if id, err = a.resolveTaskID(ctx, repo, id); err != nil {
+	if id, err = task.Locate(ctx, a.env.Git, a.env.Dir, id); err != nil {
 		return a.fail(err)
 	}
 	t, err := a.registry(repo.CommonDir).Get(id)
@@ -71,26 +71,6 @@ func (a *app) verifyCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	return a.reportVerify(t.ID, res, cfg)
-}
-
-// resolveTaskID returns id, or the task of the branch checked out in the working directory.
-// It follows the rule of task.Submit and task.Sync: a rebase in progress names the branch too.
-func (a *app) resolveTaskID(ctx context.Context, repo gitx.Repo, id string) (string, error) {
-	if id != "" {
-		return id, registry.ValidID(id)
-	}
-	branch := repo.Branch
-	if branch == "" {
-		var err error
-		if branch, err = task.RebaseBranch(ctx, a.env.Git, a.env.Dir); err != nil {
-			return "", err
-		}
-	}
-	inferred, ok := registry.IDFromBranch(branch)
-	if !ok {
-		return "", fmt.Errorf("%w: %q", task.ErrNotTaskBranch, branch)
-	}
-	return inferred, nil
 }
 
 func requireVerifiable(t registry.Task) error {

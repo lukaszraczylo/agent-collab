@@ -114,8 +114,8 @@ func loadBaseConfig(ctx context.Context, git gitx.Runner, dir string, t registry
 	return cfg, nil
 }
 
-// locate resolves the task id, inferring it from the checked out branch or the branch being rebased.
-func locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
+// Locate resolves the task id, inferring it from the checked out branch or the branch being rebased.
+func Locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
 	repo, err := gitx.Discover(ctx, git, dir)
 	if err != nil {
 		return "", fmt.Errorf("locate clone: %w", err)
@@ -138,6 +138,11 @@ func locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error
 		return "", fmt.Errorf("%w: %q", ErrNotTaskBranch, branch)
 	}
 	return inferred, nil
+}
+
+// locate is the name sync.go uses.
+func locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
+	return Locate(ctx, git, dir, id)
 }
 
 // RebaseBranch returns the branch that an unfinished rebase in the worktree at dir rebases, "" when none runs.
