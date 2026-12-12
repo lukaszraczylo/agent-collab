@@ -51,8 +51,8 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	defer stop()
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait,
+		OnOutcome: a.printOutcome,
 	})
-	a.printOutcomes(outcomes)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -86,18 +86,17 @@ func outcomeLabel(s registry.State) string {
 	}
 }
 
-func (a *app) printOutcomes(outcomes []queue.Outcome) {
-	for _, o := range outcomes {
-		line := o.Task + ": " + outcomeLabel(o.State)
-		if o.Head != "" {
-			line += " at " + short(o.Head)
-		}
-		a.printf(a.env.Stdout, "%s\n", line)
-		if o.Detail == "" {
-			continue
-		}
-		for l := range strings.SplitSeq(strings.TrimRight(o.Detail, "\n"), "\n") {
-			a.printf(a.env.Stdout, "%s%s\n", detailIndent, l)
-		}
+// printOutcome prints one outcome as soon as it settles, so a long run shows its progress.
+func (a *app) printOutcome(o queue.Outcome) {
+	line := o.Task + ": " + outcomeLabel(o.State)
+	if o.Head != "" {
+		line += " at " + short(o.Head)
+	}
+	a.printf(a.env.Stdout, "%s\n", line)
+	if o.Detail == "" {
+		return
+	}
+	for l := range strings.SplitSeq(strings.TrimRight(o.Detail, "\n"), "\n") {
+		a.printf(a.env.Stdout, "%s%s\n", detailIndent, l)
 	}
 }

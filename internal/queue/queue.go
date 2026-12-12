@@ -68,11 +68,13 @@ const (
 
 // Options configures Land.
 type Options struct {
-	Git    gitx.Runner
-	Sh     cmdx.Runner
-	Reg    registry.Registry
-	Checks []check.Check // run in order after the rebase, before the gates
-	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
+	Git gitx.Runner
+	Sh  cmdx.Runner
+	Reg registry.Registry
+	// OnOutcome is called as each outcome settles, before Land returns.
+	OnOutcome func(Outcome)
+	Checks    []check.Check // run in order after the rebase, before the gates
+	Wait      bool          // wait for the land lock instead of failing with registry.ErrBusy
 }
 
 // Outcome is the result for one queued task.
@@ -128,7 +130,11 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 			err = errors.Join(err, l.journalLandFailed(l.running, err))
 		}
 	}()
-	if outcomes, err = l.finishLanded(ctx, tasks); err != nil {
+	outcomes, err = l.finishLanded(ctx, tasks)
+	for _, out := range outcomes {
+		l.report(out)
+	}
+	if err != nil {
 		return outcomes, err
 	}
 	// A task can be submitted while the run works, so list again after each pass.
@@ -153,6 +159,7 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 				seen[t.ID] = true
 			}
 			outcomes = append(outcomes, out)
+			l.report(out)
 		}
 		if tasks, err = o.Reg.List(); err != nil {
 			return outcomes, fmt.Errorf("list tasks: %w", err)
@@ -173,6 +180,12 @@ func unseenQueued(tasks []registry.Task, seen map[string]bool) []registry.Task {
 }
 
 func submissionKey(t registry.Task) string { return t.ID + "@" + t.SubmittedSHA }
+
+func (l *lander) report(out Outcome) {
+	if l.o.OnOutcome != nil {
+		l.o.OnOutcome(out)
+	}
+}
 
 func (l *lander) journalLandingStarted(t registry.Task) error {
 	entry := registry.Entry{Event: EventLandingStarted, Task: t.ID, Fields: map[string]string{FieldSubmitted: t.SubmittedSHA}}

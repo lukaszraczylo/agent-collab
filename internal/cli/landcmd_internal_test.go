@@ -32,10 +32,10 @@ func TestLandExitCode(t *testing.T) {
 	}
 }
 
-func TestPrintOutcomesSkipped(t *testing.T) {
+func TestPrintOutcomeSkipped(t *testing.T) {
 	t.Parallel()
 	var out bytes.Buffer
 	a := &app{env: Env{Stdout: &out}}
-	a.printOutcomes([]queue.Outcome{{Task: "q", State: registry.StateAbandoned, Detail: "abandoned while queued"}})
+	a.printOutcome(queue.Outcome{Task: "q", State: registry.StateAbandoned, Detail: "abandoned while queued"})
 	assert.Equal(t, "q: skipped\n  abandoned while queued\n", out.String())
 }

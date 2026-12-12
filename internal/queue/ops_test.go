@@ -119,3 +119,24 @@ func TestBouncedEntryNamesNewTip(t *testing.T) {
 	require.Len(t, bounced, 1)
 	assert.Equal(t, tip, bounced[0].Fields[queue.FieldTip])
 }
+
+func TestOnOutcomeFiresAsEachTaskSettles(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.addTask("t2", map[string]string{"b.txt": "b\n"})
+	var seen []string
+	var seenWhenT2Checked []string
+	e.opts.OnOutcome = func(o queue.Outcome) { seen = append(seen, o.Task) }
+	e.opts.Checks = append(e.opts.Checks, &fakeCheck{name: "probe", run: func() {
+		if len(seen) == 1 {
+			seenWhenT2Checked = append([]string(nil), seen...)
+		}
+	}})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 2)
+	assert.Equal(t, []string{"t1", "t2"}, seen)
+	assert.Equal(t, []string{"t1"}, seenWhenT2Checked, "t1 must be reported before t2 is checked")
+}
