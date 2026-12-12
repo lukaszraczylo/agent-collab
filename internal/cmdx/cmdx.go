@@ -42,6 +42,18 @@ type Sh struct {
 	Env []string
 }
 
+// WithEnv returns r with extra added to every command, or r itself when it cannot take an env.
+// The result is a copy: r is never changed, so a shared runner stays safe across tasks.
+func WithEnv(r Runner, extra []string) Runner {
+	sh, ok := r.(Sh)
+	if !ok {
+		return r
+	}
+	env := make([]string, 0, len(sh.Env)+len(extra))
+	env = append(append(env, sh.Env...), extra...)
+	return Sh{Env: env}
+}
+
 // Run implements Runner.
 func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
 	return s.RunTee(ctx, dir, command, nil)

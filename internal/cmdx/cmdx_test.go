@@ -168,3 +168,53 @@ func (f *flagWriter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+type stubRunner struct{}
+
+func (stubRunner) Run(context.Context, string, string) (cmdx.Result, error) {
+	return cmdx.Result{}, nil
+}
+
+func TestWithEnv(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		base   cmdx.Runner
+		name   string
+		script string
+		want   string
+		extra  []string
+	}{
+		{name: "good: adds to the base env", base: cmdx.Sh{Env: []string{"A=1"}}, extra: []string{"B=2"}, script: `printf "$A$B"`, want: "12"},
+		{name: "good: later value wins", base: cmdx.Sh{Env: []string{"A=1"}}, extra: []string{"A=9"}, script: `printf "$A"`, want: "9"},
+		{name: "edge: no extra", base: cmdx.Sh{Env: []string{"A=1"}}, script: `printf "$A"`, want: "1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := cmdx.WithEnv(tt.base, tt.extra)
+			res, err := r.Run(context.Background(), t.TempDir(), tt.script)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, res.Output)
+			_, isTee := r.(cmdx.Tee)
+			assert.True(t, isTee, "a copy of Sh still tees")
+		})
+	}
+}
+
+func TestWithEnvDoesNotMutateTheBase(t *testing.T) {
+	t.Parallel()
+	base := cmdx.Sh{Env: make([]string, 1, 8)}
+	base.Env[0] = "A=1"
+	_ = cmdx.WithEnv(base, []string{"B=2"})
+	_ = cmdx.WithEnv(base, []string{"C=3"})
+	assert.Equal(t, []string{"A=1"}, base.Env)
+	res, err := base.Run(context.Background(), t.TempDir(), `printf "$B$C"`)
+	require.NoError(t, err)
+	assert.Empty(t, res.Output)
+}
+
+func TestWithEnvKeepsForeignRunner(t *testing.T) {
+	t.Parallel()
+	var r cmdx.Runner = stubRunner{}
+	assert.Equal(t, r, cmdx.WithEnv(r, []string{"A=1"}))
+}
