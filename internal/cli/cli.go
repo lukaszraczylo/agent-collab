@@ -109,6 +109,7 @@ func (e Env) withDefaults() Env {
 func commands() map[string]handler {
 	return map[string]handler{
 		"start":        (*app).startCmd,
+		"adopt":        (*app).adoptCmd,
 		"submit":       (*app).submitCmd,
 		"sync":         (*app).syncCmd,
 		"abandon":      (*app).abandonCmd,
@@ -130,6 +131,8 @@ const usageText = `usage: collab <command> [arguments]
 Commands:
   start <id> --scope <prefix> [--scope ...] [--owner <name>]
                           claim a scope and create a worktree; prints its path
+  adopt <id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>]
+                          register a branch made outside collab start as a task; prints its worktree path
   submit [<id>] [--supersedes <sha>:<path> ... --reason <text>]
                           queue the task for landing
   sync [<id>]             rebase the task onto the base branch

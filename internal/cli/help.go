@@ -47,6 +47,17 @@ func commandDocs() map[string]commandDoc {
 				"It prints the worktree path on stdout.",
 			exits: []exitText{exitOKText, {text: "error, for example a scope that another live task holds", code: ExitError}},
 		},
+		"adopt": {
+			synopsis: "<id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>]", flagged: true,
+			about: "Registers a branch made outside `collab start` as a task, so it gets the scope check, the revert guard, the checks, the gates and serial landing. " +
+				"It claims the path prefixes, records the merge base of <ref> and the base branch as the task base, " +
+				"and creates the branch agent/<id> at <ref> with its worktree. " +
+				"It refuses a branch that changes paths outside the scope, shares no history with the base branch, or is already merged. " +
+				"For a branch from another clone, fetch it first with `git fetch <remote> <branch>`, then adopt `FETCH_HEAD` or the remote-tracking ref. " +
+				"The revert guard window starts at the merge base, so changes on the base branch between the merge base and the time the branch was made are not protected for this task. " +
+				"It prints the worktree path on stdout; continue with `collab sync` and `collab submit`.",
+			exits: []exitText{exitOKText, {text: "error, for example an out-of-scope path or a scope that another live task holds", code: ExitError}},
+		},
 		"submit": {
 			synopsis: "[<id>] [--supersedes <sha>:<path> ... --reason <text>]", flagged: true,
 			about: "Checks that the task worktree is clean and that its commits stay inside the scope. " +
