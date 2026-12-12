@@ -101,3 +101,26 @@ func TestScenarioScopeUsage(t *testing.T) {
 	}
 	assert.Equal(t, cli.ExitOK, h.base("scope", "--help").code)
 }
+
+func TestScenarioScopeWarnsAboutFileNamePrefix(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	tests := []struct {
+		name     string
+		args     []string
+		wantWarn bool
+	}{
+		{name: "bad start with a file-name prefix", args: []string{"start", "w1", "--scope", "pkg/a/de"}, wantWarn: true},
+		{name: "good start with a new path", args: []string{"start", "w2", "--scope", "newdir/file.go"}},
+		{name: "bad scope add with a file-name prefix", args: []string{"scope", "add", "w2", "sha"}, wantWarn: true},
+	}
+	for _, tt := range tests {
+		r := h.mustOK(h.base(tt.args...))
+		if tt.wantWarn {
+			assert.Contains(t, r.err, "collab: warning: scope prefix", tt.name)
+			assert.Contains(t, r.err, "does not cover", tt.name)
+		} else {
+			assert.NotContains(t, r.err, "warning", tt.name)
+		}
+	}
+}

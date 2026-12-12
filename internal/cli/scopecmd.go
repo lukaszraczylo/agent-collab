@@ -39,5 +39,6 @@ func (a *app) scopeCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	a.printf(a.env.Stdout, "%s: scope %s\n", t.ID, strings.Join(t.Scope, scopeListSep))
+	a.warnLooseScope(ctx, t.BaseSHA, in.Add)
 	return ExitOK
 }

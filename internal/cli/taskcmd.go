@@ -65,7 +65,20 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 	a.printf(a.env.Stdout, "%s\n", t.Worktree)
 	a.printf(a.env.Stderr, "collab: started %s on %s from %s, scope %s\n",
 		t.ID, t.Branch, short(t.BaseSHA), strings.Join(t.Scope, ", "))
+	a.warnLooseScope(ctx, t.BaseSHA, t.Scope)
 	return ExitOK
+}
+
+// warnLooseScope prints a warning for each prefix that looks like a file-name prefix. It never fails the command.
+func (a *app) warnLooseScope(ctx context.Context, rev string, prefixes []string) {
+	warnings, err := task.LooseScope(ctx, a.env.Git, a.env.Dir, rev, prefixes)
+	if err != nil {
+		a.printf(a.env.Stderr, "collab: warning: scope check skipped: %v\n", err)
+		return
+	}
+	for _, w := range warnings {
+		a.printf(a.env.Stderr, "collab: warning: %s\n", w)
+	}
 }
 
 func (a *app) submitCmd(ctx context.Context, args []string) int {
