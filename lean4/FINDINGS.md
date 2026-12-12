@@ -46,6 +46,26 @@ Fix: the lexer drops a backslash-newline and splits at a backquote. After `env`,
 - Found: `shared_drift_breaks_exclusion`. `collab start` checks overlaps against the `shared` list at the start. When a later landing removes a path from `shared`, two live tasks can both hold it, and the hooks and the queue let both change it.
 - Fix: the task hooks and the queue scope check refuse a path that another live task holds, unless the current config makes it shared or generated. `exclusive` proves the exclusion for any config history. `allowed_eq_old_without_drift` proves that nothing changes while the start-time `shared` list is in force.
 
+## Scope amend (`Collab/Policy.lean`)
+
+Model of `collab scope add` and `collab scope rm` (`task.Amend`). No bug found. The theorems record what the amend rules keep.
+
+- `amend_add_disjoint`: an add keeps the live claims pairwise clash free, when each new prefix is already covered or clash free against every other live claim. `noClashBy_of_covered` is the lemma that lets `Amend` skip the clash test for a covered prefix.
+- `amend_add_shared_only`: after an add, a path that two live tasks both cover is a shared path.
+- `amend_rm_disjoint`: a removal keeps the claims clash free.
+- `amend_rm_covers_no_changed`, `amend_rm_keeps_changed`: `RemovalSafe` models the refusal to remove a prefix that covers a changed path. After a safe removal, every changed path that was in scope stays in scope.
+- `amend_rm_nonempty`: when a prefix stays, the scope is not empty.
+
+## Queue control (`Collab/Landing.lean`, namespace `Queue`)
+
+Model of `unsubmit`, `collab land <id>...` and the gate timeout over many tasks. It omits the crash points, the rebase detail and tasks submitted during a run. No bug found.
+
+- `step_inv`, `run_inv`: every action keeps the invariant that a task is on the base once when it is landed, and not at all otherwise.
+- `lands_at_most_once`: whatever the submits, unsubmits, rejections and timeouts, a task lands at most once.
+- `unsubmit_keeps_landing`, `unsubmit_refused_while_landing`, `unsubmits_keep_landing`: an unsubmit never removes the task in landing, and changes nothing while a run holds the land lock.
+- `land_ids_order`: `collab land a b` adds exactly the named tasks to the base in that order, frees the lock and leaves every other task as it was.
+- `timeout_not_landed`, `timeout_keeps_base`, `timeout_is_reject`: a gate timeout settles the task as rejected, never moves the base and frees the lock, so the run continues.
+
 ## Checked and found sound
 
 - Submit and abandon cannot change a task while `collab land` lands it: `submit` refuses a queued task, and `abandon` refuses a queued task while the land lock is held. So `markLanded` never overrides another submission in practice.

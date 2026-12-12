@@ -16,7 +16,7 @@ All hooks fail open. On an internal error they print a one-line warning and allo
 
 ## Claude Code hook
 
-The hook runs `collab hook pre-write`. Claude Code sends the tool call as JSON on stdin. The command reads `tool_input.file_path`, checks it against the task scope, and prints a decision on stdout.
+The hook runs `collab hook pre-write`. Claude Code sends the tool call as JSON on stdin. The command reads `tool_input.file_path`, checks it against the task scope, and prints a decision on stdout. The command reads the scope at each call, so a change from `collab scope add` or `collab scope rm` applies to the next write.
 
 If the path is outside the scope, the command exits 0 and prints one JSON line:
 
@@ -257,7 +257,7 @@ The last command prints the worktree path on stdout and `collab: started smoke o
    1 commit(s) reached the base branch outside collab land; run `collab doctor`
    ```
 
-Clean up: `collab abandon smoke`, then `git worktree remove .worktrees/smoke` and `git branch -D agent/smoke`, or delete the `demo` directory.
+Clean up: `collab abandon --remove --discard smoke`, or delete the `demo` directory.
 
 ## Check that the hook is active
 

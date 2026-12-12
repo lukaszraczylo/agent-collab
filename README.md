@@ -233,7 +233,8 @@ A commit appears in the report only while a live task exists that started before
 
 - macOS and Linux only. There is no Windows build, because the code uses `flock` and process groups.
 - git 2.43 or later (tested on 2.43 and 2.47). `make test-git-floor` runs the tests against git 2.43 in a container; it needs Docker.
-- Each landing makes a temporary checkout of the task. The ratchet adds one checkout of the base tip. Large repositories land slowly.
+- Each landing makes a temporary checkout of the task in the landing root. The ratchet adds one checkout of the base tip. Large repositories land slowly.
+- Gates have no time limit unless you set `gate_timeout`.
 - Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.
 
@@ -267,6 +268,8 @@ generated:                      # paths that a command rewrites, never merged by
     regenerate: "go mod tidy"
 ratchet: ["deadcode ./..."]     # a new output line fails the landing
 keep: ["node_modules/"]         # path prefixes whose ignored files survive worktree removal
+gate_timeout: 45m               # time limit for each gate; 0 or absent means no limit
+artifacts: ["build/reports"]    # paths that a rejected task keeps from its landing tree
 strict: true                    # base checkout is integration-only even with no live task; default false
 ```
 
@@ -281,6 +284,10 @@ write to internal/login/login.go denied: this repository runs in strict mode: th
 ```
 
 When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
+
+`gate_timeout` limits the run time of each gate. The value is a duration such as `45m` or `90s`. A value of `0`, or no key, sets no limit. A negative value is an error. When a gate runs longer, `land` stops it and rejects the task with the detail `gate timed out after <limit>: <gate>`. The run then continues with the next task. The limit applies to the `gates` list only.
+
+`artifacts` lists paths, relative to the repository root, that a rejected task keeps. When `land` rejects a task, it moves each listed path that exists from the landing tree to `<git common dir>/collab/rejected/<id>/`. It copies the gate log there as `gate.log`. The `rejected` journal entry names the directory in its `artifacts` field. The next landing of the same task deletes the directory first.
 
 ## Run a task
 
@@ -304,10 +311,11 @@ When `land` removes the worktree of a landed task, it moves the ignored files un
    collab submit
    ```
 
-5. Land the queue from the base checkout. Add `--wait` to wait for another `land` run.
+5. Land the queue from the base checkout. Add `--wait` to wait for another `land` run. To land only some tasks, name them. `land` lands them in the order that you give.
 
    ```sh
    collab land
+   collab land fix-billing fix-login
    ```
 
 6. Check the state at any time.
@@ -318,7 +326,32 @@ When `land` removes the worktree of a landed task, it moves the ignored files un
    collab doctor
    ```
 
+To take a queued task out of the queue, run `collab unsubmit <id>`. The task becomes `active` again. Submit it again to queue it at the back. `unsubmit` stops with an error while a `land` run works. `collab sync` also refuses a queued task, because a rebase moves the branch and `land` bounces a task whose branch moved.
+
+To widen or narrow the scope of a task that you have not submitted, run `collab scope`:
+
+```sh
+collab scope add fix-login internal/session
+collab scope rm fix-login internal/session
+```
+
+`scope` works on a task in the state `active`, `conflict` or `rejected`. It refuses a queued task, so run `collab unsubmit <id>` first. The hooks read the new scope on their next call.
+
+- `add` refuses a prefix that another live task holds. A prefix under a `shared` path never clashes. A prefix that the task already covers changes nothing.
+- `rm` accepts only a prefix that is in the task scope. It refuses a prefix that covers a path that the branch already changes. It refuses to remove the last prefix.
+- Each change writes a `scope-changed` journal entry with the fields `added`, `removed` and `scope`.
+
+Scope prefixes match whole path components. The prefix `internal/log` covers `internal/log/x.go` but not `internal/login.go`. `start` and `scope add` print a warning when a prefix covers no tracked path but starts the name of one. The warning does not fail the command:
+
+```text
+collab: warning: scope prefix "pkg/log" covers no tracked path; prefixes match whole path components, so it does not cover "pkg/login.go"
+```
+
+A prefix for a new file or directory gets no warning.
+
 To release a task without landing it, run `collab abandon <id>`. The worktree and branch stay until you remove them. `collab doctor` prints the command for each leftover and never runs it.
+
+To release a task and remove its worktree and branch in one step, run `collab abandon --remove <id>`. The command refuses uncommitted changes and commits that are not on the base branch. Add `--discard` to drop them. `--discard` needs `--remove`. Before it removes the worktree, the command moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
 
 ## Commands
 
@@ -326,10 +359,12 @@ To release a task without landing it, run `collab abandon <id>`. The worktree an
 |---|---|
 | `start <id> --scope <prefix>... [--owner <name>]` | Claim a scope and create the worktree. The owner defaults to `$COLLAB_OWNER`, then `$USER`. |
 | `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. |
-| `sync [<id>]` | Rebase onto the base branch. |
-| `abandon <id>` | Release the scope of a task. A queued task cannot be abandoned while `land` runs; run the command again when it finishes. |
-| `land [--wait]` | Land every queued task. |
-| `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. It ends with a line when commits reached the base outside `land`. `--json` adds them as `unjournalled_commits`. |
+| `sync [<id>]` | Rebase onto the base branch. It refuses a queued task. Run `unsubmit` first. |
+| `scope add\|rm <id> <prefix>...` | Widen or narrow the scope of a task that is not queued. See [Run a task](#run-a-task). |
+| `unsubmit <id>` | Take a queued task out of the queue. It stops with an error while `land` runs. |
+| `abandon [--remove [--discard]] <id>` | Release the scope of a task. `--remove` also deletes the worktree and branch. `--discard` drops uncommitted changes and unlanded commits. A queued task cannot be abandoned while `land` runs. Run the command again when it finishes. |
+| `land [--wait] [<id>...]` | Land every queued task, or only the named tasks in the order given. A task that is unknown, repeated or not queued is an error before any landing. |
+| `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. It shows the landing in progress. It ends with a line when commits reached the base outside `land`. `--json` adds them as `unjournalled_commits`. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
@@ -374,8 +409,8 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 | `landing-interrupted` | A queued task whose landing moved the base but never recorded `landed`. See [Recovery](#recovery). | `collab land` |
 | `unjournalled-commit` | A commit reached the base branch outside `collab land`. See [Reported, not prevented](#reported-not-prevented). | ``inspect with `git show <sha>`; the commit skipped the landing checks`` |
 | `hook-inactive` | The `pre-commit` hook file is missing, not executable, or does not contain `collab check-commit`. See [docs/hooks.md](docs/hooks.md#check-that-the-hook-is-active). | `see docs/hooks.md` |
-| `land-leftover` | A directory under `<git common dir>/collab/land/` is left by a landing. | `rm -rf '<dir>' && git worktree prune` |
-| `ratchet-leftover` | A directory under `<git common dir>/collab/ratchet/` is left by a ratchet run. | `rm -rf '<dir>' && git worktree prune` |
+| `land-leftover` | A directory under the landing root is left by a landing, or a directory under the old root `<git common dir>/collab/land/`. See [Where state lives](#where-state-lives). | `rm -rf '<dir>' && git worktree prune` |
+| `ratchet-leftover` | A directory named `ratchet-*` under the landing root is left by a ratchet run, or a directory under `<git common dir>/collab/ratchet/` other than `cache`. | `rm -rf '<dir>' && git worktree prune` |
 | `ratchet-cache` | The ratchet cache holds more than 50 files. | `rm -rf '<dir>'` |
 | `idle-task` | A live task has no commit and is older than 24 hours. | `collab abandon <id>` |
 
@@ -385,13 +420,23 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 
 `land` rebases each task onto the base tip in a temporary worktree. It then runs these checks in order. A failed check sets the task to `rejected` and leaves the base unchanged.
 
+Before it runs the gates, `land` refuses a base checkout that has tracked changes. It stops with exit 1 and moves nothing. See [The base checkout is dirty](#the-base-checkout-is-dirty).
+
+`land` prints each outcome as the task settles, not at the end of the run. A task that you submit while `land` runs lands in the same run. For each gate it prints one line on stderr with the gate command and the log file:
+
+```text
+collab: t1: gate 1/1 sleep 3 (log: <git common dir>/collab/logs/t1.log)
+```
+
+The log holds the output of every gate of the task, each after a `== gate <n>/<total>: <command> ==` header line. Each landing of the task replaces the log.
+
 | Check | Catches | Known limit |
 |---|---|---|
 | `scope` | A changed, added or deleted path outside the scope, the `shared` paths and the `generated` paths. A rename counts both paths. A path in the scope of another live task, unless it is shared or generated. This happens only when the `shared` list changed after the tasks started. | None known. |
 | `conflict-markers` | An added line that starts with `<<<<<<< ` or `>>>>>>> `. The finding names the first one in each file. | It ignores `=======` and every line that the task did not add. |
 | `revert-guard` | A task that removes or changes lines that other tasks landed after it started, keeps lines that they removed, or brings back a file that they deleted. See below. | It does not catch a semantic revert that changes no line, or the restore of a line without a letter or digit. |
 | `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
-| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate rejects the task. | Only as strong as the gate commands. |
+| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate, or the first gate that exceeds `gate_timeout`, rejects the task. | Only as strong as the gate commands. Without `gate_timeout`, a gate has no time limit. |
 
 A textual conflict during the rebase sets the task to `conflict`. Run `collab sync`, resolve the files, and submit again.
 
@@ -452,7 +497,9 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 
 - A regenerate command, a check, or a gate that moves `HEAD` or leaves tracked files changed rejects the task. Untracked files do not count. A regenerate command can change files under its own `path`. `land` commits them as `chore: regenerate <path>`.
 - A check that cannot run rejects that one task. `land` continues with the next task. A cancelled run stops `land`.
-- If the task branch moves after `submit`, `land` bounces the task. The task returns to `active` with the detail `changed after submit; submit again`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
+- A gate that exceeds `gate_timeout` rejects that one task with the detail `gate timed out after <limit>: <gate>`. `land` continues with the next task.
+- If a land run stops with an error, or an interrupt (SIGINT or SIGTERM) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
+- If the task branch moves after `submit`, `land` bounces the task. The task returns to `active` with the detail `changed after submit; submit again`. The `bounced` journal entry holds the new branch tip in its `tip` field. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
 - After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
 ## Recovery
@@ -476,8 +523,8 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 ### `collab land` was killed earlier
 
 - Symptom: the task is still `queued` and the base did not move.
-- Confirm: `collab doctor` shows no `landing-interrupted`. It can show `land-leftover` for the temporary worktree.
-- Action: run `collab land` again. The next landing of the same task removes its leftover land tree. Remove other leftovers with the command that `doctor` prints.
+- Confirm: `collab doctor` shows no `landing-interrupted`. It can show `land-leftover` for the temporary worktree. `collab status` can show `stale landing marker`.
+- Action: run `collab land` again. The next landing of the same task removes its leftover land tree, in the landing root or in the old root. Remove other leftovers with the command that `doctor` prints.
 - `TestLandIgnoresIntentWhoseHeadIsNotOnTheBase` in `internal/queue/recover_test.go` covers an intent whose commits never reached the base.
 
 ### Another land is running
@@ -499,13 +546,13 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
   collab: land w: rebase failed without a conflict: git -c rerere.enabled=false rebase --no-autostash <sha>: exit 1: Rebasing (1/1); error: gpg failed to sign the data:; (no gpg output); error: failed to write commit object; Could not apply <sha>... # feat(w): n
   ```
 
-- Confirm: the base branch is unchanged, the task is still `queued`, and `<git common dir>/collab/land/` holds no directory. Landing signs only while it rebases in the temporary worktree. The fast-forward comes after.
+- Confirm: the base branch is unchanged, the task is still `queued`, and the landing root holds no directory for the task. Landing signs only while it rebases in the temporary worktree. The fast-forward comes after.
 - Action: fix signing, for example unlock the key agent. Then run `collab land` again.
 - Covered by test: `TestLandInfrastructureFailure` in `internal/queue/land_test.go` sets `commit.gpgsign` and a failing `gpg.program`. It asserts that the landing errors, the task stays `queued`, the base is unchanged and no land directory remains.
 
 ### The base checkout is dirty
 
-- Symptom: `collab land` exits 1 before it moves the base.
+- Symptom: `collab land` exits 1 before it runs the gates and before it moves the base.
 
   ```text
   collab: land b: base checkout <repo> has tracked changes:; M a/f.txt
@@ -557,10 +604,34 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 State lives under `<git common dir>/collab/`. Every worktree of the clone shares it, and git does not track it.
 
 - `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
-- `journal.jsonl` holds one line per event: started, submitted, abandoned, landing-intent, landed, conflict, rejected, bounced, waived. The `v` field of each line holds the format version.
+- `journal.jsonl` holds one line per event: started, submitted, unsubmitted, scope-changed, abandoned, landing-started, landing-intent, landed, land-failed, conflict, rejected, bounced, waived. The `v` field of each line holds the format version.
 - `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
-- `land/` and `ratchet/` hold temporary worktrees and the ratchet cache.
+- `ratchet/` holds the ratchet cache. Ratchet runs made by an older `collab` can leave directories there.
+- `landing.json` marks the landing in progress. It holds the task, the phase, the start time and the pid of the `land` process. `land` removes it when the task settles.
+- `logs/<id>.log` holds the gate output of the last landing of the task.
+- `rejected/<id>/` holds the `artifacts` of a rejected task and a copy of its gate log.
 - `kept/<id>/` holds the ignored files that `keep` saved.
+
+The temporary landing worktrees and the ratchet base trees live outside the git directory, in the landing root. Tools refuse a path with a `.git` segment, so the root sits beside the task worktrees:
+
+- In a normal clone, the landing root is `<repo>/.worktrees/.land/`.
+- In a bare layout, the landing root is `<git common dir>/trees/.land/`.
+
+A landing worktree is `<landing root>/<id>`. A ratchet base tree is `<landing root>/ratchet-<sha>-<suffix>`. `collab doctor` scans the landing root, the old root `<git common dir>/collab/land/` and `<git common dir>/collab/ratchet/`.
+
+`collab status` reads `landing.json`. While a run works, it prints a line after the task table, and it shows the state `landing` for the task in progress:
+
+```text
+landing: <id>, <phase>, <elapsed>
+```
+
+The phase is `rebase`, `checks`, `gates` or `fast-forward`. If the process in the `pid` field no longer runs, `status` prints this line instead, and it does not change the task state:
+
+```text
+stale landing marker: <id>, <phase>, <elapsed> ago; no land run holds it
+```
+
+With `--json`, the output holds a `landing` object with the keys `task`, `phase`, `elapsed_seconds` and, for a stale marker, `stale`.
 
 `land` writes a `landing-intent` entry before it fast-forwards the base. The entry carries the submitted commit (`sha`), the new `head` and `base_before`. `collab doctor` and the next `land` use it to find an interrupted landing. A `landed` entry has `recovered` set to `true` when it finished such a landing.
 
