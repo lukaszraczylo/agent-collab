@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,7 +168,11 @@ func TestGateTimeoutRejectsAndRunContinues(t *testing.T) {
 	rejected := e.events(queue.EventRejected)
 	require.Len(t, rejected, 1)
 	assert.Equal(t, gate, rejected[0].Fields[queue.FieldGate])
-	pgrep := exec.Command("pgrep", "-f", "sleep "+marker)
+	// The gate shell leads its own process group, so its pid is the group id. Matching only this
+	// group keeps parallel runs of this test in other worktrees from failing it.
+	pid, err := os.ReadFile(pidFile) // #nosec G304 -- path under t.TempDir()
+	require.NoError(t, err)
+	pgrep := exec.Command("pgrep", "-g", strings.TrimSpace(string(pid))) // #nosec G204 -- pid written by the test gate
 	assert.Error(t, pgrep.Run(), "a gate process survived the timeout")
 	e.requireNoLandDirs()
 }
