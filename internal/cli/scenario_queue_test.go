@@ -213,3 +213,15 @@ func TestScenarioDirtyBaseRefusedBeforeGate(t *testing.T) {
 	}
 	assert.Equal(t, 1, failed)
 }
+
+func TestScenarioDoctorIgnoresLandingMarker(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.writeMarker("a", queue.PhaseGates, os.Getpid())
+
+	r := h.base("doctor")
+
+	assert.NotContains(t, r.out, "land-leftover", r.out+r.err)
+	assert.NotContains(t, r.out, "landing.json")
+}

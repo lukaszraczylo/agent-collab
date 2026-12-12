@@ -117,7 +117,7 @@ theorem cleanup_after_moved_branch :
 
 namespace Queue
 
-/-- The phases of one task in a land run. `landing` is the phase that `collab/land/current.json` records
+/-- The phases of one task in a land run. `landing` is the phase that `collab/landing.json` records
 (`marker.phase` in `internal/queue/current.go`); `rejected` stands for every settlement that does not
 land (rejected, conflict). -/
 inductive Phase | active | queued | landing | landed | rejected

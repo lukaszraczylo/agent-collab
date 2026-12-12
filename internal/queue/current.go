@@ -20,14 +20,12 @@ const (
 )
 
 const (
-	// markerDir is the fixed place of the marker, under collab/. It is also the old landing root.
-	markerDir   = "land"
-	currentFile = "current.json"
+	currentFile = "landing.json"
 	currentTmp  = currentFile + ".tmp"
 	currentMode = 0o600
 )
 
-// Current is the marker of the landing in progress, stored at <common>/collab/land/current.json.
+// Current is the marker of the landing in progress, stored at <common>/collab/landing.json.
 type Current struct {
 	Started time.Time `json:"started"`
 	Task    string    `json:"task"`
@@ -38,7 +36,7 @@ type Current struct {
 
 // CurrentPath returns the marker path for a repository common dir.
 func CurrentPath(commonDir string) string {
-	return filepath.Join(commonDir, collabDir, markerDir, currentFile)
+	return filepath.Join(commonDir, collabDir, currentFile)
 }
 
 // Alive reports whether the process that wrote the marker still runs.
@@ -75,7 +73,7 @@ type marker struct {
 }
 
 func (l *lander) newMarker() *marker {
-	return &marker{dir: filepath.Join(l.commonDir, collabDir, markerDir)}
+	return &marker{dir: filepath.Join(l.commonDir, collabDir)}
 }
 
 // begin starts the marker for a task.
