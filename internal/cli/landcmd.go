@@ -51,7 +51,7 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	defer stop()
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait,
-		OnOutcome: a.printOutcome,
+		OnOutcome: a.printOutcome, OnGate: a.printGateStart,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -84,6 +84,11 @@ func outcomeLabel(s registry.State) string {
 	default:
 		return stateSkipped
 	}
+}
+
+// printGateStart tells the operator which gate runs and where its output goes.
+func (a *app) printGateStart(g queue.GateStart) {
+	a.printf(a.env.Stderr, errPrefix+"%s: gate %d/%d %s (log: %s)\n", g.Task, g.N, g.Total, g.Command, g.Log)
 }
 
 // printOutcome prints one outcome as soon as it settles, so a long run shows its progress.

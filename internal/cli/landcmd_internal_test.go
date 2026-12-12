@@ -39,3 +39,11 @@ func TestPrintOutcomeSkipped(t *testing.T) {
 	a.printOutcome(queue.Outcome{Task: "q", State: registry.StateAbandoned, Detail: "abandoned while queued"})
 	assert.Equal(t, "q: skipped\n  abandoned while queued\n", out.String())
 }
+
+func TestPrintGateStart(t *testing.T) {
+	t.Parallel()
+	var errOut bytes.Buffer
+	a := &app{env: Env{Stderr: &errOut}}
+	a.printGateStart(queue.GateStart{Task: "t1", Command: "make test", Log: "/r/.git/collab/logs/t1.log", N: 2, Total: 3})
+	assert.Equal(t, "collab: t1: gate 2/3 make test (log: /r/.git/collab/logs/t1.log)\n", errOut.String())
+}

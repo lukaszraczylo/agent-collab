@@ -73,8 +73,19 @@ type Options struct {
 	Reg registry.Registry
 	// OnOutcome is called as each outcome settles, before Land returns.
 	OnOutcome func(Outcome)
-	Checks    []check.Check // run in order after the rebase, before the gates
-	Wait      bool          // wait for the land lock instead of failing with registry.ErrBusy
+	// OnGate is called as each gate starts.
+	OnGate func(GateStart)
+	Checks []check.Check // run in order after the rebase, before the gates
+	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
+}
+
+// GateStart describes a gate that is about to run.
+type GateStart struct {
+	Task    string
+	Command string
+	Log     string // file that receives the gate output
+	N       int    // 1-based position among the task's gates
+	Total   int
 }
 
 // Outcome is the result for one queued task.
@@ -339,7 +350,7 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if v, err := l.runChecks(ctx, in); err != nil || v != nil {
 		return v, "", err
 	}
-	v, err = l.runGates(ctx, wt, cfg, head)
+	v, err = l.runGates(ctx, wt, cfg, head, t.ID)
 	return v, head, err
 }
 

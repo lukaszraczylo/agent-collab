@@ -171,3 +171,49 @@ func TestGateTimeoutRejectsAndRunContinues(t *testing.T) {
 	assert.Error(t, pgrep.Run(), "a gate process survived the timeout")
 	e.requireNoLandDirs()
 }
+
+func TestGateOutputTeedToLog(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, "", nil)
+	logPath := filepath.Join(e.common, "collab", "logs", "t1.log")
+	// The second gate reads the log while the landing runs, which proves the tee is live.
+	cfg := "base: main\ngates:\n  - 'echo gate-one-output'\n  - 'grep -q gate-one-output " + logPath + " && echo gate-two-output'\n"
+	e.repo.Write(".collab.yaml", cfg)
+	e.repo.Commit("config", ".collab.yaml")
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.addTask("t2", map[string]string{"b.txt": "b\n"})
+	var starts []queue.GateStart
+	e.opts.OnGate = func(g queue.GateStart) { starts = append(starts, g) }
+
+	out := e.mustLand()
+
+	require.Len(t, out, 2)
+	assert.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
+	require.Len(t, starts, 4)
+	assert.Equal(t, queue.GateStart{Task: "t1", N: 1, Total: 2, Command: "echo gate-one-output", Log: logPath}, starts[0])
+	assert.Equal(t, 2, starts[1].N)
+	assert.Equal(t, "t2", starts[2].Task)
+	log, err := os.ReadFile(logPath) // #nosec G304 -- test path under t.TempDir
+	require.NoError(t, err)
+	assert.Contains(t, string(log), "gate-one-output")
+	assert.Contains(t, string(log), "gate-two-output")
+	t2log, err := os.ReadFile(filepath.Join(e.common, "collab", "logs", "t2.log")) // #nosec G304 -- test path
+	require.NoError(t, err)
+	assert.Contains(t, string(t2log), "gate-two-output")
+}
+
+func TestGateLogTruncatedPerLanding(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, "base: main\ngates:\n  - 'echo fresh'\n", nil)
+	logPath := filepath.Join(e.common, "collab", "logs", "t1.log")
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), dirMode))
+	require.NoError(t, os.WriteFile(logPath, []byte("stale-from-earlier-landing\n"), fileMode))
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+
+	e.mustLand()
+
+	log, err := os.ReadFile(logPath) // #nosec G304 -- test path under t.TempDir
+	require.NoError(t, err)
+	assert.NotContains(t, string(log), "stale-from-earlier-landing")
+	assert.Contains(t, string(log), "fresh")
+}

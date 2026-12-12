@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -14,6 +17,11 @@ import (
 )
 
 const (
+	logsDir       = "logs"
+	gateLogSuffix = ".log"
+	gateLogHeader = "== gate %d/%d: %s ==\n"
+	logMode       = 0o600
+
 	regenerateSubject = "chore: regenerate "
 	findingSep        = "\n"
 	checkNameSep      = ", "
@@ -179,10 +187,25 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// runGates runs each gate in order and rejects on the first non-zero exit or timeout.
-func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head string) (*verdict, error) {
-	for _, gate := range cfg.Gates {
-		res, timedOut, err := l.runGate(ctx, wt, gate, cfg.GateTimeout)
+// runGates runs each gate in order and rejects on the first non-zero exit or timeout. The output
+// of every gate goes live to the task's gate log.
+func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head, id string) (v *verdict, err error) {
+	if len(cfg.Gates) == 0 {
+		return nil, nil
+	}
+	logPath, logFile, err := l.openGateLog(id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, wrap("close "+logPath, logFile.Close())) }()
+	for i, gate := range cfg.Gates {
+		if l.o.OnGate != nil {
+			l.o.OnGate(GateStart{Task: id, Command: gate, Log: logPath, N: i + 1, Total: len(cfg.Gates)})
+		}
+		if _, werr := fmt.Fprintf(logFile, gateLogHeader, i+1, len(cfg.Gates), gate); werr != nil {
+			return nil, fmt.Errorf("write %s: %w", logPath, werr)
+		}
+		res, timedOut, err := l.runGate(ctx, wt, gate, cfg.GateTimeout, logFile)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
@@ -199,16 +222,48 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 	return nil, nil
 }
 
-// runGate runs one gate under the gate timeout, when set. timedOut is true only when the limit
-// ended the gate; a cancelled parent context stays an error.
-func (l *lander) runGate(ctx context.Context, wt, gate string, limit time.Duration) (res cmdx.Result, timedOut bool, err error) {
+// gateLogPath is where the output of a task's gates goes.
+func (l *lander) gateLogPath(id string) (string, error) {
+	dir, err := l.stateDir(logsDir, id)
+	if err != nil {
+		return "", err
+	}
+	return dir + gateLogSuffix, nil
+}
+
+// openGateLog creates the gate log of a task, empty, so each landing starts a fresh log.
+func (l *lander) openGateLog(id string) (string, *os.File, error) {
+	path, err := l.gateLogPath(id)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), dirMode); err != nil {
+		return "", nil, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, logMode) // #nosec G304 -- stateDir validated the id
+	if err != nil {
+		return "", nil, fmt.Errorf("open gate log %s: %w", path, err)
+	}
+	return path, f, nil
+}
+
+// runGate runs one gate under the gate timeout, when set, and copies its output to w. timedOut
+// is true only when the limit ended the gate; a cancelled parent context stays an error.
+func (l *lander) runGate(ctx context.Context, wt, gate string, limit time.Duration, w io.Writer) (res cmdx.Result, timedOut bool, err error) {
 	gctx := ctx
 	if limit > 0 {
 		var cancel context.CancelFunc
 		gctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	res, err = l.o.Sh.Run(gctx, wt, gate)
+	if tee, ok := l.o.Sh.(cmdx.Tee); ok {
+		res, err = tee.RunTee(gctx, wt, gate, w)
+	} else {
+		res, err = l.o.Sh.Run(gctx, wt, gate)
+		if _, werr := io.WriteString(w, res.Output); werr != nil {
+			err = errors.Join(err, werr)
+		}
+	}
 	if ctx.Err() != nil {
 		return res, false, errors.Join(err, ctx.Err())
 	}
