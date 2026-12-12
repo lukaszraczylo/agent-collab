@@ -75,6 +75,7 @@ type Options struct {
 	OnOutcome func(Outcome)
 	// OnGate is called as each gate starts.
 	OnGate func(GateStart)
+	IDs    []string      // when set, land only these queued tasks, in this order
 	Checks []check.Check // run in order after the rebase, before the gates
 	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
 }
@@ -136,6 +137,10 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, fmt.Errorf("list tasks: %w", err)
 	}
+	chosen, err := chooseByID(tasks, o.IDs)
+	if err != nil {
+		return nil, err
+	}
 	l := &lander{o: o, commonDir: repo.CommonDir}
 	l.mark = l.newMarker()
 	defer func() {
@@ -155,6 +160,9 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	seen := map[string]bool{}
 	for {
 		batch := unseenQueued(tasks, seen)
+		if chosen != nil {
+			batch = chosen
+		}
 		if len(batch) == 0 {
 			return outcomes, nil
 		}
@@ -178,10 +186,41 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 			outcomes = append(outcomes, out)
 			l.report(out)
 		}
+		if chosen != nil {
+			return outcomes, nil
+		}
 		if tasks, err = o.Reg.List(); err != nil {
 			return outcomes, fmt.Errorf("list tasks: %w", err)
 		}
 	}
+}
+
+// chooseByID returns the queued tasks named by ids, in that order. It returns nil when ids is
+// empty, and an error when an id is unknown, repeated or not queued, before anything lands.
+func chooseByID(tasks []registry.Task, ids []string) ([]registry.Task, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	byID := make(map[string]registry.Task, len(tasks))
+	for _, t := range tasks {
+		byID[t.ID] = t
+	}
+	chosen := make([]registry.Task, 0, len(ids))
+	listed := map[string]bool{}
+	for _, id := range ids {
+		t, ok := byID[id]
+		switch {
+		case listed[id]:
+			return nil, fmt.Errorf("land takes queued task ids: %q is listed twice", id)
+		case !ok:
+			return nil, fmt.Errorf("land takes queued task ids: %q is unknown", id)
+		case t.State != registry.StateQueued:
+			return nil, fmt.Errorf("land takes queued task ids: %q is not queued (%s)", id, t.State)
+		}
+		listed[id] = true
+		chosen = append(chosen, t)
+	}
+	return chosen, nil
 }
 
 // unseenQueued returns the queued submissions that this run has not tried yet, in queue order.

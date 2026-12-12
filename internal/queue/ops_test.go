@@ -217,3 +217,65 @@ func TestGateLogTruncatedPerLanding(t *testing.T) {
 	assert.NotContains(t, string(log), "stale-from-earlier-landing")
 	assert.Contains(t, string(log), "fresh")
 }
+
+func TestLandByID(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) *env {
+		t.Helper()
+		e := newEnv(t, plainCfg, nil)
+		e.addTask("a", map[string]string{"a.txt": "a\n"})
+		e.addTask("b", map[string]string{"b.txt": "b\n"})
+		e.addTask("c", map[string]string{"c.txt": "c\n"})
+		return e
+	}
+	t.Run("good: only the named tasks land, in the given order", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t)
+		e.opts.IDs = []string{"c", "b"}
+
+		out := e.mustLand()
+
+		require.Len(t, out, 2)
+		assert.Equal(t, []string{"c", "b"}, []string{out[0].Task, out[1].Task})
+		assert.Equal(t, registry.StateQueued, e.task("a").State)
+		assert.Equal(t, []string{"c commit a", "b commit a"}, e.subjects()[2:], "base order follows the ids")
+	})
+	t.Run("bad: unknown id fails before any landing", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t)
+		before := e.baseSHA()
+		e.opts.IDs = []string{"a", "nope"}
+
+		out, err := e.land(context.Background())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "nope")
+		assert.Empty(t, out)
+		assert.Equal(t, before, e.baseSHA())
+		assert.Equal(t, registry.StateQueued, e.task("a").State)
+	})
+	t.Run("bad: a task that is not queued fails before any landing", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t)
+		e.setTask("b", func(tk *registry.Task) { tk.State = registry.StateActive })
+		before := e.baseSHA()
+		e.opts.IDs = []string{"a", "b"}
+
+		_, err := e.land(context.Background())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "b")
+		assert.Contains(t, err.Error(), "not queued")
+		assert.Equal(t, before, e.baseSHA())
+	})
+	t.Run("bad: a repeated id", func(t *testing.T) {
+		t.Parallel()
+		e := setup(t)
+		e.opts.IDs = []string{"a", "a"}
+
+		_, err := e.land(context.Background())
+
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "twice")
+	})
+}

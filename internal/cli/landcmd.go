@@ -36,9 +36,6 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	if !ok {
 		return code
 	}
-	if len(pos) > 0 {
-		return a.usageError("land takes no arguments")
-	}
 	commonDir, err := a.commonDir(ctx)
 	if err != nil {
 		return a.fail(err)
@@ -50,7 +47,7 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
-		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait,
+		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait, IDs: pos,
 		OnOutcome: a.printOutcome, OnGate: a.printGateStart,
 	})
 	if err != nil {

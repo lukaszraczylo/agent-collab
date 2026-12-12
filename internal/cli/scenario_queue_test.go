@@ -128,3 +128,20 @@ func TestScenarioUnsubmitRefusals(t *testing.T) {
 		assert.Contains(t, r.err, "exactly one task id")
 	})
 }
+
+func TestScenarioLandNamedTaskLeavesOthersQueued(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.submitWork("b", "pkg/b", map[string]string{"pkg/b/x.txt": "x\n"})
+
+	r := h.mustOK(h.base("land", "b"))
+
+	assert.Contains(t, r.out, "b: landed")
+	assert.NotContains(t, r.out, "a:")
+	st := h.mustOK(h.base("status"))
+	assert.Regexp(t, `(?m)^a\s+queued\s`, st.out)
+	bad := h.base("land", "nope")
+	assert.Equal(t, cli.ExitError, bad.code)
+	assert.Contains(t, bad.err, "land takes queued task ids")
+}

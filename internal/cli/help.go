@@ -84,10 +84,11 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"land": {
-			synopsis: "[--wait]", flagged: true,
-			about: "Lands every queued task on the base branch in queue order. " +
+			synopsis: "[--wait] [<id>...]", flagged: true,
+			about: "Lands every queued task on the base branch in queue order, or only the named tasks in the order given. " +
 				"For each task it rebases in a temporary worktree, runs the checks and the gates, and fast-forwards the base. " +
-				"It updates the task records, appends to the journal and removes the worktree of each landed task.",
+				"It updates the task records, appends to the journal and removes the worktree of each landed task. " +
+				"A task submitted while the run works lands in the same run. A named task that is unknown or not queued is an error before any landing.",
 			exits: []exitText{exitOKText, exitErrorText, {text: "a task conflicted, was rejected or bounced", code: ExitIncomplete}},
 		},
 		"status": {

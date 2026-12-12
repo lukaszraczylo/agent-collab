@@ -138,7 +138,7 @@ Commands:
   scope add|rm <id> <prefix>...
                           widen or narrow the scope of a live task
   unsubmit <id>           take a queued task out of the queue
-  land [--wait]           land the queued tasks on the base branch
+  land [--wait] [<id>...] land the queued tasks, or only the named ones in that order
   status [--json] [--all] list tasks and the queue
   radar [--quiet]         list conflicts between live tasks
   doctor                  list leftovers and the command that clears each
