@@ -93,7 +93,8 @@ type lander struct {
 	o         Options
 }
 
-// Land processes every queued task in queue order and returns one Outcome per task.
+// Land processes every queued task in queue order, including tasks submitted during the run,
+// and returns one Outcome per task.
 // An error means the run stopped early; outcomes so far are still returned.
 func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err error) {
 	repo, err := gitx.Discover(ctx, o.Git, dir)
@@ -118,18 +119,47 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if outcomes, err = l.finishLanded(ctx, tasks); err != nil {
 		return outcomes, err
 	}
-	for _, t := range registry.Queued(tasks) {
-		if err := ctx.Err(); err != nil {
-			return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
+	// A task can be submitted while the run works, so list again after each pass.
+	seen := map[string]bool{}
+	for {
+		batch := unseenQueued(tasks, seen)
+		if len(batch) == 0 {
+			return outcomes, nil
 		}
-		out, err := l.landOne(ctx, t)
-		if err != nil {
-			return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
+		for _, t := range batch {
+			if err := ctx.Err(); err != nil {
+				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
+			}
+			seen[submissionKey(t)] = true
+			out, err := l.landOne(ctx, t)
+			if err != nil {
+				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
+			}
+			if out.State == registry.StateQueued {
+				// Submitted again under this run's own attempt: the next run takes the new submission.
+				seen[t.ID] = true
+			}
+			outcomes = append(outcomes, out)
 		}
-		outcomes = append(outcomes, out)
+		if tasks, err = o.Reg.List(); err != nil {
+			return outcomes, fmt.Errorf("list tasks: %w", err)
+		}
 	}
-	return outcomes, nil
 }
+
+// unseenQueued returns the queued submissions that this run has not tried yet, in queue order.
+// A task that stays queued after its attempt would otherwise loop forever.
+func unseenQueued(tasks []registry.Task, seen map[string]bool) []registry.Task {
+	var out []registry.Task
+	for _, t := range registry.Queued(tasks) {
+		if !seen[submissionKey(t)] && !seen[t.ID] {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func submissionKey(t registry.Task) string { return t.ID + "@" + t.SubmittedSHA }
 
 func (l *lander) baseRef() string { return "refs/heads/" + l.base }
 

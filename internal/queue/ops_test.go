@@ -30,3 +30,26 @@ func TestDirtyBaseRefusedBeforeGates(t *testing.T) {
 	assert.Equal(t, before, e.baseSHA())
 	e.requireNoLandDirs()
 }
+
+func TestLandPicksUpTaskSubmittedDuringRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	added := false
+	e.opts.Checks = append(e.opts.Checks, &fakeCheck{name: "late", run: func() {
+		if !added {
+			added = true
+			e.addTask("t2", map[string]string{"b.txt": "b\n"})
+		}
+	}})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 2)
+	assert.Equal(t, []string{"t1", "t2"}, []string{out[0].Task, out[1].Task})
+	for _, o := range out {
+		assert.Equal(t, registry.StateLanded, o.State, o.Task)
+	}
+	assert.Equal(t, registry.StateLanded, e.task("t2").State)
+	e.requireLinearHistory()
+}
