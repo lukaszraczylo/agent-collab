@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/doctor"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
@@ -149,6 +150,31 @@ func TestInspectFindings(t *testing.T) {
 				}
 			},
 			want: []string{doctor.KindLandLeftover, doctor.KindRatchetLeftover},
+		},
+		{
+			name: "land and ratchet leftovers under the land root",
+			setup: func(t *testing.T, f *fixture) {
+				root := queue.LandRoot(f.repo.CommonDir)
+				for _, rel := range []string{"x", "ratchet-0123456789ab-1"} {
+					require.NoError(t, os.MkdirAll(filepath.Join(root, rel), dirMode))
+				}
+			},
+			want: []string{doctor.KindLandLeftover, doctor.KindRatchetLeftover},
+		},
+		{
+			name: "empty land root is not a finding",
+			setup: func(t *testing.T, f *fixture) {
+				require.NoError(t, os.MkdirAll(queue.LandRoot(f.repo.CommonDir), dirMode))
+			},
+			want: []string{},
+		},
+		{
+			name: "land root beside a live task is not a finding",
+			setup: func(t *testing.T, f *fixture) {
+				f.start(t, "a")
+				require.NoError(t, os.MkdirAll(queue.LandRoot(f.repo.CommonDir), dirMode))
+			},
+			want: []string{},
 		},
 		{
 			name:  "non-agent branch is ignored",

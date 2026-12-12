@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -43,15 +44,16 @@ const (
 	// IdleAfter is the age after which a live task without commits is reported.
 	IdleAfter = 24 * time.Hour
 
-	collabDir    = "collab"
-	landDir      = "land"
-	ratchetDir   = "ratchet"
-	cacheDir     = "cache"
-	headsPrefix  = "refs/heads/"
-	agentPrefix  = "agent/"
-	porcWorktree = "worktree "
-	porcBranch   = "branch "
-	refSep       = "\n"
+	collabDir  = "collab"
+	ratchetDir = "ratchet"
+	// ratchetTreePrefix names the ratchet base trees under the landing root.
+	ratchetTreePrefix = "ratchet-"
+	cacheDir          = "cache"
+	headsPrefix       = "refs/heads/"
+	agentPrefix       = "agent/"
+	porcWorktree      = "worktree "
+	porcBranch        = "branch "
+	refSep            = "\n"
 )
 
 var kindOrder = []string{
@@ -257,17 +259,34 @@ func (i *inspector) baseExists(ctx context.Context, base string) bool {
 
 func (i *inspector) checkDirs() error {
 	root := filepath.Join(i.repo.CommonDir, collabDir)
-	if err := i.leftovers(filepath.Join(root, landDir), KindLandLeftover, "left by a landing"); err != nil {
+	// The current landing root holds landing and ratchet trees; the old roots hold what an older binary left.
+	if err := i.leftovers(queue.LandRoot(i.repo.CommonDir), func(name string) (string, string) {
+		if strings.HasPrefix(name, ratchetTreePrefix) {
+			return KindRatchetLeftover, "left by a ratchet run"
+		}
+		return KindLandLeftover, "left by a landing"
+	}); err != nil {
+		return err
+	}
+	if err := i.leftovers(queue.LegacyLandRoot(i.repo.CommonDir), func(string) (string, string) {
+		return KindLandLeftover, "left by a landing"
+	}); err != nil {
 		return err
 	}
 	ratchet := filepath.Join(root, ratchetDir)
-	if err := i.leftovers(ratchet, KindRatchetLeftover, "left by a ratchet run"); err != nil {
+	if err := i.leftovers(ratchet, func(name string) (string, string) {
+		if name == cacheDir {
+			return "", ""
+		}
+		return KindRatchetLeftover, "left by a ratchet run"
+	}); err != nil {
 		return err
 	}
 	return i.checkCache(filepath.Join(ratchet, cacheDir))
 }
 
-func (i *inspector) leftovers(dir, kind, detail string) error {
+// leftovers reports each directory under dir; classify returns an empty kind for one to skip.
+func (i *inspector) leftovers(dir string, classify func(name string) (kind, detail string)) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -276,7 +295,10 @@ func (i *inspector) leftovers(dir, kind, detail string) error {
 		return fmt.Errorf("read %s: %w", dir, err)
 	}
 	for _, e := range entries {
-		if e.IsDir() && e.Name() != cacheDir {
+		if !e.IsDir() {
+			continue
+		}
+		if kind, detail := classify(e.Name()); kind != "" {
 			i.add(kind, filepath.Join(dir, e.Name()), "directory "+detail)
 		}
 	}
