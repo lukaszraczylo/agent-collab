@@ -145,3 +145,16 @@ func TestScenarioLandNamedTaskLeavesOthersQueued(t *testing.T) {
 	assert.Equal(t, cli.ExitError, bad.code)
 	assert.Contains(t, bad.err, "land takes queued task ids")
 }
+
+func TestScenarioSyncOfQueuedTaskRefused(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	tip := h.gitIn(wt, "rev-parse", "HEAD")
+
+	r := h.cli(wt, "", "sync")
+
+	assert.Equal(t, cli.ExitError, r.code, r.out+r.err)
+	assert.Contains(t, r.err, "collab unsubmit a")
+	assert.Equal(t, tip, h.gitIn(wt, "rev-parse", "HEAD"))
+}

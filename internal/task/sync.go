@@ -25,6 +25,10 @@ func Sync(ctx context.Context, d Deps, dir, id string) (SyncResult, error) {
 	if err != nil {
 		return SyncResult{}, err
 	}
+	// A rebase moves the branch, and the landing bounces a queued task whose branch moved.
+	if t.State == registry.StateQueued {
+		return SyncResult{}, fmt.Errorf("%w: task %q is queued and sync would move its branch; run `collab unsubmit %s` first", ErrState, id, id)
+	}
 	if err := requireNoRebase(ctx, d.Git, t.Worktree); err != nil {
 		return SyncResult{}, err
 	}

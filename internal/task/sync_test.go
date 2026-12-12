@@ -209,3 +209,20 @@ func TestSyncConflictWithUnreadableJournal(t *testing.T) {
 	assert.Empty(t, res.Conflicts[0].Commits[0].Task)
 	assert.True(t, rebaseActive(f, tk.Worktree))
 }
+
+func TestSyncRefusesQueuedTask(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	tk := readyTask(t, f, "a")
+	_, err := submit(f, tk.Worktree, task.SubmitInput{ID: "a"})
+	require.NoError(t, err)
+	f.commitIn(t, f.Dir, "other work", map[string]string{"other/y.go": "package other\n"})
+	before := f.RunIn(tk.Worktree, "rev-parse", "HEAD")
+
+	_, err = syncTask(f, tk.Worktree, "a")
+
+	require.ErrorIs(t, err, task.ErrState)
+	assert.Contains(t, err.Error(), "collab unsubmit")
+	assert.Equal(t, before, f.RunIn(tk.Worktree, "rev-parse", "HEAD"), "the branch must not move")
+	assert.Equal(t, registry.StateQueued, f.get(t, "a").State)
+}
