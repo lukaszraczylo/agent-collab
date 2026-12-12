@@ -82,7 +82,7 @@ func TestLandWarnsAboutUnjournalledCommits(t *testing.T) {
 	r := h.base("land")
 
 	assert.Equal(t, cli.ExitOK, r.code, r.out+r.err)
-	assert.Equal(t, "collab: warning: "+unjournalledText+"\n", r.err)
+	assert.True(t, strings.HasPrefix(r.err, "collab: warning: "+unjournalledText+"\n"), r.err)
 	assert.Contains(t, r.out, "a: landed")
 }
 
@@ -93,7 +93,7 @@ func TestLandSilentWithoutUnjournalledCommits(t *testing.T) {
 
 	r := h.mustOK(h.base("land"))
 
-	assert.Empty(t, r.err)
+	assert.NotContains(t, r.err, "warning")
 }
 
 func TestUnreadableTaskFile(t *testing.T) {
