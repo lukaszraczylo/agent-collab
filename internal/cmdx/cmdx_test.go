@@ -218,3 +218,27 @@ func TestWithEnvKeepsForeignRunner(t *testing.T) {
 	var r cmdx.Runner = stubRunner{}
 	assert.Equal(t, r, cmdx.WithEnv(r, []string{"A=1"}))
 }
+
+func TestWithEnvPointerSh(t *testing.T) {
+	t.Parallel()
+	var base cmdx.Runner = &cmdx.Sh{Env: []string{"A=1"}}
+	r := cmdx.WithEnv(base, []string{"B=2"})
+	res, err := r.Run(context.Background(), t.TempDir(), `printf "$A$B"`)
+	require.NoError(t, err)
+	assert.Equal(t, "12", res.Output, "a pointer Sh takes the extra env too")
+}
+
+type envStub struct {
+	stubRunner
+	got []string
+}
+
+func (e envStub) WithEnv(extra []string) cmdx.Runner { e.got = extra; return e }
+
+func TestWithEnvUsesOptionalInterface(t *testing.T) {
+	t.Parallel()
+	r := cmdx.WithEnv(envStub{}, []string{"A=1"})
+	stub, ok := r.(envStub)
+	require.True(t, ok)
+	assert.Equal(t, []string{"A=1"}, stub.got)
+}

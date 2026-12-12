@@ -42,15 +42,25 @@ type Sh struct {
 	Env []string
 }
 
-// WithEnv returns r with extra added to every command, or r itself when it cannot take an env.
+// EnvRunner is a Runner that can return a copy of itself with extra environment entries.
+type EnvRunner interface {
+	Runner
+	WithEnv(extra []string) Runner
+}
+
+// WithEnv returns r with extra added to every command, or r itself when r is not an EnvRunner.
 // The result is a copy: r is never changed, so a shared runner stays safe across tasks.
 func WithEnv(r Runner, extra []string) Runner {
-	sh, ok := r.(Sh)
-	if !ok {
-		return r
+	if e, ok := r.(EnvRunner); ok {
+		return e.WithEnv(extra)
 	}
-	env := make([]string, 0, len(sh.Env)+len(extra))
-	env = append(append(env, sh.Env...), extra...)
+	return r
+}
+
+// WithEnv implements EnvRunner. Later entries win over earlier ones.
+func (s Sh) WithEnv(extra []string) Runner {
+	env := make([]string, 0, len(s.Env)+len(extra))
+	env = append(append(env, s.Env...), extra...)
 	return Sh{Env: env}
 }
 
