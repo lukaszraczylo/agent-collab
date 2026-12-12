@@ -114,7 +114,7 @@ func (e *env) baseSHA() string {
 
 func (e *env) worktreePath(id string) string { return filepath.Join(e.trees, id) }
 
-func (e *env) landDir(id string) string { return filepath.Join(e.common, "collab", "land", id) }
+func (e *env) landDir(id string) string { return filepath.Join(queue.LandRoot(e.common), id) }
 
 // addTask creates the worktree and branch the way collab start does, commits one commit per
 // file set, and registers the task as queued.
@@ -201,14 +201,14 @@ func (e *env) subjects() []string {
 
 func (e *env) requireNoLandDirs() {
 	e.t.Helper()
-	entries, err := os.ReadDir(filepath.Join(e.common, "collab", "land"))
+	entries, err := os.ReadDir(queue.LandRoot(e.common))
 	if os.IsNotExist(err) {
 		return
 	}
 	require.NoError(e.t, err)
 	require.Empty(e.t, entries, "land worktree dirs left behind")
 	list := e.git(e.common, "worktree", "list", "--porcelain")
-	require.NotContains(e.t, list, filepath.Join("collab", "land"), "land worktree still registered")
+	require.NotContains(e.t, list, filepath.Join(queue.LandRoot(e.common), ""), "land worktree still registered")
 }
 
 func (e *env) requireGitClean() {
