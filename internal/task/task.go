@@ -140,11 +140,6 @@ func Locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error
 	return inferred, nil
 }
 
-// locate is the name sync.go uses.
-func locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
-	return Locate(ctx, git, dir, id)
-}
-
 // RebaseBranch returns the branch that an unfinished rebase in the worktree at dir rebases, "" when none runs.
 func RebaseBranch(ctx context.Context, git gitx.Runner, dir string) (string, error) {
 	rb, err := rebaseState(ctx, git, dir)
