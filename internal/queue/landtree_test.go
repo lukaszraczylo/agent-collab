@@ -100,3 +100,20 @@ func TestLandClearsLegacyLeftover(t *testing.T) {
 		assert.NoDirExists(t, legacy)
 	})
 }
+
+func TestLandTreeOfTaskNamedLikeThrowawayTree(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"ahead-x", "ratchet-x"} {
+		t.Run(id, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, plainCfg, nil)
+			e.addTask(id, map[string]string{"a.txt": "a\n"})
+
+			res := e.mustLand()
+
+			require.Len(t, res, 1)
+			assert.Equal(t, registry.StateLanded, res[0].State, res[0].Detail)
+			e.requireNoLandDirs()
+		})
+	}
+}

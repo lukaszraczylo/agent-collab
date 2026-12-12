@@ -27,7 +27,7 @@ const RatchetName = "ratchet"
 const (
 	ratchetRel   = "collab/ratchet"
 	cacheName    = "cache"
-	worktreeTmp  = "ratchet-"
+	worktreeTmp  = "_ratchet-"
 	shortSHALen  = 12
 	treeNameSep  = "-"
 	cacheTmp     = "tmp-"

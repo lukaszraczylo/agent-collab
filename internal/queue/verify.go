@@ -355,7 +355,8 @@ var (
 )
 
 const (
-	aheadTreePrefix = "ahead-"
+	// The underscore cannot start a task id, so these trees never clash with a landing tree.
+	aheadTreePrefix = "_ahead-"
 	detailConflict  = "conflicts with the landing in progress"
 	refsHeads       = "refs/heads/"
 )

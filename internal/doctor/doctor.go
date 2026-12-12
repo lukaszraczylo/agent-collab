@@ -47,7 +47,7 @@ const (
 	collabDir  = "collab"
 	ratchetDir = "ratchet"
 	// ratchetTreePrefix names the ratchet base trees under the landing root.
-	ratchetTreePrefix = "ratchet-"
+	ratchetTreePrefix = "_ratchet-"
 	cacheDir          = "cache"
 	headsPrefix       = "refs/heads/"
 	agentPrefix       = "agent/"

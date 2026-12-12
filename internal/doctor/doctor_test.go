@@ -155,11 +155,18 @@ func TestInspectFindings(t *testing.T) {
 			name: "land and ratchet leftovers under the land root",
 			setup: func(t *testing.T, f *fixture) {
 				root := queue.LandRoot(f.repo.CommonDir)
-				for _, rel := range []string{"x", "ratchet-0123456789ab-1"} {
+				for _, rel := range []string{"x", "_ratchet-0123456789ab-1"} {
 					require.NoError(t, os.MkdirAll(filepath.Join(root, rel), dirMode))
 				}
 			},
 			want: []string{doctor.KindLandLeftover, doctor.KindRatchetLeftover},
+		},
+		{
+			name: "landing tree of a task named ratchet-x is a land leftover",
+			setup: func(t *testing.T, f *fixture) {
+				require.NoError(t, os.MkdirAll(filepath.Join(queue.LandRoot(f.repo.CommonDir), "ratchet-x"), dirMode))
+			},
+			want: []string{doctor.KindLandLeftover},
 		},
 		{
 			name: "empty land root is not a finding",

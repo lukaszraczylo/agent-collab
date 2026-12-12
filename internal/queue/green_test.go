@@ -549,3 +549,19 @@ func TestVerifyAheadNeedsALandingHead(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifyAheadKeepsLandingTreeOfTaskNamedAheadX(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	a := g.addTask("a", map[string]string{"a.txt": "a\n"})
+	g.addTask("x", map[string]string{"x.txt": "x\n"})
+	g.markLanding("a", a.SubmittedSHA)
+	landTree := filepath.Join(queue.LandRoot(g.common), "ahead-x")
+	require.NoError(t, os.MkdirAll(landTree, dirMode))
+
+	res, err := g.ahead("x")
+
+	require.NoError(t, err)
+	assert.True(t, res.Green, res.Detail)
+	assert.DirExists(t, landTree, "verify-ahead of x must not touch the landing tree of task ahead-x")
+}

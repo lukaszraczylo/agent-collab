@@ -62,7 +62,7 @@ func details(fs []check.Finding) []string {
 func assertNoLeftovers(t *testing.T, f *fixture) {
 	t.Helper()
 	assert.Equal(t, 1, strings.Count(f.repo.Run("worktree", "list"), "\n")+1, "only the main worktree must remain")
-	entries, err := filepath.Glob(filepath.Join(queue.LandRoot(filepath.Join(f.repo.Dir, ".git")), "ratchet-*"))
+	entries, err := filepath.Glob(filepath.Join(queue.LandRoot(filepath.Join(f.repo.Dir, ".git")), "_ratchet-*"))
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 }
@@ -303,6 +303,6 @@ func TestRatchetBaseTreeOutsideGitDir(t *testing.T) {
 	baseDir := sh.dirs[0]
 	assert.NotContains(t, strings.Split(filepath.ToSlash(baseDir), "/"), ".git")
 	assert.Equal(t, queue.LandRoot(filepath.Join(f.repo.Dir, ".git")), filepath.Dir(baseDir))
-	assert.True(t, strings.HasPrefix(filepath.Base(baseDir), "ratchet-"+f.tip[:12]), baseDir)
+	assert.True(t, strings.HasPrefix(filepath.Base(baseDir), "_ratchet-"+f.tip[:12]), baseDir)
 	assertNoLeftovers(t, f)
 }
