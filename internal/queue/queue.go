@@ -47,6 +47,8 @@ const (
 	FieldSubmitted  = "sha"
 	// FieldTip is the new tip of a branch that moved after submit.
 	FieldTip = "tip"
+	// FieldArtifacts names the directory that holds the artifacts of a rejected task.
+	FieldArtifacts = "artifacts"
 	// FieldRecovered is "true" on a landed entry that finished an interrupted landing.
 	FieldRecovered = "recovered"
 )
@@ -367,6 +369,9 @@ func rejectedBy(reason string) *verdict {
 // attempt rebases and verifies the task in a throwaway worktree. It returns the rebased head
 // when the task is ready to land, or a verdict that ends it.
 func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Config, baseTip string) (v *verdict, head string, err error) {
+	if err := l.clearRejected(t.ID); err != nil {
+		return nil, "", err
+	}
 	wt, err := l.addLandTree(ctx, t)
 	if err != nil {
 		return nil, "", err
@@ -376,7 +381,11 @@ func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Confi
 			err = errors.Join(err, rerr)
 		}
 	}()
-	return l.prepare(ctx, wt, t, cfg, baseTip)
+	v, head, err = l.prepare(ctx, wt, t, cfg, baseTip)
+	if err == nil && v != nil && v.event == EventRejected {
+		l.attachArtifacts(wt, t, cfg.Artifacts, v)
+	}
+	return v, head, err
 }
 
 // prepare rebases onto baseTip and runs regeneration, checks and gates in the land worktree.
