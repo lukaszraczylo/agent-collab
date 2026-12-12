@@ -26,6 +26,7 @@ Parallel agents fail in four ways: one agent reverts work that another landed, t
 - [What each landing check catches](#what-each-landing-check-catches)
 - [Recovery](#recovery)
 - [Where state lives](#where-state-lives)
+- [Upgrading to 0.20](#upgrading-to-020)
 - [Hooks](docs/hooks.md)
 - [Security](SECURITY.md)
 
@@ -290,7 +291,7 @@ When `land` removes the worktree of a landed task, it moves the ignored files un
 
 `gate_timeout` limits the run time of each gate. The value is a duration such as `45m` or `90s`. A value of `0`, or no key, sets no limit. A negative value is an error. When a gate runs longer, `land` stops it and rejects the task with the detail `gate timed out after <limit>: <gate>`. The run then continues with the next task. The limit applies to the `gates` list only.
 
-`artifacts` lists paths, relative to the repository root, that a rejected task keeps. When `land` rejects a task, it moves each listed path that exists from the landing tree to `<git common dir>/collab/rejected/<id>/`. It copies the gate log there as `gate.log`. The `rejected` journal entry names the directory in its `artifacts` field. The next landing of the same task deletes the directory first.
+`artifacts` lists paths, relative to the repository root, that a rejected task keeps. When `land` rejects a task, it moves each listed path that exists from the landing tree to `<git common dir>/collab/rejected/<id>/`. It copies the gate log there as `gate.log`. The `rejected` journal entry names the directory in its `artifacts` field. The next landing of the same task deletes the directory first. `land` resolves symlinks before it moves a path. It skips a path when a symlink in its parent directories leads out of the landing tree, and it adds a note to the `rejected` detail. A listed path that is itself a symlink moves as a link. `land` never moves or deletes the target of the link.
 
 ### Reuse green records
 
@@ -372,7 +373,7 @@ Every gate sees these environment variables:
 
 ### Verify a task
 
-`collab verify [<id>]` runs the checks and the gates of a landing in the task worktree. When they all pass, it writes a green record for the head and the current base tip. Run it after `sync` and before `submit`. Without an id, it uses the task of the branch that is checked out.
+`collab verify [<id>]` runs the checks and the gates of a landing in the task worktree. When they all pass, it writes a green record for the head and the current base tip. Run it after `sync` and before `submit`. Without an id, it uses the task of the branch that is checked out. `verify` runs the checks and the gates in a throwaway checkout of `HEAD`.
 
 ```sh
 collab verify
@@ -439,7 +440,7 @@ collab scope rm fix-login internal/session
 `scope` works on a task in the state `active`, `conflict` or `rejected`. It refuses a queued task, so run `collab unsubmit <id>` first. The hooks read the new scope on their next call.
 
 - `add` refuses a prefix that another live task holds. A prefix under a `shared` path never clashes. A prefix that the task already covers changes nothing.
-- `rm` accepts only a prefix that is in the task scope. It refuses a prefix that covers a path that the branch already changes. It refuses to remove the last prefix.
+- `rm` accepts only a prefix that is in the task scope. It refuses a prefix that covers a path that the branch already changes, a path with a staged or unstaged change, or an untracked path in the task worktree. It refuses to remove the last prefix.
 - Each change writes a `scope-changed` journal entry with the fields `added`, `removed` and `scope`.
 
 Scope prefixes match whole path components. The prefix `internal/log` covers `internal/log/x.go` but not `internal/login.go`. `start` and `scope add` print a warning when a prefix covers no tracked path but starts the name of one. The warning does not fail the command:
@@ -452,7 +453,7 @@ A prefix for a new file or directory gets no warning.
 
 To release a task without landing it, run `collab abandon <id>`. The worktree and branch stay until you remove them. `collab doctor` prints the command for each leftover and never runs it.
 
-To release a task and remove its worktree and branch in one step, run `collab abandon --remove <id>`. The command refuses uncommitted changes and commits that are not on the base branch. Add `--discard` to drop them. `--discard` needs `--remove`. Before it removes the worktree, the command moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
+To release a task and remove its worktree and branch in one step, run `collab abandon --remove <id>`. The command refuses uncommitted changes and commits that are not on the base branch. It also refuses when the worktree holds ignored files that no `keep` prefix covers. It prints up to 20 of them and the number that remain. Add `--discard` to drop all of these. `--discard` needs `--remove`. The command makes every check before it changes anything. Then it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`, removes the worktree, and deletes the branch.
 
 ## Commands
 
@@ -743,3 +744,19 @@ With `--json`, the output holds a `landing` object with the keys `task`, `phase`
 The record format can change before 1.0. A binary that finds a record with a newer `version` stops with `record written by a newer collab; upgrade collab`.
 
 `land` never pushes.
+
+## Upgrading to 0.20
+
+Version 0.20 changes these defaults. Read them before you upgrade a repository that has live tasks.
+
+- The landing worktree and the ratchet base tree moved from `<git common dir>/collab/land/` to the landing root, `<repo>/.worktrees/.land/`. `collab doctor` still reports a leftover in the old directory.
+- `collab status --json` can report the state `landing` for a queued task whose landing runs now.
+- `collab sync` on a queued task now exits 1. Run `collab unsubmit <id>` first.
+- Every gate receives `COLLAB_PHASE`, `COLLAB_TASK`, `COLLAB_BASE_TIP` and `COLLAB_HEAD`.
+- `land` writes the log of each gate to `<git common dir>/collab/logs/<id>.log`.
+- `land` prints a start line for each gate on stderr.
+- An interrupt (Ctrl-C) now makes `land` write a `land-failed` journal entry.
+- `collab verify` runs in a throwaway checkout of `HEAD`.
+- `artifacts` skips a path that a symlink moves outside the landing tree.
+- `collab abandon --remove` makes all its checks first. It refuses ignored files that no `keep` prefix covers unless you pass `--discard`.
+- `collab scope rm` also checks uncommitted and untracked paths.
