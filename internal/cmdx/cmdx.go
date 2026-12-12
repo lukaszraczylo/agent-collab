@@ -2,9 +2,11 @@
 package cmdx
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"syscall"
@@ -29,6 +31,12 @@ type Runner interface {
 	Run(ctx context.Context, dir, command string) (Result, error)
 }
 
+// Tee is a Runner that can also copy the command's output to a writer while it runs.
+type Tee interface {
+	Runner
+	RunTee(ctx context.Context, dir, command string, w io.Writer) (Result, error)
+}
+
 // Sh runs commands with `sh -c`. Env is appended to os.Environ().
 type Sh struct {
 	Env []string
@@ -36,6 +44,11 @@ type Sh struct {
 
 // Run implements Runner.
 func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
+	return s.RunTee(ctx, dir, command, nil)
+}
+
+// RunTee implements Tee. A nil w only captures. Writes to w are serialised.
+func (s Sh) RunTee(ctx context.Context, dir, command string, w io.Writer) (Result, error) {
 	// #nosec G204 -- the command line comes from the repository's tracked .collab.yaml on the base branch.
 	cmd := exec.CommandContext(ctx, "sh", "-c", command)
 	cmd.Dir = dir
@@ -44,7 +57,15 @@ func (s Sh) Run(ctx context.Context, dir, command string) (Result, error) {
 	// The shell leads its own group, so a signal to the group reaches every child.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return signalGroup(cmd.Process.Pid, syscall.SIGTERM) }
-	out, err := cmd.CombinedOutput()
+	var buf bytes.Buffer
+	var sink io.Writer = &buf
+	if w != nil {
+		sink = io.MultiWriter(&buf, w)
+	}
+	// One writer for both streams keeps their output interleaved in a single copy.
+	cmd.Stdout, cmd.Stderr = sink, sink
+	err := cmd.Run()
+	out := buf.Bytes()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		// A context that ends before the start leaves no process to reap.
 		if cmd.Process != nil {

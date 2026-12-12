@@ -129,3 +129,42 @@ func TestShRunCancelKillsChildren(t *testing.T) {
 		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 	}, deadline, 20*time.Millisecond, "child %d still running after Run returned", pid)
 }
+
+func TestShRunTee(t *testing.T) {
+	t.Parallel()
+	t.Run("good: output reaches the writer and the result", func(t *testing.T) {
+		t.Parallel()
+		var sink strings.Builder
+		res, err := cmdx.Sh{}.RunTee(context.Background(), t.TempDir(), "printf out; printf err >&2; exit 2", &sink)
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Code)
+		assert.Equal(t, res.Output, sink.String())
+		assert.Contains(t, res.Output, "out")
+		assert.Contains(t, res.Output, "err")
+	})
+	t.Run("good: the writer sees output before the command ends", func(t *testing.T) {
+		t.Parallel()
+		flag := filepath.Join(t.TempDir(), "seen")
+		w := &flagWriter{path: flag}
+		cmd := "printf first; i=0; while [ ! -f " + flag + " ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; [ -f " + flag + " ]"
+		res, err := cmdx.Sh{}.RunTee(context.Background(), t.TempDir(), cmd, w)
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Code, "the writer did not see output while the command ran")
+	})
+	t.Run("edge: nil writer behaves as Run", func(t *testing.T) {
+		t.Parallel()
+		res, err := cmdx.Sh{}.RunTee(context.Background(), t.TempDir(), "printf hi", nil)
+		require.NoError(t, err)
+		assert.Equal(t, "hi", res.Output)
+	})
+}
+
+// flagWriter creates a file when it receives its first bytes.
+type flagWriter struct{ path string }
+
+func (f *flagWriter) Write(p []byte) (int, error) {
+	if err := os.WriteFile(f.path, p, 0o600); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
