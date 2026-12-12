@@ -136,7 +136,9 @@ theorem amend_add_shared_only (f : String → String) (shared : List Path) (own 
 /-- `Amend` for `scope rm`: the new scope drops the removed prefixes (`removeFrom`). -/
 def removeFrom (own rm : List Path) : List Path := own.filter fun s => !rm.contains s
 
-/-- The branch changed no path under a removed prefix (`git diff --name-only <base>...agent/<id>`). -/
+/-- No changed path lies under a removed prefix. `changed` is the committed diff
+(`git diff --name-only <base>...agent/<id>`) plus the uncommitted and untracked paths of the
+task worktree (`git status --porcelain --untracked-files=all`). -/
 def RemovalSafe (changed rm : List Path) : Prop := ∀ r ∈ rm, ∀ p ∈ changed, ¬ Covers r p
 
 /-- Removing prefixes keeps the claims pairwise clash free: fewer prefixes only drop pairs. -/
