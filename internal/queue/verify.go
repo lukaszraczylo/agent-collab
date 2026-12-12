@@ -24,6 +24,8 @@ const (
 	gateLogSuffix = ".log"
 	gateLogHeader = "== gate %d/%d: %s ==\n"
 	logMode       = 0o600
+	gateReuseNote = "gates reused (green record %s)\n"
+	shortTreeLen  = 8
 
 	regenerateSubject = "chore: regenerate "
 	findingSep        = "\n"
@@ -191,12 +193,18 @@ func contains(list []string, s string) bool {
 }
 
 // gatesOrReuse runs the gates of a landing, or skips them when reuse_green is on and a green
-// record has exactly this tree, base tip and gate list. Mode off neither reads nor writes records.
+// record has exactly this tree, base tip and gate list. Mode off neither reads, writes nor prunes
+// records. A record that cannot be written after passing gates is a warning: the landing goes on.
 // Lean: Collab.Green.reuse_sound, Collab.Green.off_no_io.
 func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config, t registry.Task, baseTip, head string) (*verdict, error) {
 	env := green.GateEnv(green.PhaseLand, t.ID, baseTip, head)
+	l.reused, l.wouldReuse, l.greenWrite = false, "", ""
 	if cfg.ReuseGreen == config.ReuseOff || len(cfg.Gates) == 0 {
 		return l.runGates(ctx, wt, cfg, head, t.ID, env)
+	}
+	if !l.pruned {
+		green.Open(l.commonDir).Prune(time.Now())
+		l.pruned = true
 	}
 	key, err := greenKey(ctx, l.o.Git, wt, head, baseTip, cfg.Gates)
 	if err != nil {
@@ -211,9 +219,8 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 		if l.o.OnReuse != nil {
 			l.o.OnReuse(GateReuse{Task: t.ID, Record: key.Tree})
 		}
-		return nil, nil
+		return nil, l.writeReuseLog(t.ID, key.Tree)
 	}
-	l.wouldReuse = ""
 	if cfg.ReuseGreen == config.ReuseShadow {
 		l.wouldReuse = strconv.FormatBool(found)
 	}
@@ -227,7 +234,10 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 		}
 		return v, nil
 	}
-	return nil, writeGreen(l.commonDir, key, t.ID, head, green.PhaseLand)
+	if werr := writeGreen(l.commonDir, key, t.ID, head, green.PhaseLand); werr != nil {
+		l.greenWrite = capHead(werr.Error(), MaxDetailBytes)
+	}
+	return nil, nil
 }
 
 // greenKey names the green record of the tree at head, built on baseTip.
@@ -282,6 +292,26 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 		}
 	}
 	return nil, nil
+}
+
+// writeReuseLog replaces the gate log of an earlier landing with a note that a record stood in for the gates.
+func (l *lander) writeReuseLog(id, tree string) (err error) {
+	path, f, err := l.openGateLog(id)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, wrap("close "+path, f.Close())) }()
+	if _, werr := fmt.Fprintf(f, gateReuseNote, shortTree(tree)); werr != nil {
+		return fmt.Errorf("write %s: %w", path, werr)
+	}
+	return nil
+}
+
+func shortTree(tree string) string {
+	if len(tree) > shortTreeLen {
+		return tree[:shortTreeLen]
+	}
+	return tree
 }
 
 // gateLogPath is where the output of a task's gates goes.
@@ -465,6 +495,8 @@ func VerifyAhead(ctx context.Context, o VerifyOptions) (res AheadResult, err err
 		return res, err
 	case !ok:
 		return res, ErrNoLanding
+	case !cur.Alive():
+		return res, fmt.Errorf("%w: the marker of task %s is stale, its process %d is gone", ErrNoLanding, cur.Task, cur.PID)
 	case cur.Head == "":
 		return res, ErrNoLandingHead
 	case cur.Task == o.Task.ID:

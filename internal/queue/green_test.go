@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -564,4 +565,129 @@ func TestVerifyAheadKeepsLandingTreeOfTaskNamedAheadX(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, res.Green, res.Detail)
 	assert.DirExists(t, landTree, "verify-ahead of x must not touch the landing tree of task ahead-x")
+}
+
+// lockGreenDir makes the record directory refuse new files.
+func (g *greenEnv) lockGreenDir() {
+	g.t.Helper()
+	if os.Geteuid() == 0 {
+		g.t.Skip("root ignores directory permissions")
+	}
+	dir := filepath.Join(g.common, "collab", "green")
+	require.NoError(g.t, os.MkdirAll(dir, dirMode))
+	require.NoError(g.t, os.Chmod(dir, 0o500))         // #nosec G302 -- test needs an unwritable dir
+	g.t.Cleanup(func() { _ = os.Chmod(dir, dirMode) }) // #nosec G302 -- restore so TempDir can clean up
+}
+
+func TestLandWarnsWhenRecordWriteFails(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"on", "shadow"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			g := newGreenEnv(t, mode, "")
+			g.addTask("a", map[string]string{"a.txt": "a\n"})
+			g.addTask("b", map[string]string{"b.txt": "b\n"})
+			g.queueAt("a", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+			g.queueAt("b", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+			g.lockGreenDir()
+
+			out := g.mustLand()
+
+			require.Len(t, out, 2, "a failed record write must not stop the run")
+			for _, o := range out {
+				assert.Equal(t, registry.StateLanded, o.State, o.Detail)
+			}
+			assert.Contains(t, g.landedFields("a")[queue.FieldGreenWrite], "write green record")
+			assert.Contains(t, g.landedFields("b")[queue.FieldGreenWrite], "write green record")
+		})
+	}
+}
+
+func TestVerifyFailsWhenRecordWriteFails(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	g.addTask("a", map[string]string{"a.txt": "a\n"})
+	g.lockGreenDir()
+
+	_, err := queue.Verify(context.Background(), g.verifyOpts("a", green.PhaseVerify))
+
+	require.ErrorContains(t, err, "write green record")
+}
+
+func TestLandReuseFlagDoesNotLeakToNextTask(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	g.addTask("a", map[string]string{"a.txt": "a\n"})
+	g.addTask("b", map[string]string{"b.txt": "b\n"})
+	require.True(t, g.verify("a").Green)
+	g.queueAt("a", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	g.queueAt("b", time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC))
+
+	g.mustLand()
+
+	assert.Equal(t, gatesReused, g.landedFields("a")[fieldGates])
+	assert.NotContains(t, g.landedFields("b"), fieldGates, "b ran its own gates")
+}
+
+func TestVerifyAheadNeedsALiveLanding(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	a := g.addTask("a", map[string]string{"a.txt": "a\n"})
+	g.addTask("b", map[string]string{"b.txt": "b\n"})
+	dead := exec.Command("true")
+	require.NoError(t, dead.Run())
+	path := queue.CurrentPath(g.common)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), dirMode))
+	data, err := json.Marshal(queue.Current{Task: "a", Phase: queue.PhaseGates, PID: dead.Process.Pid, Head: a.SubmittedSHA, Started: time.Now()})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, fileMode))
+
+	_, err = g.ahead("b")
+
+	require.ErrorIs(t, err, queue.ErrNoLanding)
+	assert.Zero(t, g.runs())
+	g.requireNoLandDirs()
+}
+
+func TestReusedGatesReplaceTheOldGateLog(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	g.addTask("a", map[string]string{"a.txt": "a\n"})
+	res := g.verify("a")
+	require.True(t, res.Green, res.Detail)
+	logPath := filepath.Join(g.common, "collab", "logs", "a.log")
+	require.NoError(t, os.MkdirAll(filepath.Dir(logPath), dirMode))
+	require.NoError(t, os.WriteFile(logPath, []byte("== gate 1/1: old landing ==\nstale\n"), fileMode))
+
+	g.mustLand()
+
+	log, err := os.ReadFile(logPath) // #nosec G304 -- test path under t.TempDir
+	require.NoError(t, err)
+	assert.Equal(t, "gates reused (green record "+res.Key.Tree[:8]+")\n", string(log))
+}
+
+func TestLandPruneOnlyWhenReuseIsOn(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		mode   string
+		pruned bool
+	}{{"off", false}, {"shadow", true}, {"on", true}}
+	for _, tc := range tests {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			g := newGreenEnv(t, tc.mode, "")
+			g.addTask("a", map[string]string{"a.txt": "a\n"})
+			store := green.Open(g.common)
+			key := green.Key{Tree: strings.Repeat("1", 40), BaseTip: strings.Repeat("2", 40), Gates: green.GatesHash([]string{"x"})}
+			require.NoError(t, store.Write(key, green.Record{Task: "old"}))
+			old := time.Now().Add(-green.MaxAge - time.Hour)
+			require.NoError(t, os.Chtimes(filepath.Join(g.common, "collab", "green", key.Tree+"-"+key.BaseTip+"-"+key.Gates), old, old))
+
+			g.mustLand()
+
+			has, err := store.Has(key)
+			require.NoError(t, err)
+			assert.Equal(t, !tc.pruned, has)
+		})
+	}
 }

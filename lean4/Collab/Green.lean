@@ -9,7 +9,9 @@ Model of `internal/green/green.go` (`Store.Has`, `Store.Write`, `Key`) and of th
 the gates passed on that key. `collab land` reuses a record only on exact key equality.
 
 Omitted: the checks, regeneration, the file system (a record is a set member), crashes, and the age
-prune (`Store.Prune` only removes members, so a pruned record can only cost a gate run).
+prune (`Store.Prune` only removes members, so a pruned record can only cost a gate run; `gatesOrReuse` prunes
+only when the mode is not `off`, which `off_no_io` covers by leaving the store unchanged), and the
+failure to write a record in `collab land` (a record that is not written only costs a later gate run).
 Lean theorem names are cited from the Go comments.
 -/
 

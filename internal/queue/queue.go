@@ -12,7 +12,6 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
-	"github.com/lukaszraczylo/agent-collab/internal/green"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -56,6 +55,8 @@ const (
 	FieldGates = "gates"
 	// FieldWouldReuse is "true" or "false" in shadow mode: whether a record matched.
 	FieldWouldReuse = "would_reuse"
+	// FieldGreenWrite carries the error of a green record that could not be written; the landing went on.
+	FieldGreenWrite = "green_write_failed"
 	// FieldBaseTip and FieldPhase describe a verified entry.
 	FieldBaseTip = "base_tip"
 	FieldPhase   = "phase"
@@ -133,9 +134,13 @@ type lander struct {
 	mark      *marker
 	// wouldReuse is "true" or "false" once shadow mode compared the record store; "" otherwise.
 	wouldReuse string
+	// greenWrite is the error text of a green record write that failed after the gates passed.
+	greenWrite string
 	o          Options
 	// reused is set when a green record replaced the gates of this task.
 	reused bool
+	// pruned is set once the run has pruned the green records.
+	pruned bool
 }
 
 // Land processes every queued task in queue order, including tasks submitted during the run,
@@ -164,7 +169,6 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, err
 	}
-	green.Open(repo.CommonDir).Prune(time.Now())
 	l := &lander{o: o, commonDir: repo.CommonDir}
 	l.mark = l.newMarker()
 	defer func() {
@@ -506,6 +510,9 @@ func (l *lander) completeLanding(ctx context.Context, t registry.Task, baseBefor
 	}
 	if l.wouldReuse != "" {
 		fields[FieldWouldReuse] = l.wouldReuse
+	}
+	if l.greenWrite != "" {
+		fields[FieldGreenWrite] = l.greenWrite
 	}
 	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
