@@ -2,7 +2,9 @@ package task_test
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,11 +13,22 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
+const retryPause = 10 * time.Millisecond
+
 func TestUnsubmit(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t, baseConfig)
+	// A forked child can hold the lock descriptor for a moment after an unlock, so an idle
+	// repository may report busy briefly; retry until the lock is free.
 	unsubmit := func(id string) (registry.Task, error) {
-		return task.Unsubmit(context.Background(), f.Deps, f.Dir, id)
+		deadline := time.Now().Add(lockWait)
+		for {
+			got, err := task.Unsubmit(context.Background(), f.Deps, f.Dir, id)
+			if !errors.Is(err, task.ErrLandRunning) || time.Now().After(deadline) {
+				return got, err
+			}
+			time.Sleep(retryPause)
+		}
 	}
 	queue := func(id string) {
 		t.Helper()
@@ -57,7 +70,7 @@ func TestUnsubmit(t *testing.T) {
 		unlock, err := registry.NewFS(f.Common).LandLock(context.Background(), false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, unlock()) })
-		_, err = unsubmit("busy")
+		_, err = task.Unsubmit(context.Background(), f.Deps, f.Dir, "busy")
 		require.ErrorIs(t, err, task.ErrLandRunning)
 		assert.Equal(t, registry.StateQueued, f.get(t, "busy").State)
 	})
