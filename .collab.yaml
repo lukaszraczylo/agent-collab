@@ -3,3 +3,6 @@ gates:
   - make check
 ratchet:
   - deadcode -test ./...
+shared:
+  - internal/cli/cli.go
+  - internal/cli/help.go

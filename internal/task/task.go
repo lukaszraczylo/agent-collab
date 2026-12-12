@@ -17,9 +17,11 @@ import (
 
 // Journal events written by this package.
 const (
-	EventStarted   = "started"
-	EventSubmitted = "submitted"
-	EventAbandoned = "abandoned"
+	EventStarted      = "started"
+	EventSubmitted    = "submitted"
+	EventAbandoned    = "abandoned"
+	EventScopeChanged = "scope-changed"
+	EventUnsubmitted  = "unsubmitted"
 )
 
 // Journal field names written by this package.

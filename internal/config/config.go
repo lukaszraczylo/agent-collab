@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"go.yaml.in/yaml/v4"
 
@@ -32,6 +33,16 @@ const (
 	missingInRefAlt = "exists on disk, but not in"
 )
 
+// ReuseMode says whether land may skip the gates for a tree that already has a green record.
+type ReuseMode string
+
+// Reuse modes. ReuseShadow runs the gates and only journals whether a record would have matched.
+const (
+	ReuseOff    ReuseMode = "off"
+	ReuseShadow ReuseMode = "shadow"
+	ReuseOn     ReuseMode = "on"
+)
+
 // ErrNotEnabled means the repository has no .collab.yaml.
 var ErrNotEnabled = errors.New("collab is not enabled: no " + FileName)
 
@@ -43,13 +54,17 @@ type Generated struct {
 
 // Config is the parsed .collab.yaml.
 type Config struct {
-	Base      string      `yaml:"base"`
-	Gates     []string    `yaml:"gates"`
-	Shared    []string    `yaml:"shared"`
-	Generated []Generated `yaml:"generated"`
-	Ratchet   []string    `yaml:"ratchet"`
-	Keep      []string    `yaml:"keep"`   // ignored paths that cleanup moves aside instead of deleting
-	Strict    bool        `yaml:"strict"` // base checkout is integration-only even with no live task
+	Base         string        `yaml:"base"`
+	ReuseGreen   ReuseMode     `yaml:"reuse_green"`
+	Gates        []string      `yaml:"gates"`
+	Shared       []string      `yaml:"shared"`
+	Generated    []Generated   `yaml:"generated"`
+	Ratchet      []string      `yaml:"ratchet"`
+	Keep         []string      `yaml:"keep"`      // ignored paths that cleanup moves aside instead of deleting
+	Artifacts    []string      `yaml:"artifacts"` // paths kept from the landing tree of a rejected task
+	GateTimeout  time.Duration `yaml:"gate_timeout"`
+	Strict       bool          `yaml:"strict"`        // base checkout is integration-only even with no live task
+	RequireGreen bool          `yaml:"require_green"` // submit needs a green record for the head and base tip
 }
 
 // Parse decodes and validates config data. An empty document yields the defaults.
@@ -73,12 +88,21 @@ func Parse(data []byte) (*Config, error) {
 		}
 		c.Shared[i] = n
 	}
-	for i, s := range c.Keep {
-		n, err := scope.Normalize(s)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s: keep[%d]: %w", FileName, i, err)
-		}
-		c.Keep[i] = n
+	if err := normalizeAll("keep", c.Keep); err != nil {
+		return nil, err
+	}
+	if err := normalizeAll("artifacts", c.Artifacts); err != nil {
+		return nil, err
+	}
+	switch c.ReuseGreen {
+	case "":
+		c.ReuseGreen = ReuseOff
+	case ReuseOff, ReuseShadow, ReuseOn:
+	default:
+		return nil, fmt.Errorf("parse %s: reuse_green: want off, shadow or on, got %q", FileName, c.ReuseGreen)
+	}
+	if c.GateTimeout < 0 {
+		return nil, fmt.Errorf("parse %s: gate_timeout: want a positive duration, got %s", FileName, c.GateTimeout)
 	}
 	for i := range c.Generated {
 		g := &c.Generated[i]
@@ -94,18 +118,37 @@ func Parse(data []byte) (*Config, error) {
 	return c, nil
 }
 
-// strictTypeError names the strict key when its value is not a boolean, so the error is not a bare type mismatch.
+// normalizeAll normalises each path of the named list in place.
+func normalizeAll(key string, paths []string) error {
+	for i, p := range paths {
+		n, err := scope.Normalize(p)
+		if err != nil {
+			return fmt.Errorf("parse %s: %s[%d]: %w", FileName, key, i, err)
+		}
+		paths[i] = n
+	}
+	return nil
+}
+
+// strictTypeError names the strict or gate_timeout key when its value has the wrong type, so the
+// error is not a bare type mismatch.
 func strictTypeError(data []byte) error {
 	var doc struct {
-		Strict yaml.Node `yaml:"strict"`
+		Strict      yaml.Node `yaml:"strict"`
+		GateTimeout yaml.Node `yaml:"gate_timeout"`
 	}
-	if yaml.Unmarshal(data, &doc) != nil || doc.Strict.IsZero() {
+	if yaml.Unmarshal(data, &doc) != nil {
 		return nil
 	}
-	if doc.Strict.Tag == tagBool || doc.Strict.Tag == tagNull {
-		return nil
+	if !doc.Strict.IsZero() && doc.Strict.Tag != tagBool && doc.Strict.Tag != tagNull {
+		return fmt.Errorf("parse %s: strict: want true or false, got %q", FileName, doc.Strict.Value)
 	}
-	return fmt.Errorf("parse %s: strict: want true or false, got %q", FileName, doc.Strict.Value)
+	if g := doc.GateTimeout; !g.IsZero() && g.Tag != tagNull && g.Value != "0" {
+		if _, err := time.ParseDuration(g.Value); err != nil {
+			return fmt.Errorf("parse %s: gate_timeout: want a duration such as 45m, got %q", FileName, g.Value)
+		}
+	}
+	return nil
 }
 
 // LoadFile reads dir/.collab.yaml, or returns ErrNotEnabled when it is missing.
