@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,6 +104,57 @@ func TestRemove(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "built\n", string(got))
 		assert.NoDirExists(t, tk.Worktree)
+	})
+
+	t.Run("good landed branch is removed while the main checkout is on another branch", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := readyTask(t, f, "a")
+		f.Run("switch", "-c", "other")
+		f.Run("branch", "-f", tk.Base, tk.Branch)
+		_, rm, err := remove(f, "a", false)
+		require.NoError(t, err)
+		assert.Equal(t, task.Removal{Worktree: tk.Worktree, Branch: tk.Branch}, rm)
+		assert.NoDirExists(t, tk.Worktree)
+		assert.False(t, f.branchExists(tk.Branch))
+	})
+
+	t.Run("bad ignored files outside keep are refused before any change", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, keepConfig)
+		tk := f.start(t, "a", "pkg/a")
+		require.NoError(t, os.WriteFile(filepath.Join(f.Common, "info", "exclude"), []byte("tmp/\n"), fileMode))
+		for _, rel := range []string{"bin/tool", "tmp/cache.txt"} {
+			require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(tk.Worktree, rel)), dirMode))
+			require.NoError(t, os.WriteFile(filepath.Join(tk.Worktree, rel), []byte("x\n"), fileMode))
+		}
+		_, _, err := remove(f, "a", false)
+		require.ErrorIs(t, err, task.ErrIgnored)
+		assert.Contains(t, err.Error(), "tmp/")
+		assert.NotContains(t, err.Error(), "bin/tool")
+		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
+		assert.FileExists(t, filepath.Join(tk.Worktree, "bin", "tool"))
+		assert.NoDirExists(t, filepath.Join(f.Common, "collab", "kept"))
+
+		_, rm, err := remove(f, "a", true)
+		require.NoError(t, err)
+		assert.Equal(t, tk.Worktree, rm.Worktree)
+		assert.NoDirExists(t, tk.Worktree)
+	})
+
+	t.Run("bad the list of ignored files is capped", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		require.NoError(t, os.WriteFile(filepath.Join(f.Common, "info", "exclude"), []byte("*.log\n"), fileMode))
+		const total = 25
+		for i := range total {
+			name := filepath.Join(tk.Worktree, "f"+strconv.Itoa(i)+".log")
+			require.NoError(t, os.WriteFile(name, []byte("x\n"), fileMode))
+		}
+		_, _, err := remove(f, "a", false)
+		require.ErrorIs(t, err, task.ErrIgnored)
+		assert.Contains(t, err.Error(), "and 5 more")
 	})
 
 	t.Run("bad landed task cannot be removed", func(t *testing.T) {

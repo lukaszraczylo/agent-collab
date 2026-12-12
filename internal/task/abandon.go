@@ -22,7 +22,11 @@ const (
 	ignoredMarker = "!! "
 	dirSuffix     = "/"
 	keptDirMode   = 0o750
+	maxIgnored    = 20
 )
+
+// ErrIgnored means the worktree holds ignored files that removal would delete.
+var ErrIgnored = errors.New("worktree has ignored files that no keep prefix covers")
 
 // ErrUnlanded means the task branch holds commits that are not on the base branch.
 var ErrUnlanded = errors.New("task branch has commits that are not on the base branch")
@@ -98,7 +102,7 @@ func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry
 	}
 	// Check first, so a refusal leaves the task live and a rerun with discard still works.
 	if !discard {
-		if err := d.checkRemovable(ctx, repo.CommonDir, t); err != nil {
+		if err := d.checkRemovable(ctx, dir, repo.CommonDir, t); err != nil {
 			return t, Removal{}, err
 		}
 	}
@@ -111,13 +115,16 @@ func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry
 	return t, rm, err
 }
 
-func (d Deps) checkRemovable(ctx context.Context, commonDir string, t registry.Task) error {
+func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t registry.Task) error {
 	if err := requireBase(t); err != nil {
 		return err
 	}
 	if worktreeExists(t.Worktree) {
 		if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
 			return fmt.Errorf("%w; commit it, or pass --discard to drop it", err)
+		}
+		if err := d.checkIgnored(ctx, dir, t); err != nil {
+			return err
 		}
 	}
 	if !d.branchExists(ctx, commonDir, t.Branch) {
@@ -135,6 +142,64 @@ func (d Deps) checkRemovable(ctx context.Context, commonDir string, t registry.T
 		return fmt.Errorf("%w: %d commit(s) on %s; land them, or pass --discard to drop them", ErrUnlanded, n, t.Branch)
 	}
 	return nil
+}
+
+// checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.
+func (d Deps) checkIgnored(ctx context.Context, dir string, t registry.Task) error {
+	var keep []string
+	cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
+	switch {
+	case errors.Is(err, config.ErrNotEnabled):
+	case err != nil:
+		return err
+	default:
+		keep = cfg.Keep
+	}
+	lost, err := d.uncoveredIgnored(ctx, t.Worktree, keep)
+	if err != nil {
+		return fmt.Errorf("list ignored files: %w", err)
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d would be deleted:", len(lost))
+	for _, p := range lost[:min(len(lost), maxIgnored)] {
+		b.WriteString("\n  " + p)
+	}
+	if more := len(lost) - maxIgnored; more > 0 {
+		fmt.Fprintf(&b, "\n  and %d more", more)
+	}
+	b.WriteString("\npass --discard to drop them")
+	return fmt.Errorf("%w: %s", ErrIgnored, b.String())
+}
+
+// uncoveredIgnored lists the ignored entries of wt that removal would delete, because no keep prefix covers them.
+func (d Deps) uncoveredIgnored(ctx context.Context, wt string, keep []string) ([]string, error) {
+	ignored, err := d.ignoredPaths(ctx, wt)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, p := range ignored {
+		rel := strings.TrimSuffix(p, dirSuffix)
+		switch {
+		case covered(keep, rel):
+		case rel != p && hasKeepUnder(keep, rel):
+			files, err := d.ignoredPaths(ctx, wt, rel)
+			if err != nil {
+				return nil, err
+			}
+			for _, f := range files {
+				if !covered(keep, f) {
+					out = append(out, f)
+				}
+			}
+		default:
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 // branchExists treats any rev-parse failure as a missing branch; the delete reports a real git fault.
@@ -166,11 +231,8 @@ func (d Deps) removeTask(ctx context.Context, dir, commonDir string, t registry.
 		rm.Worktree = t.Worktree
 	}
 	if d.branchExists(ctx, commonDir, t.Branch) {
-		flag := "-d"
-		if discard {
-			flag = "-D"
-		}
-		if _, err := d.Git.Run(ctx, commonDir, "branch", flag, "--", t.Branch); err != nil {
+		// checkRemovable judged the branch against the base; git branch -d would judge it against HEAD.
+		if _, err := d.Git.Run(ctx, commonDir, "branch", "-D", "--", t.Branch); err != nil {
 			return rm, fmt.Errorf("delete branch %s: %w", t.Branch, err)
 		}
 		rm.Branch = t.Branch
