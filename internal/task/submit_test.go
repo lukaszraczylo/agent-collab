@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/green"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/scope"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
@@ -333,4 +335,93 @@ func TestAbandon(t *testing.T) {
 		_, err := task.Abandon(context.Background(), f.Deps, f.Dir, "")
 		require.ErrorIs(t, err, registry.ErrInvalidID)
 	})
+}
+
+const requireGreenConfig = baseConfig + "require_green: true\ngates:\n  - 'true'\n"
+
+// greenKeyFor returns the key of the green record that `collab verify` writes for the task tip.
+func greenKeyFor(t *testing.T, f *fixture, tk registry.Task, gates []string) green.Key {
+	t.Helper()
+	return green.Key{
+		Tree:    f.RunIn(tk.Worktree, "rev-parse", "HEAD^{tree}"),
+		BaseTip: f.RunIn(f.Dir, "rev-parse", "refs/heads/"+tk.Base),
+		Gates:   green.GatesHash(gates),
+	}
+}
+
+func TestSubmitRequireGreen(t *testing.T) {
+	t.Parallel()
+	gates := []string{"true"}
+	tests := []struct {
+		// record decides which record the test writes before it submits; nil writes none.
+		record  func(t *testing.T, f *fixture, tk registry.Task) green.Key
+		name    string
+		wantErr string
+	}{
+		{name: "bad: no record", wantErr: "collab verify"},
+		{
+			name: "good: record for the head, base tip and gates",
+			record: func(t *testing.T, f *fixture, tk registry.Task) green.Key {
+				return greenKeyFor(t, f, tk, gates)
+			},
+		},
+		{
+			name: "bad: record for another tree",
+			record: func(t *testing.T, f *fixture, tk registry.Task) green.Key {
+				k := greenKeyFor(t, f, tk, gates)
+				k.Tree = strings.Repeat("a", 40)
+				return k
+			},
+			wantErr: "collab verify",
+		},
+		{
+			name: "bad: record for another base tip",
+			record: func(t *testing.T, f *fixture, tk registry.Task) green.Key {
+				k := greenKeyFor(t, f, tk, gates)
+				k.BaseTip = strings.Repeat("a", 40)
+				return k
+			},
+			wantErr: "collab verify",
+		},
+		{
+			name: "bad: record for another gate list",
+			record: func(t *testing.T, f *fixture, tk registry.Task) green.Key {
+				return greenKeyFor(t, f, tk, []string{"make e2e"})
+			},
+			wantErr: "collab verify",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, requireGreenConfig)
+			tk := readyTask(t, f, "a")
+			if tc.record != nil {
+				require.NoError(t, green.Open(f.Common).Write(tc.record(t, f, tk), green.Record{Task: "a", Phase: green.PhaseVerify}))
+			}
+
+			got, err := submit(f, tk.Worktree, task.SubmitInput{})
+
+			if tc.wantErr != "" {
+				require.ErrorIs(t, err, task.ErrNotGreen)
+				assert.Contains(t, err.Error(), tc.wantErr)
+				assert.Equal(t, registry.StateActive, f.get(t, "a").State, "a refused submit queues nothing")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, registry.StateQueued, got.State)
+		})
+	}
+}
+
+func TestSubmitWithoutRequireGreenIgnoresRecords(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig+"gates:\n  - 'true'\n")
+	tk := readyTask(t, f, "a")
+
+	got, err := submit(f, tk.Worktree, task.SubmitInput{})
+
+	require.NoError(t, err)
+	assert.Equal(t, registry.StateQueued, got.State)
+	assert.NoDirExists(t, filepath.Join(f.Common, "collab", "green"))
 }

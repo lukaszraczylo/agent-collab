@@ -2,16 +2,22 @@ package task
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/green"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
 const minSupersedeCommit = 7
+
+// ErrNotGreen means require_green is set and no green record matches the head.
+var ErrNotGreen = errors.New("no green record for this head")
 
 var supersedeCommit = regexp.MustCompile(`^[0-9a-fA-F]{` + fmt.Sprint(minSupersedeCommit) + `,}$`)
 
@@ -48,6 +54,11 @@ func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.T
 		if err != nil {
 			return err
 		}
+		if cfg.RequireGreen {
+			if err := d.requireGreen(ctx, t, cfg, sha); err != nil {
+				return err
+			}
+		}
 		out, err = d.queue(t, sha, supersedes)
 		return err
 	})
@@ -82,6 +93,31 @@ func (d Deps) verifyReady(ctx context.Context, t registry.Task, cfg *config.Conf
 		return "", fmt.Errorf("resolve %s: %w", t.Branch, err)
 	}
 	return sha, nil
+}
+
+// requireGreen refuses a head that has no green record for the current base tip and gate list.
+func (d Deps) requireGreen(ctx context.Context, t registry.Task, cfg *config.Config, sha string) error {
+	repo, err := gitx.Discover(ctx, d.Git, t.Worktree)
+	if err != nil {
+		return fmt.Errorf("locate clone: %w", err)
+	}
+	tree, err := d.Git.Run(ctx, t.Worktree, "rev-parse", "--verify", sha+"^{tree}")
+	if err != nil {
+		return fmt.Errorf("resolve tree of %s: %w", sha, err)
+	}
+	baseTip, err := d.Git.Run(ctx, t.Worktree, "rev-parse", "--verify", branchPrefix+t.Base)
+	if err != nil {
+		return fmt.Errorf("resolve base %s: %w", t.Base, err)
+	}
+	found, err := green.Open(repo.CommonDir).Has(green.Key{Tree: tree, BaseTip: baseTip, Gates: green.GatesHash(cfg.Gates)})
+	if err != nil {
+		return fmt.Errorf("look up green record: %w", err)
+	}
+	if !found {
+		return fmt.Errorf("%w: require_green is set and %s has no record on %s; run collab sync, then collab verify",
+			ErrNotGreen, t.Branch, t.Base)
+	}
+	return nil
 }
 
 func (d Deps) requireCommits(ctx context.Context, t registry.Task, base string) error {
