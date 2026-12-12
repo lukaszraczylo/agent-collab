@@ -112,6 +112,7 @@ func commands() map[string]handler {
 		"submit":       (*app).submitCmd,
 		"sync":         (*app).syncCmd,
 		"abandon":      (*app).abandonCmd,
+		"scope":        (*app).scopeCmd,
 		"land":         (*app).landCmd,
 		"status":       (*app).statusCmd,
 		"radar":        (*app).radarCmd,
@@ -132,6 +133,8 @@ Commands:
                           queue the task for landing
   sync [<id>]             rebase the task onto the base branch
   abandon <id>            release the scope of a task
+  scope add|rm <id> <prefix>...
+                          widen or narrow the scope of a live task
   land [--wait]           land the queued tasks on the base branch
   status [--json] [--all] list tasks and the queue
   radar [--quiet]         list conflicts between live tasks

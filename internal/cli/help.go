@@ -65,6 +65,15 @@ func commandDocs() map[string]commandDoc {
 				"The worktree and the branch stay on disk; `collab doctor` prints the commands that remove them.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
+		"scope": {
+			synopsis: "add|rm <id> <prefix>...", flagged: true,
+			about: "Changes the scope of a task that has not been submitted, or that came back as conflict or rejected. " +
+				"`add` claims more prefixes and refuses one that another live task holds; a prefix under a shared path never clashes. " +
+				"`rm` drops prefixes and refuses one that covers a path the task branch already changes, and refuses to drop the last prefix. " +
+				"A queued task is refused: run `collab unsubmit` first, or wait for the landing. " +
+				"The hooks read the new scope on their next call.",
+			exits: []exitText{exitOKText, {text: "error, for example a prefix that another live task holds", code: ExitError}},
+		},
 		"land": {
 			synopsis: "[--wait]", flagged: true,
 			about: "Lands every queued task on the base branch in queue order. " +
