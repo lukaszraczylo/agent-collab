@@ -6,7 +6,8 @@ import Mathlib
 Model of `internal/green/green.go` (`Store.Has`, `Store.Write`, `Key`) and of the landing decision in
 `internal/queue/queue.go` (`prepare`) and `internal/queue/verify.go` (`gatesOrReuse`, `writeGreen`, `greenKey`,
 `Verify`, `VerifyAhead`). A record is a file named by a key `(tree, baseTip, gates)`, written only after
-the gates passed on that key. `collab land` reuses a record only on exact key equality.
+the gates passed on that key. `Verify` runs them in a clean detached checkout of HEAD, so ignored files of
+the task worktree cannot make a gate pass that the committed tree would fail. `collab land` reuses a record only on exact key equality.
 
 Omitted: the checks, regeneration, the file system (a record is a set member), crashes, and the age
 prune (`Store.Prune` only removes members, so a pruned record can only cost a gate run; `gatesOrReuse` prunes

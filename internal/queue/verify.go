@@ -386,9 +386,10 @@ var (
 
 const (
 	// The underscore cannot start a task id, so these trees never clash with a landing tree.
-	aheadTreePrefix = "_ahead-"
-	detailConflict  = "conflicts with the landing in progress"
-	refsHeads       = "refs/heads/"
+	aheadTreePrefix  = "_ahead-"
+	verifyTreePrefix = "_verify-"
+	detailConflict   = "conflicts with the landing in progress"
+	refsHeads        = "refs/heads/"
 )
 
 // VerifyOptions configures Verify and VerifyAhead.
@@ -400,7 +401,7 @@ type VerifyOptions struct {
 	Cfg *config.Config
 	// OnGate is called as each gate starts.
 	OnGate func(GateStart)
-	// Dir is the worktree that Verify checks; VerifyAhead builds its own.
+	// Dir is the worktree whose HEAD Verify checks, in a checkout of its own; VerifyAhead builds its own.
 	Dir       string
 	CommonDir string
 	// BaseTip is the base branch tip that Dir is built on; VerifyAhead uses the landing head instead.
@@ -427,11 +428,54 @@ type AheadResult struct {
 	Conflict bool
 }
 
-// Verify runs the checks and gates of a landing on the worktree Dir, and writes a green record on
-// success. A failed check or gate is a result, not an error.
-func Verify(ctx context.Context, o VerifyOptions) (VerifyResult, error) {
+// Verify runs the checks and gates of a landing on a clean, detached checkout of the HEAD of the
+// worktree Dir, and writes a green record on success. The checkout is removed afterwards. Ignored
+// files of Dir are absent there, so a record never rests on files that the commit does not hold.
+// A failed check or gate is a result, not an error.
+// Lean: Collab.Green.record_sound.
+func Verify(ctx context.Context, o VerifyOptions) (res VerifyResult, err error) {
 	l := verifier(o)
-	return l.verifyAt(ctx, o, o.Dir, o.BaseTip)
+	head, err := l.git(ctx, o.Dir, "rev-parse", headRef)
+	if err != nil {
+		return VerifyResult{}, fmt.Errorf("resolve head: %w", err)
+	}
+	wt, err := l.addVerifyTree(ctx, o.Task, head)
+	if wt != "" {
+		defer func() {
+			if rerr := l.removeLandTree(context.WithoutCancel(ctx), wt); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}()
+	}
+	if err != nil {
+		return VerifyResult{}, err
+	}
+	return l.verifyAt(ctx, o, wt, o.BaseTip)
+}
+
+// addVerifyTree creates the throwaway worktree of head. A non-empty path must be removed even when
+// the error is set.
+func (l *lander) addVerifyTree(ctx context.Context, t registry.Task, head string) (string, error) {
+	if err := registry.ValidID(t.ID); err != nil {
+		return "", err
+	}
+	return l.addDetachedTree(ctx, verifyTreePrefix+t.ID, head)
+}
+
+// addDetachedTree creates a detached worktree named name under the landing root, replacing a stale one.
+func (l *lander) addDetachedTree(ctx context.Context, name, rev string) (string, error) {
+	root, err := EnsureLandRoot(ctx, l.o.Git, l.commonDir)
+	if err != nil {
+		return "", err
+	}
+	wt := filepath.Join(root, name)
+	if err = l.removeLandTree(ctx, wt); err != nil {
+		return "", fmt.Errorf("clear stale worktree %s: %w", name, err)
+	}
+	if _, err = l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, rev); err != nil {
+		return wt, fmt.Errorf("add worktree %s: %w", name, err)
+	}
+	return wt, nil
 }
 
 func verifier(o VerifyOptions) *lander {
@@ -548,16 +592,9 @@ func (l *lander) addAheadTree(ctx context.Context, t registry.Task) (wt, mergeBa
 	if mergeBase, err = l.git(ctx, l.commonDir, "merge-base", tip, baseTip); err != nil {
 		return "", "", fmt.Errorf("find merge base of %s and %s: %w", t.Branch, t.Base, err)
 	}
-	root, err := EnsureLandRoot(ctx, l.o.Git, l.commonDir)
+	wt, err = l.addDetachedTree(ctx, aheadTreePrefix+t.ID, tip)
 	if err != nil {
-		return "", "", err
-	}
-	wt = filepath.Join(root, aheadTreePrefix+t.ID)
-	if err = l.removeLandTree(ctx, wt); err != nil {
-		return "", "", fmt.Errorf("clear stale ahead worktree: %w", err)
-	}
-	if _, err = l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, tip); err != nil {
-		return wt, "", fmt.Errorf("add ahead worktree: %w", err)
+		return wt, "", err
 	}
 	return wt, mergeBase, nil
 }

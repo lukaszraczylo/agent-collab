@@ -691,3 +691,32 @@ func TestLandPruneOnlyWhenReuseIsOn(t *testing.T) {
 		})
 	}
 }
+func TestVerifyIgnoresFilesOnlyTheTaskWorktreeHas(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "test -f .env")
+	a := g.addTask("a", map[string]string{".gitignore": ".env\n", "a.txt": "a\n"})
+	require.NoError(t, os.WriteFile(filepath.Join(a.Worktree, ".env"), []byte("k=v\n"), fileMode))
+	require.Empty(t, g.git(a.Worktree, "status", "--porcelain", "--untracked-files=all"), "the file is ignored")
+
+	res := g.verify("a")
+
+	assert.False(t, res.Green, "the gate must run on a clean checkout of the head")
+	assert.Empty(t, g.records())
+	assert.Empty(t, g.events(green.EventVerified))
+	g.requireNoLandDirs()
+}
+
+func TestVerifyRemovesItsTreeWhenCancelled(t *testing.T) {
+	t.Parallel()
+	g := newGreenEnv(t, "on", "")
+	g.addTask("a", map[string]string{"a.txt": "a\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	o := g.verifyOpts("a", green.PhaseVerify)
+	o.OnGate = func(queue.GateStart) { cancel() }
+
+	_, err := queue.Verify(ctx, o)
+
+	require.Error(t, err)
+	assert.Empty(t, g.records())
+	g.requireNoLandDirs()
+}
