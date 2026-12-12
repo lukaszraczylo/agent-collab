@@ -77,6 +77,12 @@ func commandDocs() map[string]commandDoc {
 				"The hooks read the new scope on their next call.",
 			exits: []exitText{exitOKText, {text: "error, for example a prefix that another live task holds", code: ExitError}},
 		},
+		"unsubmit": {
+			synopsis: "<id>", flagged: true,
+			about: "Takes a queued task out of the landing queue and makes it active again. " +
+				"Submit it again to queue it at the back. It refuses while a land run works.",
+			exits: []exitText{exitOKText, exitErrorText},
+		},
 		"land": {
 			synopsis: "[--wait]", flagged: true,
 			about: "Lands every queued task on the base branch in queue order. " +

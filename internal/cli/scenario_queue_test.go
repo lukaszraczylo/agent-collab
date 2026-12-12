@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -81,4 +82,49 @@ func TestScenarioStatusStaleLandingMarker(t *testing.T) {
 	assert.Contains(t, r.out, "stale landing marker: a, gates")
 	assert.NotContains(t, r.out, "landing: a")
 	assert.Equal(t, cli.ExitOK, r.code)
+}
+
+func TestScenarioUnsubmitThenSubmitMovesToBack(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wtA := h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.submitWork("b", "pkg/b", map[string]string{"pkg/b/x.txt": "x\n"})
+
+	r := h.mustOK(h.base("unsubmit", "a"))
+	assert.Contains(t, r.out, "a: unsubmitted")
+	st := h.mustOK(h.base("status"))
+	assert.Regexp(t, `(?m)^a\s+active\s`, st.out)
+	assert.NotContains(t, st.out, "1. a")
+	h.mustOK(h.cli(wtA, "", "submit"))
+	st = h.mustOK(h.base("status"))
+	assert.Contains(t, st.out, "1. b")
+	assert.Contains(t, st.out, "2. a")
+
+	land := h.mustOK(h.base("land"))
+
+	assert.Less(t, strings.Index(land.out, "b: landed"), strings.Index(land.out, "a: landed"), land.out)
+	var started []string
+	for _, e := range h.journal() {
+		if e.Event == queue.EventLandingStarted {
+			started = append(started, e.Task)
+		}
+	}
+	assert.Equal(t, []string{"b", "a"}, started)
+}
+
+func TestScenarioUnsubmitRefusals(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.start("act", "pkg/act")
+
+	t.Run("active task", func(t *testing.T) {
+		r := h.base("unsubmit", "act")
+		assert.Equal(t, cli.ExitError, r.code)
+		assert.Contains(t, r.err, "only a queued task")
+	})
+	t.Run("missing id", func(t *testing.T) {
+		r := h.base("unsubmit")
+		assert.NotEqual(t, cli.ExitOK, r.code)
+		assert.Contains(t, r.err, "exactly one task id")
+	})
 }

@@ -113,6 +113,7 @@ func commands() map[string]handler {
 		"sync":         (*app).syncCmd,
 		"abandon":      (*app).abandonCmd,
 		"scope":        (*app).scopeCmd,
+		"unsubmit":     (*app).unsubmitCmd,
 		"land":         (*app).landCmd,
 		"status":       (*app).statusCmd,
 		"radar":        (*app).radarCmd,
@@ -136,6 +137,7 @@ Commands:
                           release the scope of a task; --remove deletes its worktree and branch
   scope add|rm <id> <prefix>...
                           widen or narrow the scope of a live task
+  unsubmit <id>           take a queued task out of the queue
   land [--wait]           land the queued tasks on the base branch
   status [--json] [--all] list tasks and the queue
   radar [--quiet]         list conflicts between live tasks
