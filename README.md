@@ -513,8 +513,8 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 | `landing-interrupted` | A queued task whose landing moved the base but never recorded `landed`. See [Recovery](#recovery). | `collab land` |
 | `unjournalled-commit` | A commit reached the base branch outside `collab land`. See [Reported, not prevented](#reported-not-prevented). | ``inspect with `git show <sha>`; the commit skipped the landing checks`` |
 | `hook-inactive` | The `pre-commit` hook file is missing, not executable, or does not contain `collab check-commit`. See [docs/hooks.md](docs/hooks.md#check-that-the-hook-is-active). | `see docs/hooks.md` |
-| `land-leftover` | A directory under the landing root is left by a landing, or a directory under the old root `<git common dir>/collab/land/`. See [Where state lives](#where-state-lives). | `rm -rf '<dir>' && git worktree prune` |
-| `ratchet-leftover` | A directory named `ratchet-*` under the landing root is left by a ratchet run, or a directory under `<git common dir>/collab/ratchet/` other than `cache`. | `rm -rf '<dir>' && git worktree prune` |
+| `land-leftover` | A directory under the landing root is left by a landing or a verify run, or a directory under the old root `<git common dir>/collab/land/`. A tree that a live collab process holds is not reported. See [Where state lives](#where-state-lives). | `rm -rf '<dir>' '<dir>.lock' && git worktree prune` |
+| `ratchet-leftover` | A directory named `_ratchet-*` under the landing root is left by a ratchet run, or a directory under `<git common dir>/collab/ratchet/` other than `cache`. | `rm -rf '<dir>' '<dir>.lock' && git worktree prune` |
 | `ratchet-cache` | The ratchet cache holds more than 50 files. | `rm -rf '<dir>'` |
 | `idle-task` | A live task has no commit and is older than 24 hours. | `collab abandon <id>` |
 
@@ -723,7 +723,9 @@ The temporary landing worktrees and the ratchet base trees live outside the git 
 - In a normal clone, the landing root is `<repo>/.worktrees/.land/`.
 - In a bare layout, the landing root is `<git common dir>/trees/.land/`.
 
-A landing worktree is `<landing root>/<id>`. A ratchet base tree is `<landing root>/ratchet-<sha>-<suffix>`. `collab doctor` scans the landing root, the old root `<git common dir>/collab/land/` and `<git common dir>/collab/ratchet/`.
+A landing worktree is `<landing root>/<id>`. A `collab verify` worktree is `<landing root>/_verify-<id>`, and a `collab verify --ahead` worktree is `<landing root>/_ahead-<id>`. A ratchet base tree is `<landing root>/_ratchet-<sha>-<suffix>`. `collab doctor` scans the landing root, the old root `<git common dir>/collab/land/` and `<git common dir>/collab/ratchet/`.
+
+The process that uses a tree holds a lock on the file `<tree>.lock` beside it. The lock ends with the process, also after a crash. `collab doctor` does not report a tree whose lock a live process holds, so a landing in progress never shows as a leftover.
 
 `collab status` reads `landing.json`. While a run works, it prints a line after the task table, and it shows the state `landing` for the task in progress:
 

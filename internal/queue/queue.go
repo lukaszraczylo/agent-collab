@@ -133,6 +133,8 @@ type lander struct {
 	base      string
 	running   string // id of the task being landed, for the land-failed entry
 	mark      *marker
+	// holds releases the tree locks of this run, by tree path.
+	holds map[string]func() error
 	// wouldReuse is "true" or "false" once shadow mode compared the record store; "" otherwise.
 	wouldReuse string
 	// greenWrite is the error text of a green record write that failed after the gates passed.
@@ -400,14 +402,16 @@ func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Confi
 		return nil, "", err
 	}
 	wt, err := l.addLandTree(ctx, t)
+	if wt != "" {
+		defer func() {
+			if rerr := l.removeLandTree(context.WithoutCancel(ctx), wt); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}()
+	}
 	if err != nil {
 		return nil, "", err
 	}
-	defer func() {
-		if rerr := l.removeLandTree(context.WithoutCancel(ctx), wt); rerr != nil {
-			err = errors.Join(err, rerr)
-		}
-	}()
 	v, head, err = l.prepare(ctx, wt, t, cfg, baseTip)
 	if err == nil && v != nil && v.event == EventRejected {
 		l.attachArtifacts(wt, t, cfg.Artifacts, v)

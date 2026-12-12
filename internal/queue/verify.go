@@ -472,6 +472,9 @@ func (l *lander) addDetachedTree(ctx context.Context, name, rev string) (string,
 	if err = l.removeLandTree(ctx, wt); err != nil {
 		return "", fmt.Errorf("clear stale worktree %s: %w", name, err)
 	}
+	if err = l.hold(wt); err != nil {
+		return "", err
+	}
 	if _, err = l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, rev); err != nil {
 		return wt, fmt.Errorf("add worktree %s: %w", name, err)
 	}

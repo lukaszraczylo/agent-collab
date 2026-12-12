@@ -14,6 +14,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 func TestDirtyBaseRefusedBeforeGates(t *testing.T) {
@@ -205,6 +206,28 @@ func TestGateOutputTeedToLog(t *testing.T) {
 	t2log, err := os.ReadFile(filepath.Join(e.common, "collab", "logs", "t2.log")) // #nosec G304 -- test path
 	require.NoError(t, err)
 	assert.Contains(t, string(t2log), "gate-two-output")
+}
+
+func TestLandingTreeHeldWhileGatesRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, "base: main\ngates:\n  - 'true'\n", nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	tree := filepath.Join(queue.LandRoot(e.common), "t1")
+	var busyDuringGate bool
+	var busyErr error
+	e.opts.OnGate = func(queue.GateStart) { busyDuringGate, busyErr = treelock.Busy(tree) }
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
+	require.NoError(t, busyErr)
+	assert.True(t, busyDuringGate, "the landing tree must be held while its gates run")
+	busy, err := treelock.Busy(tree)
+	require.NoError(t, err)
+	assert.False(t, busy, "the landing must release its tree")
+	_, err = os.Stat(tree + treelock.Suffix)
+	assert.ErrorIs(t, err, os.ErrNotExist, "the landing must remove the lock file")
 }
 
 func TestGateLogTruncatedPerLanding(t *testing.T) {

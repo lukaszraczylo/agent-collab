@@ -10,6 +10,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 const (
@@ -111,7 +112,8 @@ func within(root, p string) bool {
 	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// addLandTree creates the throwaway detached worktree of the submitted tip.
+// addLandTree creates the throwaway detached worktree of the submitted tip. A non-empty path must be
+// removed even when the error is set.
 func (l *lander) addLandTree(ctx context.Context, t registry.Task) (string, error) {
 	if err := registry.ValidID(t.ID); err != nil {
 		return "", err
@@ -126,10 +128,26 @@ func (l *lander) addLandTree(ctx context.Context, t registry.Task) (string, erro
 			return "", fmt.Errorf("clear stale land worktree: %w", err)
 		}
 	}
+	if err := l.hold(wt); err != nil {
+		return "", err
+	}
 	if _, err := l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, t.SubmittedSHA); err != nil {
-		return "", fmt.Errorf("add land worktree: %w", err)
+		return wt, fmt.Errorf("add land worktree: %w", err)
 	}
 	return wt, nil
+}
+
+// hold locks the tree at wt for this run, so collab doctor does not report it as a leftover.
+func (l *lander) hold(wt string) error {
+	release, err := treelock.Hold(wt)
+	if err != nil {
+		return fmt.Errorf("claim %s: %w", wt, err)
+	}
+	if l.holds == nil {
+		l.holds = map[string]func() error{}
+	}
+	l.holds[wt] = release
+	return nil
 }
 
 // removeLandTree deletes the worktree directory and its registration. A missing worktree is fine.
@@ -144,7 +162,12 @@ func (l *lander) removeLandTree(ctx context.Context, wt string) error {
 	}
 	rmErr := os.RemoveAll(wt)
 	_, pruneErr := l.git(ctx, l.commonDir, "worktree", "prune")
-	return errors.Join(wrap("remove "+wt, rmErr), wrap("prune worktrees", pruneErr))
+	var releaseErr error
+	if release, ok := l.holds[wt]; ok {
+		delete(l.holds, wt)
+		releaseErr = release()
+	}
+	return errors.Join(wrap("remove "+wt, rmErr), wrap("prune worktrees", pruneErr), wrap("release "+wt, releaseErr))
 }
 
 func wrap(msg string, err error) error {

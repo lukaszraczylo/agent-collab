@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 // Finding kinds, in report order.
@@ -285,7 +286,8 @@ func (i *inspector) checkDirs() error {
 	return i.checkCache(filepath.Join(ratchet, cacheDir))
 }
 
-// leftovers reports each directory under dir; classify returns an empty kind for one to skip.
+// leftovers reports each directory under dir that no live collab process holds; classify returns
+// an empty kind for one to skip.
 func (i *inspector) leftovers(dir string, classify func(name string) (kind, detail string)) error {
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -298,8 +300,17 @@ func (i *inspector) leftovers(dir string, classify func(name string) (kind, deta
 		if !e.IsDir() {
 			continue
 		}
-		if kind, detail := classify(e.Name()); kind != "" {
-			i.add(kind, filepath.Join(dir, e.Name()), "directory "+detail)
+		kind, detail := classify(e.Name())
+		if kind == "" {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		busy, err := treelock.Busy(p)
+		if err != nil {
+			return err
+		}
+		if !busy {
+			i.add(kind, p, "directory "+detail)
 		}
 	}
 	return nil
@@ -349,7 +360,7 @@ func Remedy(f Finding) string {
 	case KindOrphanWorktree:
 		return "git worktree remove " + q
 	case KindLandLeftover, KindRatchetLeftover:
-		return "rm -rf " + q + " && git worktree prune"
+		return "rm -rf " + q + " " + shellQuote(f.Subject+treelock.Suffix) + " && git worktree prune"
 	case KindGitVersion:
 		return "install git " + gitx.MinVersion().String() + " or later"
 	case KindRegistryMissing:

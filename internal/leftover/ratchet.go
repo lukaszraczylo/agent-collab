@@ -19,6 +19,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 // RatchetName is the Check.Name of the ratchet check.
@@ -230,11 +231,13 @@ func countLines(out string) map[string]int {
 type baseTree struct {
 	git        gitx.Runner
 	cleanupCtx context.Context //nolint:containedctx // close runs after the caller context may be cancelled and must still clean up
-	repoDir    string
-	commonDir  string
-	root       string
-	sha        string
-	path       string
+	// release drops the tree lock that marks path as in use.
+	release   func() error
+	repoDir   string
+	commonDir string
+	root      string
+	sha       string
+	path      string
 }
 
 func (b *baseTree) dir(ctx context.Context) (string, error) {
@@ -250,10 +253,14 @@ func (b *baseTree) dir(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%s: worktree dir: %w", RatchetName, err)
 	}
-	if _, err := b.git.Run(ctx, b.repoDir, "worktree", "add", "--detach", path, b.sha); err != nil {
-		return "", errors.Join(fmt.Errorf("%s: add base worktree: %w", RatchetName, err), os.RemoveAll(path))
+	release, err := treelock.Hold(path)
+	if err != nil {
+		return "", errors.Join(fmt.Errorf("%s: claim base worktree: %w", RatchetName, err), os.RemoveAll(path))
 	}
-	b.path = path
+	if _, err := b.git.Run(ctx, b.repoDir, "worktree", "add", "--detach", path, b.sha); err != nil {
+		return "", errors.Join(fmt.Errorf("%s: add base worktree: %w", RatchetName, err), os.RemoveAll(path), release())
+	}
+	b.path, b.release = path, release
 	return path, nil
 }
 
@@ -264,8 +271,9 @@ func (b *baseTree) close() error {
 	_, rmErr := b.git.Run(b.cleanupCtx, b.repoDir, "worktree", "remove", "--force", b.path)
 	dirErr := os.RemoveAll(b.path)
 	_, pruneErr := b.git.Run(b.cleanupCtx, b.repoDir, "worktree", "prune")
-	b.path = ""
-	if err := errors.Join(rmErr, dirErr, pruneErr); err != nil {
+	releaseErr := b.release()
+	b.path, b.release = "", nil
+	if err := errors.Join(rmErr, dirErr, pruneErr, releaseErr); err != nil {
 		return fmt.Errorf("%s: remove base worktree: %w", RatchetName, err)
 	}
 	return nil

@@ -88,6 +88,7 @@ No new model and no new claim. `collab adopt` ends in the same task record that 
 - Submit and abandon cannot change a task while `collab land` lands it: `submit` refuses a queued task, and `abandon` refuses a queued task while the land lock is held. So `markLanded` never overrides another submission in practice.
 - The queue fast-forward (`queue.fastForward`): `merge --ff-only` can only move the base to the tested head, and the gates fail a run that leaves tracked files changed. No model was needed beyond reading the code.
 - The guard reads the config from the base tip, so a task cannot add its own paths to `generated` to skip the guard.
+- Tree locks (`internal/treelock`) are outside every model. They change only which throwaway trees `collab doctor` reports. The cited functions (`prepare`, `land`, `landOne`, `runGate`, `gatesOrReuse`, `newLines`) did not change, so the models stay accurate.
 
 ## Known limits that remain
 

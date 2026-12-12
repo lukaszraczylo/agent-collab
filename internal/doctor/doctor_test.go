@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 const (
@@ -162,6 +163,20 @@ func TestInspectFindings(t *testing.T) {
 			want: []string{doctor.KindLandLeftover, doctor.KindRatchetLeftover},
 		},
 		{
+			name: "trees held by a live collab run are not leftovers",
+			setup: func(t *testing.T, f *fixture) {
+				root := queue.LandRoot(f.repo.CommonDir)
+				for _, rel := range []string{"x", "_verify-y", "_ratchet-0123456789ab-1"} {
+					tree := filepath.Join(root, rel)
+					require.NoError(t, os.MkdirAll(tree, dirMode))
+					release, err := treelock.Hold(tree)
+					require.NoError(t, err)
+					t.Cleanup(func() { _ = release() })
+				}
+			},
+			want: []string{},
+		},
+		{
 			name: "landing tree of a task named ratchet-x is a land leftover",
 			setup: func(t *testing.T, f *fixture) {
 				require.NoError(t, os.MkdirAll(filepath.Join(queue.LandRoot(f.repo.CommonDir), "ratchet-x"), dirMode))
@@ -288,7 +303,7 @@ func TestRemedy(t *testing.T) {
 		{"idle", doctor.Finding{Kind: doctor.KindIdleTask, Subject: "a"}, "collab abandon a"},
 		{"orphan branch", doctor.Finding{Kind: doctor.KindOrphanBranch, Subject: "agent/a"}, "git branch -d 'agent/a'"},
 		{"orphan worktree", doctor.Finding{Kind: doctor.KindOrphanWorktree, Subject: "/r/.worktrees/a"}, "git worktree remove '/r/.worktrees/a'"},
-		{"land leftover", doctor.Finding{Kind: doctor.KindLandLeftover, Subject: "/g/collab/land/a"}, "rm -rf '/g/collab/land/a' && git worktree prune"},
+		{"land leftover", doctor.Finding{Kind: doctor.KindLandLeftover, Subject: "/g/collab/land/a"}, "rm -rf '/g/collab/land/a' '/g/collab/land/a.lock' && git worktree prune"},
 		{"quote in path", doctor.Finding{Kind: doctor.KindRatchetCache, Subject: "/g/it's"}, `rm -rf '/g/it'\''s'`},
 		{"unknown kind", doctor.Finding{Kind: "other", Subject: "x"}, ""},
 	}
