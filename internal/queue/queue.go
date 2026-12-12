@@ -57,6 +57,7 @@ const (
 	FieldWouldReuse = "would_reuse"
 	// FieldGreenWrite carries the error of a green record that could not be written; the landing went on.
 	FieldGreenWrite = "green_write_failed"
+	greenWriteNote  = "green record not written: "
 	// FieldBaseTip and FieldPhase describe a verified entry.
 	FieldBaseTip = "base_tip"
 	FieldPhase   = "phase"
@@ -517,7 +518,11 @@ func (l *lander) completeLanding(ctx context.Context, t registry.Task, baseBefor
 	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
 	}
-	return Outcome{Task: t.ID, State: registry.StateLanded, Detail: res.note, Head: head}, nil
+	var writeNote string
+	if l.greenWrite != "" {
+		writeNote = greenWriteNote + l.greenWrite
+	}
+	return Outcome{Task: t.ID, State: registry.StateLanded, Detail: joinNotes(res.note, writeNote), Head: head}, nil
 }
 
 func joinNotes(notes ...string) string {

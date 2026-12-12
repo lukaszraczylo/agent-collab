@@ -596,6 +596,7 @@ func TestLandWarnsWhenRecordWriteFails(t *testing.T) {
 			require.Len(t, out, 2, "a failed record write must not stop the run")
 			for _, o := range out {
 				assert.Equal(t, registry.StateLanded, o.State, o.Detail)
+				assert.Contains(t, o.Detail, "green record not written", "the operator sees the failed write in the outcome")
 			}
 			assert.Contains(t, g.landedFields("a")[queue.FieldGreenWrite], "write green record")
 			assert.Contains(t, g.landedFields("b")[queue.FieldGreenWrite], "write green record")
