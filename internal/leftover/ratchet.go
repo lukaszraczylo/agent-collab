@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 )
 
 // RatchetName is the Check.Name of the ratchet check.
@@ -26,7 +27,9 @@ const RatchetName = "ratchet"
 const (
 	ratchetRel   = "collab/ratchet"
 	cacheName    = "cache"
-	worktreeTmp  = "wt-"
+	worktreeTmp  = "ratchet-"
+	shortSHALen  = 12
+	treeNameSep  = "-"
 	cacheTmp     = "tmp-"
 	dirMode      = 0o700
 	fileMode     = 0o600
@@ -63,7 +66,7 @@ func (r ratchet) Run(ctx context.Context, in check.Input) (findings []check.Find
 		return nil, fmt.Errorf("%s: base tip %q is not a commit id", RatchetName, in.BaseTip)
 	}
 	root := filepath.Join(in.CommonDir, filepath.FromSlash(ratchetRel))
-	base := &baseTree{git: r.git, repoDir: in.Dir, root: root, sha: in.BaseTip, cleanupCtx: context.WithoutCancel(ctx)}
+	base := &baseTree{git: r.git, repoDir: in.Dir, commonDir: in.CommonDir, root: root, sha: in.BaseTip, cleanupCtx: context.WithoutCancel(ctx)}
 	defer func() {
 		if cerr := base.close(); cerr != nil {
 			err = errors.Join(err, cerr)
@@ -228,6 +231,7 @@ type baseTree struct {
 	git        gitx.Runner
 	cleanupCtx context.Context //nolint:containedctx // close runs after the caller context may be cancelled and must still clean up
 	repoDir    string
+	commonDir  string
 	root       string
 	sha        string
 	path       string
@@ -237,10 +241,12 @@ func (b *baseTree) dir(ctx context.Context) (string, error) {
 	if b.path != "" {
 		return b.path, nil
 	}
-	if err := os.MkdirAll(b.root, dirMode); err != nil {
+	// The tree lives under the landing root, not the git dir: tools refuse a path with a .git segment.
+	treeRoot, err := queue.EnsureLandRoot(ctx, b.git, b.commonDir)
+	if err != nil {
 		return "", fmt.Errorf("%s: worktree root: %w", RatchetName, err)
 	}
-	path, err := os.MkdirTemp(b.root, worktreeTmp)
+	path, err := os.MkdirTemp(treeRoot, worktreeTmp+b.sha[:shortSHALen]+treeNameSep)
 	if err != nil {
 		return "", fmt.Errorf("%s: worktree dir: %w", RatchetName, err)
 	}

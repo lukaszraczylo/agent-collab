@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/leftover"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
@@ -61,7 +62,7 @@ func details(fs []check.Finding) []string {
 func assertNoLeftovers(t *testing.T, f *fixture) {
 	t.Helper()
 	assert.Equal(t, 1, strings.Count(f.repo.Run("worktree", "list"), "\n")+1, "only the main worktree must remain")
-	entries, err := filepath.Glob(filepath.Join(f.repo.Dir, ".git", "collab", "ratchet", "wt-*"))
+	entries, err := filepath.Glob(filepath.Join(queue.LandRoot(filepath.Join(f.repo.Dir, ".git")), "ratchet-*"))
 	require.NoError(t, err)
 	assert.Empty(t, entries)
 }
@@ -285,4 +286,23 @@ func TestRatchetIgnoresMovedLineNumbers(t *testing.T) {
 			assert.Len(t, run(doubled), 1, "a second identical finding is new")
 		})
 	}
+}
+
+func TestRatchetBaseTreeOutsideGitDir(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, map[string]string{"list.txt": "a\n"})
+	head := f.commit(map[string]string{"list.txt": "a\nb\n"})
+	sh := &countingSh{}
+
+	_, err := leftover.Ratchet(f.repo.Git, sh).Run(context.Background(), f.input(head, registry.Task{}, ratchetCfg(listCmd)))
+
+	require.NoError(t, err)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	require.NotEmpty(t, sh.dirs)
+	baseDir := sh.dirs[0]
+	assert.NotContains(t, strings.Split(filepath.ToSlash(baseDir), "/"), ".git")
+	assert.Equal(t, queue.LandRoot(filepath.Join(f.repo.Dir, ".git")), filepath.Dir(baseDir))
+	assert.True(t, strings.HasPrefix(filepath.Base(baseDir), "ratchet-"+f.tip[:12]), baseDir)
+	assertNoLeftovers(t, f)
 }
