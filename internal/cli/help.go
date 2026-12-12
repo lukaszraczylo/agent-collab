@@ -94,6 +94,16 @@ func commandDocs() map[string]commandDoc {
 				"Submit it again to queue it at the back. It refuses while a land run works.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
+		"verify": {
+			synopsis: "[--ahead] [<id>]", flagged: true,
+			about: "Runs the checks and the gates of a landing in the task worktree and writes a green record for the head, the base tip and the gate list. " +
+				"It refuses a dirty worktree, and a branch that lacks the base tip (run `collab sync` first). " +
+				"With reuse_green on, `collab land` skips the gates when the base tip has not moved since the record. " +
+				"With require_green on, `collab submit` needs the record. " +
+				"--ahead reads the head that the landing in progress made, rebases the task onto it in a throwaway worktree, and records the result against that head. " +
+				"The record matches a later landing only when the base reaches exactly that head, so a failed landing ahead leaves it unused.",
+			exits: []exitText{exitOKText, exitErrorText, {text: "a check or gate failed, or --ahead found a conflict with the landing in progress", code: ExitIncomplete}},
+		},
 		"land": {
 			synopsis: "[--wait] [<id>...]", flagged: true,
 			about: "Lands every queued task on the base branch in queue order, or only the named tasks in the order given. " +

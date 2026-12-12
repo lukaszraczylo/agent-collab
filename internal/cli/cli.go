@@ -115,6 +115,7 @@ func commands() map[string]handler {
 		"abandon":      (*app).abandonCmd,
 		"scope":        (*app).scopeCmd,
 		"unsubmit":     (*app).unsubmitCmd,
+		"verify":       (*app).verifyCmd,
 		"land":         (*app).landCmd,
 		"status":       (*app).statusCmd,
 		"radar":        (*app).radarCmd,
@@ -141,6 +142,7 @@ Commands:
   scope add|rm <id> <prefix>...
                           widen or narrow the scope of a live task
   unsubmit <id>           take a queued task out of the queue
+  verify [--ahead] [<id>] run the checks and gates now and record the result; --ahead builds on the landing in progress
   land [--wait] [<id>...] land the queued tasks, or only the named ones in that order
   status [--json] [--all] list tasks and the queue
   radar [--quiet]         list conflicts between live tasks
