@@ -30,6 +30,8 @@ type Current struct {
 	Started time.Time `json:"started"`
 	Task    string    `json:"task"`
 	Phase   string    `json:"phase"`
+	// Head is the rebased head the task will land at, once the rebase and regeneration have made it.
+	Head string `json:"head,omitempty"`
 	// PID is the land process; a marker whose process is gone is stale.
 	PID int `json:"pid"`
 }
@@ -70,6 +72,8 @@ type marker struct {
 	started time.Time
 	dir     string
 	task    string
+	head    string
+	current string
 }
 
 func (l *lander) newMarker() *marker {
@@ -78,15 +82,30 @@ func (l *lander) newMarker() *marker {
 
 // begin starts the marker for a task.
 func (m *marker) begin(task string) {
-	m.task, m.started = task, time.Now().UTC()
+	m.task, m.started, m.head, m.current = task, time.Now().UTC(), "", ""
 }
 
-// phase records the phase of the current task. The write is atomic, so a reader never sees half a file.
+// phase records the phase of the current task.
 func (m *marker) phase(phase string) error {
 	if m == nil || m.task == "" {
 		return nil
 	}
-	data, err := json.Marshal(Current{Task: m.task, Phase: phase, Started: m.started, PID: os.Getpid()})
+	m.current = phase
+	return m.write()
+}
+
+// setHead records the head the task will land at, so verify --ahead can build on it.
+func (m *marker) setHead(head string) error {
+	if m == nil || m.task == "" {
+		return nil
+	}
+	m.head = head
+	return m.write()
+}
+
+// write stores the marker. The write is atomic, so a reader never sees half a file.
+func (m *marker) write() error {
+	data, err := json.Marshal(Current{Task: m.task, Phase: m.current, Started: m.started, PID: os.Getpid(), Head: m.head})
 	if err != nil {
 		return fmt.Errorf("encode landing marker: %w", err)
 	}

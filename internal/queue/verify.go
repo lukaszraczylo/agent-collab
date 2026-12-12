@@ -7,12 +7,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/green"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -187,12 +190,71 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// gatesOrReuse runs the gates of a landing, or skips them when reuse_green is on and a green
+// record has exactly this tree, base tip and gate list. Mode off neither reads nor writes records.
+// Lean: Collab.Green.reuse_sound, Collab.Green.off_no_io.
+func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config, t registry.Task, baseTip, head string) (*verdict, error) {
+	env := green.GateEnv(green.PhaseLand, t.ID, baseTip, head)
+	if cfg.ReuseGreen == config.ReuseOff || len(cfg.Gates) == 0 {
+		return l.runGates(ctx, wt, cfg, head, t.ID, env)
+	}
+	key, err := greenKey(ctx, l.o.Git, wt, head, baseTip, cfg.Gates)
+	if err != nil {
+		return nil, err
+	}
+	found, err := green.Open(l.commonDir).Has(key)
+	if err != nil {
+		return nil, fmt.Errorf("look up green record: %w", err)
+	}
+	if cfg.ReuseGreen == config.ReuseOn && found {
+		l.reused = true
+		if l.o.OnReuse != nil {
+			l.o.OnReuse(GateReuse{Task: t.ID, Record: key.Tree})
+		}
+		return nil, nil
+	}
+	l.wouldReuse = ""
+	if cfg.ReuseGreen == config.ReuseShadow {
+		l.wouldReuse = strconv.FormatBool(found)
+	}
+	v, err := l.runGates(ctx, wt, cfg, head, t.ID, env)
+	if err != nil {
+		return nil, err
+	}
+	if v != nil {
+		if l.wouldReuse != "" {
+			v.fields[FieldWouldReuse] = l.wouldReuse
+		}
+		return v, nil
+	}
+	return nil, writeGreen(l.commonDir, key, t.ID, head, green.PhaseLand)
+}
+
+// greenKey names the green record of the tree at head, built on baseTip.
+func greenKey(ctx context.Context, git gitx.Runner, dir, head, baseTip string, gates []string) (green.Key, error) {
+	tree, err := git.Run(ctx, dir, "rev-parse", head+"^{tree}")
+	if err != nil {
+		return green.Key{}, fmt.Errorf("resolve tree of %s: %w", head, err)
+	}
+	return green.Key{Tree: tree, BaseTip: baseTip, Gates: green.GatesHash(gates)}, nil
+}
+
+// writeGreen stores the record of gates that just passed on key.
+func writeGreen(commonDir string, key green.Key, task, head, phase string) error {
+	rec := green.Record{At: time.Now().UTC(), Task: task, Head: head, Phase: phase}
+	if err := green.Open(commonDir).Write(key, rec); err != nil {
+		return fmt.Errorf("write green record: %w", err)
+	}
+	return nil
+}
+
 // runGates runs each gate in order and rejects on the first non-zero exit or timeout. The output
-// of every gate goes live to the task's gate log.
-func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head, id string) (v *verdict, err error) {
+// of every gate goes live to the task's gate log. env is added to the environment of each gate.
+func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head, id string, env []string) (v *verdict, err error) {
 	if len(cfg.Gates) == 0 {
 		return nil, nil
 	}
+	sh := cmdx.WithEnv(l.o.Sh, env)
 	logPath, logFile, err := l.openGateLog(id)
 	if err != nil {
 		return nil, err
@@ -205,7 +267,7 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 		if _, werr := fmt.Fprintf(logFile, gateLogHeader, i+1, len(cfg.Gates), gate); werr != nil {
 			return nil, fmt.Errorf("write %s: %w", logPath, werr)
 		}
-		res, timedOut, err := l.runGate(ctx, wt, gate, cfg.GateTimeout, logFile)
+		res, timedOut, err := runGate(ctx, sh, wt, gate, cfg.GateTimeout, logFile)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
@@ -249,17 +311,17 @@ func (l *lander) openGateLog(id string) (string, *os.File, error) {
 
 // runGate runs one gate under the gate timeout, when set, and copies its output to w. timedOut
 // is true only when the limit ended the gate; a cancelled parent context stays an error.
-func (l *lander) runGate(ctx context.Context, wt, gate string, limit time.Duration, w io.Writer) (res cmdx.Result, timedOut bool, err error) {
+func runGate(ctx context.Context, sh cmdx.Runner, wt, gate string, limit time.Duration, w io.Writer) (res cmdx.Result, timedOut bool, err error) {
 	gctx := ctx
 	if limit > 0 {
 		var cancel context.CancelFunc
 		gctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	if tee, ok := l.o.Sh.(cmdx.Tee); ok {
+	if tee, ok := sh.(cmdx.Tee); ok {
 		res, err = tee.RunTee(gctx, wt, gate, w)
 	} else {
-		res, err = l.o.Sh.Run(gctx, wt, gate)
+		res, err = sh.Run(gctx, wt, gate)
 		if _, werr := io.WriteString(w, res.Output); werr != nil {
 			err = errors.Join(err, werr)
 		}
@@ -283,4 +345,203 @@ func gateTimedOut(gate string, limit time.Duration, res cmdx.Result) *verdict {
 		state: registry.StateRejected, event: EventRejected, detail: detail,
 		fields: map[string]string{FieldGate: gate, FieldDetail: detail},
 	}
+}
+
+// Errors of VerifyAhead.
+var (
+	ErrNoLanding     = errors.New("no landing is in progress")
+	ErrNoLandingHead = errors.New("the landing in progress has not made its head yet")
+	ErrOwnLanding    = errors.New("the task is the one landing")
+)
+
+const (
+	aheadTreePrefix = "ahead-"
+	detailConflict  = "conflicts with the landing in progress"
+	refsHeads       = "refs/heads/"
+)
+
+// VerifyOptions configures Verify and VerifyAhead.
+type VerifyOptions struct {
+	Git gitx.Runner
+	Sh  cmdx.Runner
+	Reg registry.Registry
+	// Cfg is the base-branch config that Verify reads gates from; VerifyAhead loads it at the landing head.
+	Cfg *config.Config
+	// OnGate is called as each gate starts.
+	OnGate func(GateStart)
+	// Dir is the worktree that Verify checks; VerifyAhead builds its own.
+	Dir       string
+	CommonDir string
+	// BaseTip is the base branch tip that Dir is built on; VerifyAhead uses the landing head instead.
+	BaseTip string
+	// Phase is the COLLAB_PHASE value of the gates.
+	Phase  string
+	Checks []check.Check
+	Task   registry.Task
+}
+
+// VerifyResult is the outcome of Verify.
+type VerifyResult struct {
+	Key     green.Key
+	Head    string // commit the checks and gates ran on
+	BaseTip string // base tip the record is keyed on
+	Detail  string // why the checks or gates failed
+	Green   bool
+}
+
+// AheadResult is the outcome of VerifyAhead.
+type AheadResult struct {
+	VerifyResult
+	// Conflict is true when the task does not rebase onto the landing head.
+	Conflict bool
+}
+
+// Verify runs the checks and gates of a landing on the worktree Dir, and writes a green record on
+// success. A failed check or gate is a result, not an error.
+func Verify(ctx context.Context, o VerifyOptions) (VerifyResult, error) {
+	l := verifier(o)
+	return l.verifyAt(ctx, o, o.Dir, o.BaseTip)
+}
+
+func verifier(o VerifyOptions) *lander {
+	return &lander{
+		commonDir: o.CommonDir, base: o.Task.Base,
+		o: Options{Git: o.Git, Sh: o.Sh, Reg: o.Reg, Checks: o.Checks, OnGate: o.OnGate},
+	}
+}
+
+// verifyAt checks the HEAD of dir against baseTip and records the result.
+func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip string) (VerifyResult, error) {
+	head, err := l.git(ctx, dir, "rev-parse", headRef)
+	if err != nil {
+		return VerifyResult{}, fmt.Errorf("resolve head: %w", err)
+	}
+	res := VerifyResult{Head: head, BaseTip: baseTip}
+	tasks, err := l.o.Reg.List()
+	if err != nil {
+		return res, fmt.Errorf("list tasks: %w", err)
+	}
+	in := check.Input{
+		Config: o.Cfg, Dir: dir, CommonDir: l.commonDir, BaseSHA: o.Task.BaseSHA,
+		BaseTip: baseTip, Head: head, Task: o.Task, Others: registry.Claims(tasks, o.Task.ID),
+	}
+	v, err := l.runChecks(ctx, in)
+	if err == nil && v == nil {
+		v, err = l.runGates(ctx, dir, o.Cfg, head, o.Task.ID, green.GateEnv(o.Phase, o.Task.ID, baseTip, head))
+	}
+	if err != nil {
+		return res, err
+	}
+	if v != nil {
+		res.Detail = v.detail
+		return res, nil
+	}
+	if res.Key, err = greenKey(ctx, l.o.Git, dir, head, baseTip, o.Cfg.Gates); err != nil {
+		return res, err
+	}
+	if err = writeGreen(l.commonDir, res.Key, o.Task.ID, head, o.Phase); err != nil {
+		return res, err
+	}
+	entry := registry.Entry{Event: green.EventVerified, Task: o.Task.ID, Fields: map[string]string{
+		FieldHead: head, FieldBaseTip: baseTip, FieldPhase: o.Phase,
+	}}
+	if err = l.o.Reg.Journal(entry); err != nil {
+		return res, fmt.Errorf("journal %s: %w", green.EventVerified, err)
+	}
+	res.Green = true
+	return res, nil
+}
+
+// VerifyAhead verifies the task as it would be after the landing in progress. It rebases the task
+// tip onto the head named in the landing marker, in a throwaway worktree, and runs the checks and
+// gates there. The record is keyed on that head as the base tip. If the landing ahead fails, the
+// base never reaches that head, so no later landing computes this key and the record stays unused.
+// Lean: Collab.Green.ahead_unmatched_when_landing_fails.
+func VerifyAhead(ctx context.Context, o VerifyOptions) (res AheadResult, err error) {
+	cur, ok, err := ReadCurrent(o.CommonDir)
+	switch {
+	case err != nil:
+		return res, err
+	case !ok:
+		return res, ErrNoLanding
+	case cur.Head == "":
+		return res, ErrNoLandingHead
+	case cur.Task == o.Task.ID:
+		return res, fmt.Errorf("%w: %s", ErrOwnLanding, o.Task.ID)
+	}
+	cfg, err := config.LoadRef(ctx, o.Git, o.CommonDir, cur.Head)
+	if err != nil {
+		return res, fmt.Errorf("load config at %s: %w", cur.Head, err)
+	}
+	o.Cfg = cfg
+	l := verifier(o)
+	wt, mergeBase, err := l.addAheadTree(ctx, o.Task)
+	if wt != "" {
+		defer func() {
+			if rerr := l.removeLandTree(context.WithoutCancel(ctx), wt); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+		}()
+	}
+	if err != nil {
+		return res, err
+	}
+	conflict, err := l.rebaseAhead(ctx, wt, cur.Head, mergeBase)
+	if err != nil {
+		return res, err
+	}
+	if conflict {
+		res.Conflict, res.Detail = true, detailConflict
+		return res, nil
+	}
+	res.VerifyResult, err = l.verifyAt(ctx, o, wt, cur.Head)
+	return res, err
+}
+
+// addAheadTree creates the throwaway worktree of the task tip and returns the merge base of the
+// tip and the base branch. A non-empty path must be removed even when the error is set.
+func (l *lander) addAheadTree(ctx context.Context, t registry.Task) (wt, mergeBase string, err error) {
+	if err = registry.ValidID(t.ID); err != nil {
+		return "", "", err
+	}
+	tip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", refsHeads+t.Branch)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve %s: %w", t.Branch, err)
+	}
+	baseTip, err := l.git(ctx, l.commonDir, "rev-parse", "--verify", refsHeads+t.Base)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve base %s: %w", t.Base, err)
+	}
+	if mergeBase, err = l.git(ctx, l.commonDir, "merge-base", tip, baseTip); err != nil {
+		return "", "", fmt.Errorf("find merge base of %s and %s: %w", t.Branch, t.Base, err)
+	}
+	root, err := EnsureLandRoot(ctx, l.o.Git, l.commonDir)
+	if err != nil {
+		return "", "", err
+	}
+	wt = filepath.Join(root, aheadTreePrefix+t.ID)
+	if err = l.removeLandTree(ctx, wt); err != nil {
+		return "", "", fmt.Errorf("clear stale ahead worktree: %w", err)
+	}
+	if _, err = l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, tip); err != nil {
+		return wt, "", fmt.Errorf("add ahead worktree: %w", err)
+	}
+	return wt, mergeBase, nil
+}
+
+// rebaseAhead replays the task commits onto head. It reports a conflict and aborts the rebase.
+func (l *lander) rebaseAhead(ctx context.Context, wt, head, mergeBase string) (conflict bool, err error) {
+	_, rerr := l.rebaseCmd(ctx, wt, "rebase", "--no-autostash", "--onto", head, mergeBase)
+	if rerr == nil {
+		return false, nil
+	}
+	files, uerr := l.unmerged(ctx, wt)
+	aerr := l.abortRebase(ctx, wt)
+	if uerr != nil || aerr != nil {
+		return false, errors.Join(rerr, uerr, aerr)
+	}
+	if len(files) == 0 {
+		return false, fmt.Errorf("rebase onto %s failed without a conflict: %w", head, rerr)
+	}
+	return true, nil
 }

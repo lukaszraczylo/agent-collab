@@ -2,8 +2,10 @@ package queue_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -87,4 +89,32 @@ func TestReadCurrent(t *testing.T) {
 		assert.True(t, queue.Current{PID: os.Getpid()}.Alive())
 		assert.False(t, queue.Current{}.Alive())
 	})
+}
+
+func TestCurrentHeadField(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		body    string
+		want    string
+		wantKey bool
+	}{
+		{name: "head is read", body: `{"task":"a","phase":"gates","pid":1,"head":"abc123"}`, want: "abc123", wantKey: true},
+		{name: "marker of an older run has no head", body: `{"task":"a","phase":"gates","pid":1}`, want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Dir(queue.CurrentPath(dir)), dirMode))
+			require.NoError(t, os.WriteFile(queue.CurrentPath(dir), []byte(tc.body), fileMode))
+			cur, ok, err := queue.ReadCurrent(dir)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, cur.Head)
+			data, err := json.Marshal(cur)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantKey, strings.Contains(string(data), `"head"`), "an empty head stays out of the file")
+		})
+	}
 }

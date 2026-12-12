@@ -12,6 +12,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/green"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -51,6 +52,13 @@ const (
 	FieldArtifacts = "artifacts"
 	// FieldRecovered is "true" on a landed entry that finished an interrupted landing.
 	FieldRecovered = "recovered"
+	// FieldGates is "reused" on a landed entry whose gates a green record replaced.
+	FieldGates = "gates"
+	// FieldWouldReuse is "true" or "false" in shadow mode: whether a record matched.
+	FieldWouldReuse = "would_reuse"
+	// FieldBaseTip and FieldPhase describe a verified entry.
+	FieldBaseTip = "base_tip"
+	FieldPhase   = "phase"
 )
 
 const (
@@ -62,6 +70,7 @@ const (
 	headRef = "HEAD"
 
 	valueTrue     = "true"
+	gatesReused   = "reused"
 	noteRecovered = "interrupted landing recovered"
 
 	detailNoBase = "task record has no base; start the task again"
@@ -77,9 +86,11 @@ type Options struct {
 	OnOutcome func(Outcome)
 	// OnGate is called as each gate starts.
 	OnGate func(GateStart)
-	IDs    []string      // when set, land only these queued tasks, in this order
-	Checks []check.Check // run in order after the rebase, before the gates
-	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
+	// OnReuse is called when a green record replaces a task's gates.
+	OnReuse func(GateReuse)
+	IDs     []string      // when set, land only these queued tasks, in this order
+	Checks  []check.Check // run in order after the rebase, before the gates
+	Wait    bool          // wait for the land lock instead of failing with registry.ErrBusy
 }
 
 // GateStart describes a gate that is about to run.
@@ -89,6 +100,12 @@ type GateStart struct {
 	Log     string // file that receives the gate output
 	N       int    // 1-based position among the task's gates
 	Total   int
+}
+
+// GateReuse describes a landing that skipped its gates because a green record matched.
+type GateReuse struct {
+	Task   string
+	Record string // tree of the record, the first part of its key
 }
 
 // Outcome is the result for one queued task.
@@ -114,7 +131,11 @@ type lander struct {
 	base      string
 	running   string // id of the task being landed, for the land-failed entry
 	mark      *marker
-	o         Options
+	// wouldReuse is "true" or "false" once shadow mode compared the record store; "" otherwise.
+	wouldReuse string
+	o          Options
+	// reused is set when a green record replaced the gates of this task.
+	reused bool
 }
 
 // Land processes every queued task in queue order, including tasks submitted during the run,
@@ -143,6 +164,7 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, err
 	}
+	green.Open(repo.CommonDir).Prune(time.Now())
 	l := &lander{o: o, commonDir: repo.CommonDir}
 	l.mark = l.newMarker()
 	defer func() {
@@ -400,6 +422,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err != nil || v != nil {
 		return v, "", err
 	}
+	if err := l.mark.setHead(head); err != nil {
+		return nil, "", err
+	}
 	tasks, err := l.o.Reg.List()
 	if err != nil {
 		return nil, "", fmt.Errorf("list tasks: %w", err)
@@ -414,7 +439,7 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err := l.mark.phase(PhaseGates); err != nil {
 		return nil, "", err
 	}
-	v, err = l.runGates(ctx, wt, cfg, head, t.ID)
+	v, err = l.gatesOrReuse(ctx, wt, cfg, t, baseTip, head)
 	return v, head, err
 }
 
@@ -475,6 +500,12 @@ func (l *lander) completeLanding(ctx context.Context, t registry.Task, baseBefor
 	}
 	if recovered {
 		fields[FieldRecovered] = valueTrue
+	}
+	if l.reused {
+		fields[FieldGates] = gatesReused
+	}
+	if l.wouldReuse != "" {
+		fields[FieldWouldReuse] = l.wouldReuse
 	}
 	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
