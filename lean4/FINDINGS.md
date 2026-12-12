@@ -66,6 +66,23 @@ Model of `unsubmit`, `collab land <id>...` and the gate timeout over many tasks.
 - `land_ids_order`: `collab land a b` adds exactly the named tasks to the base in that order, frees the lock and leaves every other task as it was.
 - `timeout_not_landed`, `timeout_keeps_base`, `timeout_is_reject`: a gate timeout settles the task as rejected, never moves the base and frees the lock, so the run continues.
 
+## Green records (`Collab/Green.lean`)
+
+Model of the record store, `collab verify`, `collab verify --ahead` and the reuse decision of `land`. No bug found.
+
+- `reuse_sound`, `record_sound`: a landing that skipped the gates, and every record in the store, has a key that a gate run passed. The landed tree passed the same gates on the same base tip.
+- `reuse_needs_exact_key`, `reuse_other_key`: a landing skips the gates only in mode `on`, and only on a record with exactly its own tree, base tip and gate hash.
+- `off_no_io`, `off_never_reuses`: mode `off` reads and writes nothing, and never journals `gates=reused`.
+- `shadow_runs_gates`: mode `shadow` always runs the gates.
+- `ahead_matches_only_at_head`, `ahead_unmatched_when_landing_fails`, `ahead_matches_after_fast_forward`: a verify-ahead record matches a landing only when the base tip equals the head of the landing in progress. If that landing fails, the base tip stays put and no landing computes the key.
+- `ahead_reuse_sound`: a reuse after verify-ahead is sound.
+
+The model omits the checks, regeneration, the file system, crashes and the age prune. A prune only removes records, so it can cost a gate run and nothing else. The theorems say nothing about a gate that reads state outside the tree. Such a gate can fail on a tree that passed before, which is why `reuse_green: shadow` comes first.
+
+## Adopt (`task.Adopt`)
+
+No new model and no new claim. `collab adopt` ends in the same task record that `collab start` makes. Scope clash, the scope check and the queue rules in `Collab/Scope.lean`, `Collab/Policy.lean` and `Collab/Landing.lean` apply to an adopted task without change. The only difference is the base commit, which is the merge base of the branch and the base branch.
+
 ## Checked and found sound
 
 - Submit and abandon cannot change a task while `collab land` lands it: `submit` refuses a queued task, and `abandon` refuses a queued task while the land lock is held. So `markLanded` never overrides another submission in practice.

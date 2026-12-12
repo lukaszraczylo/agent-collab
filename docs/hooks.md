@@ -30,7 +30,7 @@ The hook covers the Edit and Write tools only. A shell command that edits a file
 
 ### Worktree hook
 
-The second entry runs `collab hook pre-worktree`. It stops a session that makes its own worktrees in a repository that uses `collab`. Such worktrees have no scope, and the merge queue does not see their branches.
+The second entry runs `collab hook pre-worktree`. It stops a session that makes its own worktrees in a repository that uses `collab`. Such worktrees have no scope, and the merge queue does not see their branches. To bring such a branch into the queue, run `collab adopt`. See the [README](../README.md#adopt-a-branch).
 
 It denies three tool calls:
 

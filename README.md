@@ -189,7 +189,7 @@ Each row is a path that an agent can take. "Blocked at" names the first point th
 | `git stash` | Nothing. | Nothing. | The stash list is shared by all worktrees of the clone. One agent can pop the stash of another. |
 | Manual `git merge` that makes a merge commit on the base | The `pre-merge-commit` hook, on the base branch while a task is live or in strict mode. | Nothing. | Without the hook, `status`, `land` and `doctor` report it. `doctor` marks it `(merge commit)`. |
 | Manual fast-forward onto the base | Nothing. git runs no hook for a fast-forward. | Nothing. | `status`, `land` and `doctor` report the commits. The task stays `active`, and `submit` fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
-| A worktree made outside `collab start` (agent with worktree isolation, `git worktree add`) | The Claude Code worktree hook denies it in an enabled repository, with or without live tasks. | Nothing. Its branch never reaches the queue. | A session without the hook, a detached worktree, and a command hidden in `bash -c`, a script or a variable. A manual merge of that branch is the "Manual `git merge`" row. |
+| A worktree made outside `collab start` (agent with worktree isolation, `git worktree add`) | The Claude Code worktree hook denies it in an enabled repository, with or without live tasks. | Nothing, until you run `collab adopt <id> --branch <ref> --scope <prefix>`. Then the branch gets the scope check, the checks and the queue. See [Adopt a branch](#adopt-a-branch). | A session without the hook, a detached worktree, and a command hidden in `bash -c`, a script or a variable. A manual merge of that branch is the "Manual `git merge`" row. |
 | A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. `doctor` reports `idle-task` after 24 hours with no commits. |
 | A second clone (CI, a pod, another machine) | Nothing. | Nothing. | The clone shares no state with the first one. |
 
@@ -235,6 +235,7 @@ A commit appears in the report only while a live task exists that started before
 - git 2.43 or later (tested on 2.43 and 2.47). `make test-git-floor` runs the tests against git 2.43 in a container; it needs Docker.
 - Each landing makes a temporary checkout of the task in the landing root. The ratchet adds one checkout of the base tip. Large repositories land slowly.
 - Gates have no time limit unless you set `gate_timeout`.
+- A green record lives 7 days. `land` deletes older records when it starts. See [Reuse green records](#reuse-green-records).
 - Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.
 
@@ -271,6 +272,8 @@ keep: ["node_modules/"]         # path prefixes whose ignored files survive work
 gate_timeout: 45m               # time limit for each gate; 0 or absent means no limit
 artifacts: ["build/reports"]    # paths that a rejected task keeps from its landing tree
 strict: true                    # base checkout is integration-only even with no live task; default false
+reuse_green: shadow             # off, shadow or on; default off
+require_green: true             # submit needs a green record; default false
 ```
 
 `start` fixes the base branch for the task and records it. All live tasks share one base. While any task is live, `start` uses that base. Otherwise it reads `base` from the `.collab.yaml` in the checkout where you run it. The base branch must exist locally, must not be an `agent/` branch, and its own `.collab.yaml` must name it as `base`. `submit`, `sync` and the hooks read the config from the recorded base branch. They never read the copy in a task worktree, so a task cannot widen its own scope.
@@ -289,6 +292,41 @@ When `land` removes the worktree of a landed task, it moves the ignored files un
 
 `artifacts` lists paths, relative to the repository root, that a rejected task keeps. When `land` rejects a task, it moves each listed path that exists from the landing tree to `<git common dir>/collab/rejected/<id>/`. It copies the gate log there as `gate.log`. The `rejected` journal entry names the directory in its `artifacts` field. The next landing of the same task deletes the directory first.
 
+### Reuse green records
+
+A green record is proof that the gates passed on one tree. `collab verify` writes one, and `land` writes one after the gates pass when `reuse_green` is `shadow` or `on`. The record is a file in `<git common dir>/collab/green/`. Its name holds three values:
+
+- The git tree of the head that the gates ran on.
+- The tip of the base branch that the head was built on.
+- A hash of the `gates` list. The hash covers the command text only.
+
+`reuse_green` has three values. The default is `off`.
+
+| Value | Effect on `land` |
+|---|---|
+| `off` | `land` neither reads nor writes records. |
+| `shadow` | `land` runs the gates. It journals `would_reuse` as `true` or `false` on the `landed` entry, or on the `rejected` entry if a gate fails. |
+| `on` | `land` skips the gates when a record has the same tree, base tip and gate hash. It prints `collab: <id>: gates reused (green record <tree>)` on stderr and journals `gates` set to `reused` on the `landed` entry. |
+
+The checks (scope, conflict markers, revert guard, ratchet) always run. Only the gates can be skipped. With no `gates`, `land` reads no record.
+
+A record matches only when all three values match. If another task lands first, the base tip moves, and the gates run again. A task that changes the tree also gets a new key. Reuse is therefore safe only for a gate whose result depends on the tree and nothing else.
+
+A gate that reads state outside the tree is not safe to reuse. That state includes the network, the clock, untracked files and caches. A record says that the gate passed once. It does not say that the gate would pass again. Set `reuse_green: shadow` first. Read the `would_reuse` values in the journal and the outcomes of the landings. Move to `on` when you trust the gates.
+
+`require_green: true` makes `submit` refuse a task whose head has no record for the current tip of the base branch. The error is `no green record for this head: require_green is set and agent/<id> has no record on <base>; run collab sync, then collab verify`. `require_green` works with any `reuse_green` value.
+
+`collab verify` writes a record before you submit. See [Verify a task](#verify-a-task).
+
+Every gate sees these environment variables:
+
+| Variable | Value |
+|---|---|
+| `COLLAB_PHASE` | `land` for `collab land`, `verify` for `collab verify`, `verify-ahead` for `collab verify --ahead`. |
+| `COLLAB_TASK` | The task id. |
+| `COLLAB_BASE_TIP` | The base tip that the head is built on. For `verify --ahead`, the head of the landing in progress. |
+| `COLLAB_HEAD` | The commit that the gates run on. |
+
 ## Run a task
 
 1. Start the task. The command prints the worktree path alone, so you can change into it.
@@ -305,26 +343,89 @@ When `land` removes the worktree of a landed task, it moves the ignored files un
    ```
 
    If `sync` reports conflicts, read the base commits it lists. Edit each file to keep the intent of both sides. Then run `git add <file>` and `git rebase --continue`.
-4. Queue the task. The worktree must be clean.
+4. Optional: run the checks and gates now, so a failure shows before you queue. See [Verify a task](#verify-a-task).
+
+   ```sh
+   collab verify
+   ```
+
+5. Queue the task. The worktree must be clean.
 
    ```sh
    collab submit
    ```
 
-5. Land the queue from the base checkout. Add `--wait` to wait for another `land` run. To land only some tasks, name them. `land` lands them in the order that you give.
+6. Land the queue from the base checkout. Add `--wait` to wait for another `land` run. To land only some tasks, name them. `land` lands them in the order that you give.
 
    ```sh
    collab land
    collab land fix-billing fix-login
    ```
 
-6. Check the state at any time.
+7. Check the state at any time.
 
    ```sh
    collab status
    collab radar
    collab doctor
    ```
+
+### Verify a task
+
+`collab verify [<id>]` runs the checks and the gates of a landing in the task worktree. When they all pass, it writes a green record for the head and the current base tip. Run it after `sync` and before `submit`. Without an id, it uses the task of the branch that is checked out.
+
+```sh
+collab verify
+```
+
+```text
+collab: fix-login: green at 4d1e0a7c on 0e2e79de
+```
+
+- The command refuses a dirty worktree, a rebase in progress and a branch that lacks the base tip. In the last case, run `collab sync` first.
+- It reads the gates and the other config from the base branch, as `land` does.
+- If a check or gate fails, it prints `<id>: not green` and the detail. It exits 3 and writes no record.
+- When `reuse_green` is `off`, it prints a note on stderr: `collab: note: reuse_green is off; collab land will not use this record`.
+- It writes a `verified` journal entry with the fields `head`, `base_tip` and `phase`.
+
+The record stays valid only while the base tip is the same. After another task lands, run `collab sync` and `collab verify` again.
+
+`collab verify --ahead [<id>]` verifies a queued or active task against the head of the landing in progress, so you do not wait for that landing to finish. It reads `landing.json`, rebases the task onto the head that the landing made, and runs the checks and gates there. The record uses that head as its base tip. The record matches a later landing only if the landing in progress succeeds and moves the base to that head. If that landing fails, no landing computes the same key, and the record stays unused. The command fails with exit 1 when:
+
+- No landing is in progress.
+- The landing has not made its head yet. The head exists after the rebase and the regeneration.
+- The task is the one that lands.
+
+It exits 3 and prints `<id>: conflicts with the landing in progress` when the task does not rebase onto that head. The rebase runs in a temporary worktree that the command removes.
+
+### Adopt a branch
+
+`collab adopt` registers a branch that you made outside `collab start`, for example a branch from a session without the hooks. The branch then gets the same scope check, revert guard, checks, gates and queue as any task.
+
+```sh
+collab adopt fix-session --branch my-feature --scope internal/session
+```
+
+The command takes the same `--scope` and `--owner` flags as `start`. `--branch` accepts a branch or a commit. It prints the worktree path on stdout and this line on stderr:
+
+```text
+collab: adopted <id> on agent/<id> from <ref> (<sha>), base <sha>, scope <prefix>
+```
+
+- The task base is the merge base of the branch and the base branch. The revert guard window starts there. Commits that landed on the base before that merge base are not protected for this task.
+- The command creates the branch `agent/<id>` at the commit of `<ref>`, with its worktree. It does not move or delete `<ref>`, and it never fetches or pushes.
+- It refuses a ref that is not a commit. It refuses a ref with no history in common with the base branch. It refuses a branch that the base branch already holds.
+- It refuses a branch that changes a path outside the scope, the `shared` paths and the `generated` paths. It also refuses a scope that another live task holds.
+- It writes an `adopted` journal entry with the fields `ref`, `sha`, `base_sha` and `scope`.
+
+For a branch in a separate clone, fetch it into this clone first, then adopt the fetched ref:
+
+```sh
+git fetch <remote> <branch>
+collab adopt <id> --branch FETCH_HEAD --scope <prefix>
+```
+
+Continue in the worktree with `collab sync`, `collab verify` and `collab submit`.
 
 To take a queued task out of the queue, run `collab unsubmit <id>`. The task becomes `active` again. Submit it again to queue it at the back. `unsubmit` stops with an error while a `land` run works. `collab sync` also refuses a queued task, because a rebase moves the branch and `land` bounces a task whose branch moved.
 
@@ -358,9 +459,11 @@ To release a task and remove its worktree and branch in one step, run `collab ab
 | Command | Purpose |
 |---|---|
 | `start <id> --scope <prefix>... [--owner <name>]` | Claim a scope and create the worktree. The owner defaults to `$COLLAB_OWNER`, then `$USER`. |
-| `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. |
+| `adopt <id> --branch <ref> --scope <prefix>... [--owner <name>]` | Register a branch made outside `start` as a task. It prints the worktree path. See [Adopt a branch](#adopt-a-branch). |
+| `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. With `require_green`, it needs a green record. |
 | `sync [<id>]` | Rebase onto the base branch. It refuses a queued task. Run `unsubmit` first. |
 | `scope add\|rm <id> <prefix>...` | Widen or narrow the scope of a task that is not queued. See [Run a task](#run-a-task). |
+| `verify [--ahead] [<id>]` | Run the checks and gates in the task worktree and write a green record. `--ahead` builds on the landing in progress. See [Verify a task](#verify-a-task). |
 | `unsubmit <id>` | Take a queued task out of the queue. It stops with an error while `land` runs. |
 | `abandon [--remove [--discard]] <id>` | Release the scope of a task. `--remove` also deletes the worktree and branch. `--discard` drops uncommitted changes and unlanded commits. A queued task cannot be abandoned while `land` runs. Run the command again when it finishes. |
 | `land [--wait] [<id>...]` | Land every queued task, or only the named tasks in the order given. A task that is unknown, repeated or not queued is an error before any landing. |
@@ -383,7 +486,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-wor
 | 0 | Success. |
 | 1 | Error. The message on stderr starts with `collab: `. |
 | 2 | A hook check denied the change. |
-| 3 | `land` conflicted, rejected or bounced at least one task, `sync` has conflicts, or `doctor` has findings. |
+| 3 | `land` conflicted, rejected or bounced a task, `sync` has conflicts, `verify` found a failed check, a failed gate or a conflict, or `doctor` has findings. |
 
 ## Reading `collab doctor`
 
@@ -436,7 +539,7 @@ The log holds the output of every gate of the task, each after a `== gate <n>/<t
 | `conflict-markers` | An added line that starts with `<<<<<<< ` or `>>>>>>> `. The finding names the first one in each file. | It ignores `=======` and every line that the task did not add. |
 | `revert-guard` | A task that removes or changes lines that other tasks landed after it started, keeps lines that they removed, or brings back a file that they deleted. See below. | It does not catch a semantic revert that changes no line, or the restore of a line without a letter or digit. |
 | `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
-| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate, or the first gate that exceeds `gate_timeout`, rejects the task. | Only as strong as the gate commands. Without `gate_timeout`, a gate has no time limit. |
+| `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate, or the first gate that exceeds `gate_timeout`, rejects the task. | Only as strong as the gate commands. Without `gate_timeout`, a gate has no time limit. With `reuse_green: on`, a matching green record skips the gates. See [Reuse green records](#reuse-green-records). |
 
 A textual conflict during the rebase sets the task to `conflict`. Run `collab sync`, resolve the files, and submit again.
 
@@ -496,6 +599,7 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 ### Queue behaviour
 
 - A regenerate command, a check, or a gate that moves `HEAD` or leaves tracked files changed rejects the task. Untracked files do not count. A regenerate command can change files under its own `path`. `land` commits them as `chore: regenerate <path>`.
+- With `reuse_green: on`, `land` skips the gates of a task that has a green record with the same tree, base tip and gate list. The checks still run.
 - A check that cannot run rejects that one task. `land` continues with the next task. A cancelled run stops `land`.
 - A gate that exceeds `gate_timeout` rejects that one task with the detail `gate timed out after <limit>: <gate>`. `land` continues with the next task.
 - If a land run stops with an error, or an interrupt (SIGINT or SIGTERM) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
@@ -604,10 +708,11 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 State lives under `<git common dir>/collab/`. Every worktree of the clone shares it, and git does not track it.
 
 - `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
-- `journal.jsonl` holds one line per event: started, submitted, unsubmitted, scope-changed, abandoned, landing-started, landing-intent, landed, land-failed, conflict, rejected, bounced, waived. The `v` field of each line holds the format version.
+- `journal.jsonl` holds one line per event: started, adopted, submitted, unsubmitted, scope-changed, abandoned, verified, landing-started, landing-intent, landed, land-failed, conflict, rejected, bounced, waived. The `v` field of each line holds the format version. A `landed` entry has `gates` set to `reused` when a green record replaced the gates. In `shadow` mode it has `would_reuse` set to `true` or `false`.
 - `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
 - `ratchet/` holds the ratchet cache. Ratchet runs made by an older `collab` can leave directories there.
-- `landing.json` marks the landing in progress. It holds the task, the phase, the start time and the pid of the `land` process. `land` removes it when the task settles.
+- `landing.json` marks the landing in progress. It holds the task, the phase, the start time, the pid of the `land` process, and the `head` that the task will land at. The `head` appears after the rebase and the regeneration. `collab verify --ahead` reads that head. `land` removes it when the task settles.
+- `green/` holds the green records, one file for each key. `land` deletes records older than 7 days.
 - `logs/<id>.log` holds the gate output of the last landing of the task.
 - `rejected/<id>/` holds the `artifacts` of a rejected task and a copy of its gate log.
 - `kept/<id>/` holds the ignored files that `keep` saved.
