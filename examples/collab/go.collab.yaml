@@ -27,3 +27,14 @@ generated:
 # Ignored path prefixes that survive worktree removal (moved aside, not deleted).
 keep:
   - .env.local
+
+# Paths that a task changes only with approval (collab scope add <id> --allow-protected).
+# .collab.yaml is always protected.
+protect:
+  - .github/workflows
+
+# Uncomment to verify the next queued task while a landing runs its gates. Default: off.
+# verify_ahead: auto
+
+# Uncomment to keep only the newest N gate logs and rejected directories. Default: 0, keep all.
+# log_retention: 50

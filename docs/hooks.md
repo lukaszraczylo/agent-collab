@@ -12,7 +12,54 @@ Five hooks connect `collab` to your editor tool and to git. All five are optiona
 
 Each hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
 
-All hooks fail open. On an internal error they print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
+On an internal error, such as a git failure, the hooks fail open. They print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
+
+One case fails closed: a `.collab.yaml` on the base tip that does not parse. See [A broken `.collab.yaml`](#a-broken-collabyaml).
+
+The hooks print each unknown-key warning of `.collab.yaml` on stderr as `collab: warning: .collab.yaml: line <n>: unknown key "<key>" is ignored`. The warning does not change the decision.
+
+## A broken `.collab.yaml`
+
+If the `.collab.yaml` on the base tip has a syntax, type or value error, the hooks cannot read the scope rules. They deny instead of allowing, because an allowed change would switch every guard off. This applies to the editor hook, the `pre-commit` hook, the `pre-merge-commit` hook and the worktree hook.
+
+An edit or a commit that touches only `.collab.yaml` is allowed, so an agent can fix the file. A commit with no staged paths is allowed too. The base tip is the committed file on the base branch. A fix in the working tree does not help until you commit it to the base branch.
+
+```text
+write to internal/login/login.go denied: .collab.yaml on main does not parse, so scope rules cannot be checked: parse .collab.yaml: strict: want true or false, got "maybe"; fix .collab.yaml and commit it to main (a change to only .collab.yaml is allowed), or set COLLAB_HOOK_FAIL_OPEN=1 to turn the checks off until it is fixed
+```
+
+`collab check-write` and `collab check-commit` exit 2 on this denial.
+
+To restore the old fail-open behaviour, set `COLLAB_HOOK_FAIL_OPEN=1` in the environment of the hook. The hook then prints the denial text as a warning and exits 0. Unset the variable after you fix the file.
+
+```sh
+COLLAB_HOOK_FAIL_OPEN=1 collab check-write "$PWD/internal/login/login.go"
+```
+
+Only the value `1` switches the denial off. The variable has no effect on any other decision.
+
+## Protected paths
+
+A task worktree cannot change a protected path without approval. The protected paths are `.collab.yaml` and every `protect` entry of the config. The editor hook and the `pre-commit` hook check the path before they check the scope. The denial reads:
+
+```text
+write to deploy/x denied: protected path deploy/x: needs coordinator approval: collab scope add t3 --allow-protected
+```
+
+The coordinator approves the task with `collab scope add <id> --allow-protected`. The next call of the hook reads the approval. See [Protected paths](../README.md#protected-paths) in the README.
+
+## Harnesses without pre-edit hooks
+
+This repository ships an editor hook for Claude Code only. For omp, kilo, opencode, goose and plain shells, treat every write as unchecked. The write reaches the disk before any check runs.
+
+Two parts still cover it:
+
+- The git `pre-commit` hook runs `collab check-commit`. It denies a commit with a path outside the scope, a commit on the base branch while tasks are live, and a commit that changes a protected path without approval.
+- The merge queue runs the same scope check at `collab submit` and at `collab land`.
+
+The hook denies at commit time, not at write time. An agent finds out about an out-of-scope edit only when it commits. A `git commit --no-verify` skips the hook, and the queue then catches the path at `submit`.
+
+Install the global git hooks from [`examples/hooks`](../examples/hooks/) for these harnesses. They cover every repository on the machine, and an agent that works in a task worktree gets the check without any per-harness setup. See [Install for every repository](#install-for-every-repository) and [The one-directory trap](#the-one-directory-trap). Check the result with `collab doctor`, which reports `hook-inactive` when the `pre-commit` hook is missing.
 
 ## Claude Code hook
 
