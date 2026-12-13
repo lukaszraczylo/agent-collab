@@ -32,6 +32,8 @@ type StartInput struct {
 	ID    string
 	Owner string
 	Scope []string
+	// AllowProtected approves changes to protected paths from the start.
+	AllowProtected bool
 }
 
 // Start claims the scope and creates the task worktree on branch agent/<id>. It never fetches or pushes.
@@ -91,14 +93,18 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, in St
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("resolve base %s: %w", base, err)
 	}
-	return d.create(ctx, dir, repo, slot, newTask{
+	out, err := d.create(ctx, dir, repo, slot, newTask{
 		task: registry.Task{
-			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Scope: want,
+			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Scope: want, AllowProtected: in.AllowProtected,
 		},
 		startAt: baseSHA,
 		event:   EventStarted,
 		fields:  map[string]string{FieldBaseSHA: baseSHA, FieldScope: strings.Join(want, scopeSep)},
 	})
+	if err != nil || !in.AllowProtected {
+		return out, err
+	}
+	return out, d.journal(EventProtectApproved, out.ID, map[string]string{FieldOwner: out.Owner})
 }
 
 // slot is the branch and worktree location reserved for a new task.

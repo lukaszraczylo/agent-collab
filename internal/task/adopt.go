@@ -13,6 +13,10 @@ import (
 // EventAdopted is the journal event of a branch registered as a task after the fact.
 const EventAdopted = "adopted"
 
+const fetchHead = "FETCH_HEAD"
+
+const adoptFix = "widen --scope, or drop the path from the branch"
+
 // FieldRef is the journal field that names the adopted ref.
 const FieldRef = "ref"
 
@@ -28,10 +32,13 @@ type AdoptInput struct {
 	ID    string
 	Ref   string
 	Owner string
-	Scope []string
+	// Remote, when set, makes Adopt fetch the branch Ref from that remote and adopt the fetched tip.
+	Remote string
+	Scope  []string
 }
 
-// Adopt registers a branch made outside collab start as an active task on agent/<id>. It never fetches or pushes.
+// Adopt registers a branch made outside collab start as an active task on agent/<id>.
+// It fetches only when Remote is set, and never pushes.
 func Adopt(ctx context.Context, d Deps, dir string, in AdoptInput) (registry.Task, error) {
 	if err := registry.ValidID(in.ID); err != nil {
 		return registry.Task{}, err
@@ -47,16 +54,39 @@ func Adopt(ctx context.Context, d Deps, dir string, in AdoptInput) (registry.Tas
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("locate clone: %w", err)
 	}
+	label := in.Ref
+	if in.Remote != "" {
+		label = in.Remote + " " + in.Ref
+		if in.Ref, err = d.fetchBranch(ctx, dir, in.Remote, in.Ref); err != nil {
+			return registry.Task{}, err
+		}
+	}
 	var out registry.Task
 	err = withLock(ctx, d.Reg, func() error {
 		var err error
-		out, err = d.adoptLocked(ctx, dir, repo, in, want)
+		out, err = d.adoptLocked(ctx, dir, repo, in, want, label)
 		return err
 	})
 	return out, err
 }
 
-func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in AdoptInput, want []string) (registry.Task, error) {
+// fetchBranch fetches one branch of a remote and returns the commit it points at.
+// It resolves FETCH_HEAD at once, so a later fetch cannot change the answer.
+func (d Deps) fetchBranch(ctx context.Context, dir, remote, branch string) (string, error) {
+	if remote == "" || strings.HasPrefix(remote, "-") || branch == "" || strings.HasPrefix(branch, "-") {
+		return "", fmt.Errorf("%w: remote %q branch %q", ErrBadRef, remote, branch)
+	}
+	if _, err := d.Git.Run(ctx, dir, "fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, branchPrefix+branch); err != nil {
+		return "", fmt.Errorf("fetch %s from %s: %w", branch, remote, err)
+	}
+	sha, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", fetchHead+"^{commit}")
+	if err != nil {
+		return "", fmt.Errorf("resolve %s after fetching %s from %s: %w", fetchHead, branch, remote, err)
+	}
+	return sha, nil
+}
+
+func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in AdoptInput, want []string, label string) (registry.Task, error) {
 	tasks, err := d.Reg.List()
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("list tasks: %w", err)
@@ -76,7 +106,7 @@ func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in Ad
 	if err != nil {
 		return registry.Task{}, err
 	}
-	if err := d.requirePathsAllowed(ctx, dir, baseSHA+".."+sha, sha, want, cfg); err != nil {
+	if err := d.requirePathsAllowed(ctx, dir, baseSHA+".."+sha, sha, want, cfg, adoptFix); err != nil {
 		return registry.Task{}, err
 	}
 	return d.create(ctx, dir, repo, s, newTask{
@@ -86,7 +116,7 @@ func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in Ad
 		startAt: sha,
 		event:   EventAdopted,
 		fields: map[string]string{
-			FieldRef: in.Ref, FieldSHA: sha, FieldBaseSHA: baseSHA, FieldScope: strings.Join(want, scopeSep),
+			FieldRef: label, FieldSHA: sha, FieldBaseSHA: baseSHA, FieldScope: strings.Join(want, scopeSep),
 		},
 	})
 }

@@ -207,3 +207,63 @@ func TestLoadRef(t *testing.T) {
 		assert.NotErrorIs(t, err, config.ErrNotEnabled)
 	})
 }
+
+func TestParseIntake(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		yaml     string
+		wantErr  string
+		wantWarn string
+		want     []config.IntakeRule
+	}{
+		{name: "good no rules", yaml: "base: main\n"},
+		{
+			name: "good rule with default max",
+			yaml: "intake:\n  - pattern: \"agent/*\"\n    scope: [./pkg/, docs]\n",
+			want: []config.IntakeRule{{Pattern: "agent/*", Scope: []string{"pkg", "docs"}}},
+		},
+		{
+			name: "good explicit max",
+			yaml: "intake:\n  - pattern: x\n    scope: [a]\n    max: 2\n",
+			want: []config.IntakeRule{{Pattern: "x", Scope: []string{"a"}, Max: 2}},
+		},
+		{name: "bad missing pattern", yaml: "intake:\n  - scope: [a]\n", wantErr: "intake[0].pattern"},
+		{name: "bad glob", yaml: "intake:\n  - pattern: \"[\"\n    scope: [a]\n", wantErr: "intake[0].pattern"},
+		{name: "bad no scope", yaml: "intake:\n  - pattern: x\n", wantErr: "intake[0] needs at least one scope"},
+		{name: "bad escaping scope", yaml: "intake:\n  - pattern: x\n    scope: [../a]\n", wantErr: "intake[0].scope[0]"},
+		{name: "bad negative max", yaml: "intake:\n  - pattern: x\n    scope: [a]\n    max: -1\n", wantErr: "intake[0].max"},
+		{
+			name: "edge unknown key in a rule warns", yaml: "intake:\n  - pattern: x\n    scope: [a]\n    maxx: 1\n",
+			want:     []config.IntakeRule{{Pattern: "x", Scope: []string{"a"}}},
+			wantWarn: "intake[0].maxx",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			c, err := config.Parse([]byte(tt.yaml))
+			if tt.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, c.Intake)
+			if tt.wantWarn != "" {
+				require.Len(t, c.Warnings, 1)
+				assert.Contains(t, c.Warnings[0], tt.wantWarn)
+			}
+		})
+	}
+}
+
+func TestIntakeRule(t *testing.T) {
+	t.Parallel()
+	assert.Equal(t, config.DefaultIntakeMax, config.IntakeRule{}.Limit())
+	assert.Equal(t, 2, config.IntakeRule{Max: 2}.Limit())
+	r := config.IntakeRule{Pattern: "agent/*"}
+	assert.True(t, r.Matches("agent/x"))
+	assert.False(t, r.Matches("agent/x/y"), "* stops at a slash")
+	assert.False(t, config.IntakeRule{Pattern: "["}.Matches("["))
+}

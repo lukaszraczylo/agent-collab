@@ -260,3 +260,51 @@ func readFile(t *testing.T, path string) []byte {
 	require.NoError(t, err)
 	return data
 }
+
+func TestScanRef(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T) (*testrepo.Repo, string) {
+		t.Helper()
+		r := newRepo(t, map[string]string{"f.txt": fiveLines, "g.txt": fiveLines})
+		branchOff(r, "a", map[string]string{"f.txt": "1\nA\n3\n4\n5\n"})
+		r.Run("checkout", "-q", "-b", "outside", "main")
+		return r, r.Run("rev-parse", "HEAD")
+	}
+	commitOutside := func(r *testrepo.Repo, files map[string]string) string {
+		for p, body := range files {
+			r.Write(p, body)
+		}
+		r.Run("add", "-A")
+		r.Run("commit", "-q", "-m", "outside")
+		sha := r.Run("rev-parse", "HEAD")
+		r.Run("checkout", "-q", "main")
+		return sha
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  []radar.Pair
+	}{
+		{name: "good disjoint change is no pair", files: map[string]string{"g.txt": "1\nX\n3\n4\n5\n"}},
+		{
+			name: "bad change that conflicts with a live task names it", files: map[string]string{"f.txt": "1\nX\n3\n4\n5\n"},
+			want: []radar.Pair{{A: "origin/x", B: "a", Files: []string{"f.txt"}}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r, _ := setup(t)
+			sha := commitOutside(r, tt.files)
+			pairs, err := radar.ScanRef(context.Background(), r.Git, r.Dir, "origin/x", sha, "main", []registry.Task{task("a", registry.StateActive)})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, pairs)
+		})
+	}
+	t.Run("bad option-like ref is refused", func(t *testing.T) {
+		t.Parallel()
+		r, _ := setup(t)
+		_, err := radar.ScanRef(context.Background(), r.Git, r.Dir, "x", "--output=y", "main", nil)
+		require.Error(t, err)
+	})
+}

@@ -11,6 +11,10 @@ branch at the time of the check. `collab start` (`internal/task/start.go`) refus
 `collab scope add` and `collab scope rm` (`task.Amend` in `internal/task/amend.go`) change the scope of one
 live task under the registry lock, with the clash test of `task.Start` (`checkFree`).
 
+`collab start --allow-protected` and `collab scope add --allow-protected` set `AllowProtected` on the task, and
+`scope add` refuses a prefix that overlaps a protected path while the task is not approved (`task.Amend`,
+`requireApproved`). The approval alone changes no scope.
+
 Omitted: the base checkout and other branches (`policy.judgeOther`), ignored files and the `.git`
 directory.
 -/
@@ -169,5 +173,31 @@ theorem amend_rm_nonempty {own rm : List Path} (keep : ∃ s ∈ own, s ∉ rm) 
   intro h
   have : s ∈ removeFrom own rm := List.mem_filter.2 ⟨hs, by simpa using hn⟩
   simp [h] at this
+
+/-! ## Protected paths and approval
+
+`task.Amend` with `AllowProtected`. `prot` is `Config.ProtectedPaths()` of the base config (the config
+file and the `protect` entries). -/
+
+/-- The guard of `scope add`: an approved task may add any prefix; otherwise no added prefix overlaps a
+protected path (`requireApproved`). -/
+def ProtectOk (prot : List Path) (approved : Bool) (add : List Path) : Prop :=
+  approved = true ∨ ∀ w ∈ add, ∀ q ∈ prot, ¬ Overlap w q
+
+/-- Without approval, a prefix that passes the guard covers no protected path, so the new scope cannot
+let the task change one. -/
+theorem protect_guard_sound {prot add : List Path} (h : ProtectOk prot false add)
+    {w p : Path} (hw : w ∈ add) (hc : Covers w p) : ¬ Allowed p prot := by
+  rcases h with h | h
+  · exact absurd h (by decide)
+  · rintro ⟨q, hq, hqp⟩
+    exact h w hw q hq (overlap_of_common hc hqp)
+
+/-- An approve-only call adds no prefix, so the new scope is the old one and the claims stay pairwise
+clash free. Approving a queued task is safe for the same reason: the queue reads the same scope. -/
+theorem amend_approve_disjoint (f : String → String) (shared : List Path) (own : List Path)
+    (others : List (List Path)) (pre : Disjoint f shared (own :: others)) :
+    Disjoint f shared ((own ++ ([] : List Path)) :: others) := by
+  simpa using pre
 
 end Collab.Policy

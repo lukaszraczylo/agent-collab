@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
@@ -33,6 +34,7 @@ const (
 	KindLandingInterrupted = "landing-interrupted"
 	KindUnjournalled       = "unjournalled-commit"
 	KindHookInactive       = "hook-inactive"
+	KindConfigWarning      = "config-warning"
 	KindLandLeftover       = "land-leftover"
 	KindRatchetLeftover    = "ratchet-leftover"
 	KindRatchetCache       = "ratchet-cache"
@@ -60,7 +62,7 @@ const (
 var kindOrder = []string{
 	KindGitVersion, KindRegistryMissing, KindTaskUnreadable,
 	KindWorktreeMissing, KindBranchMissing, KindBaseMissing, KindOrphanBranch, KindOrphanWorktree,
-	KindLandingInterrupted, KindUnjournalled, KindHookInactive,
+	KindLandingInterrupted, KindUnjournalled, KindHookInactive, KindConfigWarning,
 	KindLandLeftover, KindRatchetLeftover, KindRatchetCache, KindIdleTask,
 }
 
@@ -374,6 +376,8 @@ func Remedy(f Finding) string {
 		return "inspect with `git show " + f.Subject + "`; the commit skipped the landing checks"
 	case KindHookInactive:
 		return "see docs/hooks.md"
+	case KindConfigWarning:
+		return "fix or remove the key in " + config.FileName + " on the base branch"
 	case KindRatchetCache:
 		return "rm -rf " + q
 	default:

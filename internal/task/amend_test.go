@@ -315,3 +315,131 @@ func TestAmendFreesClaimForOtherTask(t *testing.T) {
 
 	assert.Equal(t, []string{"docs"}, got.Scope)
 }
+
+const protectConfig = baseConfig + "protect:\n  - lean4\n"
+
+const refuseText = "needs coordinator approval: rerun with --allow-protected"
+
+func protectEvents(t *testing.T, f *fixture) []registry.Entry {
+	t.Helper()
+	var out []registry.Entry
+	for _, e := range f.entries(t) {
+		if e.Event == task.EventProtectApproved {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestAmendAddProtectedPath(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		wantErr string
+		scope   []string
+		in      task.AmendInput
+	}{
+		{name: "bad prefix over a protect entry", in: task.AmendInput{ID: "a", Add: []string{"lean4/notes"}}, wantErr: "protected path lean4: " + refuseText},
+		{name: "bad prefix over the config file", in: task.AmendInput{ID: "a", Add: []string{".collab.yaml"}}, wantErr: "protected path .collab.yaml: " + refuseText},
+		{name: "bad root prefix covers protected paths", in: task.AmendInput{ID: "a", Add: []string{"."}}, wantErr: refuseText},
+		{name: "good prefix off the protected paths", in: task.AmendInput{ID: "a", Add: []string{"docs"}}, scope: []string{"pkg/a", "docs"}},
+		{
+			name: "good prefix over a protect entry with the flag",
+			in:   task.AmendInput{ID: "a", Add: []string{"lean4"}, AllowProtected: true}, scope: []string{"pkg/a", "lean4"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, protectConfig)
+			f.start(t, "a", "pkg/a")
+
+			got, err := amend(f, tt.in)
+
+			if tt.wantErr != "" {
+				require.ErrorIs(t, err, task.ErrProtected)
+				assert.Contains(t, err.Error(), tt.wantErr)
+				assert.Equal(t, []string{"pkg/a"}, f.get(t, "a").Scope)
+				assert.False(t, f.get(t, "a").AllowProtected)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.scope, got.Scope)
+			assert.Equal(t, tt.in.AllowProtected, f.get(t, "a").AllowProtected)
+			assert.Len(t, protectEvents(t, f), map[bool]int{true: 1, false: 0}[tt.in.AllowProtected])
+		})
+	}
+}
+
+func TestAmendApproveOnly(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, protectConfig)
+	f.start(t, "a", "pkg/a")
+
+	got, err := amend(f, task.AmendInput{ID: "a", AllowProtected: true})
+
+	require.NoError(t, err)
+	assert.True(t, got.AllowProtected)
+	assert.Equal(t, []string{"pkg/a"}, got.Scope)
+	ev := protectEvents(t, f)
+	require.Len(t, ev, 1)
+	assert.Equal(t, "a", ev[0].Task)
+	assert.Equal(t, "tester", ev[0].Fields[task.FieldOwner])
+	for _, e := range f.entries(t) {
+		assert.NotEqual(t, task.EventScopeChanged, e.Event, "an approval changes no scope")
+	}
+
+	_, err = amend(f, task.AmendInput{ID: "a", AllowProtected: true})
+	require.NoError(t, err)
+	assert.Len(t, protectEvents(t, f), 1, "a second approval journals nothing")
+
+	_, err = amend(f, task.AmendInput{ID: "a", Add: []string{"lean4"}})
+	require.NoError(t, err, "an approved task needs no flag for a protected prefix")
+}
+
+func TestAmendApproveQueuedTask(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, protectConfig)
+	readyTask(t, f, "q")
+	queued, err := submit(f, f.Dir, task.SubmitInput{ID: "q"})
+	require.NoError(t, err)
+
+	got, err := amend(f, task.AmendInput{ID: "q", AllowProtected: true})
+
+	require.NoError(t, err, "an approval must not force an unsubmit")
+	assert.True(t, got.AllowProtected)
+	assert.Equal(t, registry.StateQueued, got.State)
+	assert.Equal(t, queued.SubmittedSHA, got.SubmittedSHA)
+	assert.Equal(t, queued.Scope, got.Scope)
+
+	_, err = amend(f, task.AmendInput{ID: "q", Add: []string{"docs"}, AllowProtected: true})
+	require.ErrorIs(t, err, task.ErrState, "a scope change of a queued task stays refused")
+}
+
+func TestAmendNothingToChange(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, protectConfig)
+	f.start(t, "a", "pkg/a")
+
+	_, err := amend(f, task.AmendInput{ID: "a"})
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--allow-protected")
+}
+
+func TestStartAllowProtected(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, protectConfig)
+
+	got, err := task.Start(context.Background(), f.Deps, f.Dir, task.StartInput{ID: "a", Owner: "boss", Scope: []string{"lean4"}, AllowProtected: true})
+
+	require.NoError(t, err)
+	assert.True(t, got.AllowProtected)
+	ev := protectEvents(t, f)
+	require.Len(t, ev, 1)
+	assert.Equal(t, "boss", ev[0].Fields[task.FieldOwner])
+
+	plain := f.start(t, "b", "pkg/b")
+	assert.False(t, plain.AllowProtected)
+	assert.Len(t, protectEvents(t, f), 1)
+}

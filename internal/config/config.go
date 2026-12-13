@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -71,6 +72,30 @@ type Generated struct {
 	Regenerate string `yaml:"regenerate"`
 }
 
+// DefaultIntakeMax is the number of branches one intake run adopts per rule when max is unset.
+const DefaultIntakeMax = 5
+
+// IntakeRule lets `collab intake --adopt` adopt the remote branches that match Pattern, into Scope.
+type IntakeRule struct {
+	Pattern string   `yaml:"pattern"` // path.Match glob over the branch name
+	Scope   []string `yaml:"scope"`
+	Max     int      `yaml:"max"` // 0: DefaultIntakeMax
+}
+
+// Limit returns the number of branches that one run adopts under the rule.
+func (r IntakeRule) Limit() int {
+	if r.Max == 0 {
+		return DefaultIntakeMax
+	}
+	return r.Max
+}
+
+// Matches reports whether the branch name fits the pattern.
+func (r IntakeRule) Matches(branch string) bool {
+	ok, err := path.Match(r.Pattern, branch)
+	return err == nil && ok
+}
+
 // Config is the parsed .collab.yaml.
 type Config struct {
 	Base         string        `yaml:"base"`
@@ -79,6 +104,7 @@ type Config struct {
 	Gates        []string      `yaml:"gates"`
 	Shared       []string      `yaml:"shared"`
 	Generated    []Generated   `yaml:"generated"`
+	Intake       []IntakeRule  `yaml:"intake"`
 	Ratchet      []string      `yaml:"ratchet"`
 	Keep         []string      `yaml:"keep"`      // ignored paths that cleanup moves aside instead of deleting
 	Artifacts    []string      `yaml:"artifacts"` // paths kept from the landing tree of a rejected task
@@ -163,7 +189,29 @@ func parse(data []byte) (*Config, error) {
 		}
 		g.Path = n
 	}
+	if err := validateIntake(c.Intake); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+func validateIntake(rules []IntakeRule) error {
+	for i := range rules {
+		r := &rules[i]
+		if _, err := path.Match(r.Pattern, ""); r.Pattern == "" || err != nil {
+			return fmt.Errorf("parse %s: intake[%d].pattern: want a glob such as agent/*, got %q", FileName, i, r.Pattern)
+		}
+		if len(r.Scope) == 0 {
+			return fmt.Errorf("parse %s: intake[%d] needs at least one scope prefix", FileName, i)
+		}
+		if err := normalizeAll(fmt.Sprintf("intake[%d].scope", i), r.Scope); err != nil {
+			return err
+		}
+		if r.Max < 0 {
+			return fmt.Errorf("parse %s: intake[%d].max: want 0 or more, got %d", FileName, i, r.Max)
+		}
+	}
+	return nil
 }
 
 // ProtectedPaths returns the config file and every protect entry. A task that changes one of
@@ -176,7 +224,13 @@ func (c *Config) ProtectedPaths() []string {
 var (
 	knownKeys          = yamlKeys(reflect.TypeFor[Config]())
 	knownGeneratedKeys = yamlKeys(reflect.TypeFor[Generated]())
+	knownIntakeKeys    = yamlKeys(reflect.TypeFor[IntakeRule]())
 )
+
+// nestedKeys maps a list key to the keys of its items.
+func nestedKeys() map[string]map[string]bool {
+	return map[string]map[string]bool{"generated": knownGeneratedKeys, "intake": knownIntakeKeys}
+}
 
 func yamlKeys(t reflect.Type) map[string]bool {
 	keys := map[string]bool{}
@@ -202,13 +256,14 @@ func unknownKeys(data []byte) []string {
 			out = append(out, fmt.Sprintf("%s: line %d: unknown key %q is ignored", FileName, key.Line, key.Value))
 			continue
 		}
-		if key.Value != "generated" || val.Kind != yaml.SequenceNode {
+		nested, ok := nestedKeys()[key.Value]
+		if !ok || val.Kind != yaml.SequenceNode {
 			continue
 		}
 		for j, item := range val.Content {
 			for k := 0; k+1 < len(item.Content); k += 2 {
-				if gk := item.Content[k]; !knownGeneratedKeys[gk.Value] {
-					out = append(out, fmt.Sprintf("%s: line %d: unknown key generated[%d].%s is ignored", FileName, gk.Line, j, gk.Value))
+				if gk := item.Content[k]; !nested[gk.Value] {
+					out = append(out, fmt.Sprintf("%s: line %d: unknown key %s[%d].%s is ignored", FileName, gk.Line, key.Value, j, gk.Value))
 				}
 			}
 		}

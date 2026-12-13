@@ -81,7 +81,31 @@ func (i *inspector) checkJournal(ctx context.Context, tasks []registry.Task) err
 		}
 		i.add(KindUnjournalled, c.SHA, detail)
 	}
-	return i.checkHook(ctx, tasks)
+	if err := i.checkHook(ctx, tasks); err != nil {
+		return err
+	}
+	return i.checkConfig(ctx, tasks)
+}
+
+// checkConfig reports the warnings of the config on the base branch, the one every command reads.
+func (i *inspector) checkConfig(ctx context.Context, tasks []registry.Task) error {
+	base := i.baseBranch(tasks)
+	if base == "" || !OptedIn(ctx, i.git, i.repo.CommonDir, base) {
+		return nil
+	}
+	cfg, err := config.LoadRef(ctx, i.git, i.repo.CommonDir, headsPrefix+base)
+	var perr *config.ParseError
+	if errors.As(err, &perr) {
+		i.add(KindConfigWarning, config.FileName, "invalid config on "+base+": "+perr.Error())
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("load config from %s: %w", base, err)
+	}
+	for _, w := range cfg.Warnings {
+		i.add(KindConfigWarning, config.FileName, w)
+	}
+	return nil
 }
 
 // checkInterrupted reports queued tasks whose landing fast-forwarded the base but never journalled landed.

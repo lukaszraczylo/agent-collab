@@ -253,6 +253,16 @@ func TestInspectHookInactive(t *testing.T) {
 			detail: ".githooks", want: true,
 		},
 		{
+			name: "absolute core.hooksPath outside the repository without a collab call",
+			setup: func(t *testing.T, f *fixture) {
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "pre-commit"), []byte("#!/bin/sh\nexit 0\n"), fileMode))
+				require.NoError(t, os.Chmod(filepath.Join(dir, "pre-commit"), execMode)) // #nosec G302 -- the hook must be executable
+				f.Run("config", "core.hooksPath", dir)
+			},
+			detail: "does not contain `collab check-commit`", want: true,
+		},
+		{
 			name: "core.hooksPath holds an active hook",
 			setup: func(t *testing.T, f *fixture) {
 				dir := filepath.Join(f.Dir, ".githooks")
@@ -292,4 +302,41 @@ func TestInspectHookIgnoredWhenNotOptedIn(t *testing.T) {
 	assert.Empty(t, f.find(t, doctor.KindHookInactive, doctor.WithBase("main")))
 	assert.False(t, doctor.OptedIn(context.Background(), f.Git, f.repo.CommonDir, "main"))
 	assert.False(t, doctor.OptedIn(context.Background(), f.Git, f.repo.CommonDir, ""))
+}
+
+func TestInspectConfigWarning(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		config  string
+		details []string
+	}{
+		{name: "good config has no warning", config: "base: main\nstrict: false\n"},
+		{
+			name: "bad unknown top-level key", config: "base: main\ngatez:\n  - make\n",
+			details: []string{"unknown key \"gatez\""},
+		},
+		{
+			name: "bad unknown key inside an intake rule", config: "base: main\nintake:\n  - pattern: a/*\n    scope: [x]\n    maxx: 2\n",
+			details: []string{"intake[0].maxx"},
+		},
+		{name: "bad unreadable config", config: "base: [\n", details: []string{"invalid config on main"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			f.Write(".collab.yaml", tc.config)
+			f.Commit("config", ".collab.yaml")
+
+			got := f.find(t, doctor.KindConfigWarning, doctor.WithBase("main"))
+
+			require.Len(t, got, len(tc.details))
+			for i, d := range tc.details {
+				assert.Equal(t, ".collab.yaml", got[i].Subject)
+				assert.Contains(t, got[i].Detail, d)
+				assert.Contains(t, doctor.Remedy(got[i]), ".collab.yaml")
+			}
+		})
+	}
 }

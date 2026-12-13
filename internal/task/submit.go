@@ -133,12 +133,13 @@ func (d Deps) requireCommits(ctx context.Context, t registry.Task, base string) 
 
 // requireInScope uses the three-dot diff, so commits that other tasks landed since the merge base do not count.
 func (d Deps) requireInScope(ctx context.Context, t registry.Task, cfg *config.Config) error {
-	return d.requirePathsAllowed(ctx, t.Worktree, t.Base+"..."+branchPrefix+t.Branch, t.Branch, t.Scope, cfg)
+	fix := "collab scope add " + t.ID + " <prefix>, or revert the path"
+	return d.requirePathsAllowed(ctx, t.Worktree, t.Base+"..."+branchPrefix+t.Branch, t.Branch, t.Scope, cfg, fix)
 }
 
 // requirePathsAllowed refuses a diff range that changes paths outside the scope, shared paths and generated paths.
-// The label names the change in a git error.
-func (d Deps) requirePathsAllowed(ctx context.Context, dir, diffRange, label string, want []string, cfg *config.Config) error {
+// The label names the change in a git error; fix tells the worker what to do about a refused path.
+func (d Deps) requirePathsAllowed(ctx context.Context, dir, diffRange, label string, want []string, cfg *config.Config, fix string) error {
 	out, err := d.Git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", diffRange)
 	if err != nil {
 		return fmt.Errorf("list changes of %s: %w", label, err)
@@ -151,7 +152,7 @@ func (d Deps) requirePathsAllowed(ctx context.Context, dir, diffRange, label str
 		}
 	}
 	if len(bad) > 0 {
-		return fmt.Errorf("%w: %s (scope: %s)", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(want, ", "))
+		return fmt.Errorf("%w: %s (scope: %s); fix: %s", ErrOutOfScope, strings.Join(bad, ", "), strings.Join(want, ", "), fix)
 	}
 	return nil
 }

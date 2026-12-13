@@ -24,6 +24,7 @@ var (
 	ErrScopeInUse = errors.New("the branch already changes paths under the prefix")
 	ErrScopeEmpty = errors.New("a task needs at least one scope prefix")
 	ErrNotInScope = errors.New("prefix is not in the task scope")
+	ErrProtected  = errors.New("protected path")
 )
 
 // AmendInput names a live task and the prefixes to add to and remove from its scope.
@@ -31,6 +32,12 @@ type AmendInput struct {
 	ID     string
 	Add    []string
 	Remove []string
+	// AllowProtected approves changes to protected paths; with no Add and no Remove it only approves.
+	AllowProtected bool
+}
+
+func (in AmendInput) approveOnly() bool {
+	return in.AllowProtected && len(in.Add) == 0 && len(in.Remove) == 0
 }
 
 // Amend widens or narrows the scope of a task that its worker still edits. Lean: Collab.Policy.amend_add_disjoint, amend_rm_keeps_changed.
@@ -38,8 +45,8 @@ func Amend(ctx context.Context, d Deps, dir string, in AmendInput) (registry.Tas
 	if err := registry.ValidID(in.ID); err != nil {
 		return registry.Task{}, err
 	}
-	if len(in.Add) == 0 && len(in.Remove) == 0 {
-		return registry.Task{}, errors.New("nothing to change: name a prefix to add or remove")
+	if len(in.Add) == 0 && len(in.Remove) == 0 && !in.AllowProtected {
+		return registry.Task{}, errors.New("nothing to change: name a prefix to add or remove, or pass --allow-protected")
 	}
 	add, err := normalizeOptional(in.Add)
 	if err != nil {
@@ -52,13 +59,14 @@ func Amend(ctx context.Context, d Deps, dir string, in AmendInput) (registry.Tas
 	var out registry.Task
 	err = withLock(ctx, d.Reg, func() error {
 		var err error
-		out, err = d.amendLocked(ctx, dir, in.ID, add, remove)
+		out, err = d.amendLocked(ctx, dir, in, add, remove)
 		return err
 	})
 	return out, err
 }
 
-func (d Deps) amendLocked(ctx context.Context, dir, id string, add, remove []string) (registry.Task, error) {
+func (d Deps) amendLocked(ctx context.Context, dir string, in AmendInput, add, remove []string) (registry.Task, error) {
+	id := in.ID
 	tasks, err := d.Reg.List()
 	if err != nil {
 		return registry.Task{}, fmt.Errorf("list tasks: %w", err)
@@ -67,7 +75,7 @@ func (d Deps) amendLocked(ctx context.Context, dir, id string, add, remove []str
 	if err != nil {
 		return registry.Task{}, err
 	}
-	if err := requireAmendable(t); err != nil {
+	if err := requireAmendable(t, in.approveOnly()); err != nil {
 		return registry.Task{}, err
 	}
 	cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
@@ -85,29 +93,62 @@ func (d Deps) amendLocked(ctx context.Context, dir, id string, add, remove []str
 	if len(kept)+len(added) == 0 {
 		return registry.Task{}, fmt.Errorf("%w: task %q would keep none; abandon it instead", ErrScopeEmpty, id)
 	}
-	if len(added) == 0 && len(remove) == 0 {
+	approve := in.AllowProtected && !t.AllowProtected
+	if !approve {
+		if err := requireApproved(t, added, cfg.ProtectedPaths()); err != nil {
+			return registry.Task{}, err
+		}
+	}
+	if len(added) == 0 && len(remove) == 0 && !approve {
 		return t, nil
 	}
 	t.Scope = append(kept, added...)
+	t.AllowProtected = t.AllowProtected || in.AllowProtected
 	if err := d.Reg.Put(t); err != nil {
 		return registry.Task{}, fmt.Errorf("store task %q: %w", id, err)
 	}
-	if err := d.journal(EventScopeChanged, id, map[string]string{
-		FieldAdded:   strings.Join(added, scopeSep),
-		FieldRemoved: strings.Join(remove, scopeSep),
-		FieldScope:   strings.Join(t.Scope, scopeSep),
-	}); err != nil {
-		return registry.Task{}, err
+	if len(added) > 0 || len(remove) > 0 {
+		if err := d.journal(EventScopeChanged, id, map[string]string{
+			FieldAdded:   strings.Join(added, scopeSep),
+			FieldRemoved: strings.Join(remove, scopeSep),
+			FieldScope:   strings.Join(t.Scope, scopeSep),
+		}); err != nil {
+			return registry.Task{}, err
+		}
+	}
+	if approve {
+		if err := d.journal(EventProtectApproved, id, map[string]string{FieldOwner: t.Owner}); err != nil {
+			return registry.Task{}, err
+		}
 	}
 	return d.Reg.Get(id)
 }
 
+// requireApproved refuses a new prefix that overlaps a protected path while the task lacks approval.
+func requireApproved(t registry.Task, added, protected []string) error {
+	if t.AllowProtected {
+		return nil
+	}
+	for _, a := range added {
+		for _, p := range protected {
+			if scope.Overlap(a, p) {
+				return fmt.Errorf("%w %s: needs coordinator approval: rerun with --allow-protected", ErrProtected, p)
+			}
+		}
+	}
+	return nil
+}
+
 // requireAmendable allows the states in which the worker still edits; the queue reads the scope of a queued task from its snapshot.
-func requireAmendable(t registry.Task) error {
+// An approval changes no scope, so it may reach a queued task.
+func requireAmendable(t registry.Task, approveOnly bool) error {
 	switch t.State {
 	case registry.StateActive, registry.StateConflict, registry.StateRejected:
 		return nil
 	case registry.StateQueued:
+		if approveOnly {
+			return nil
+		}
 		return fmt.Errorf("%w: task %q is queued and the queue checks its scope from a snapshot; "+
 			"run collab unsubmit %s, or wait for the landing", ErrState, t.ID, t.ID)
 	default:

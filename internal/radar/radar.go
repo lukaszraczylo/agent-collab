@@ -86,6 +86,31 @@ func Scan(ctx context.Context, git gitx.Runner, dir, base string, tasks []regist
 	return rep, nil
 }
 
+// ScanRef merges one outside commit with the base and with every live task branch, in memory.
+// A and B of each pair are label and the other side; B is the base branch name for the base.
+func ScanRef(ctx context.Context, git gitx.Runner, dir, label, ref, base string, tasks []registry.Task) ([]Pair, error) {
+	if base == "" || strings.HasPrefix(base, "-") || ref == "" || strings.HasPrefix(ref, "-") {
+		return nil, fmt.Errorf("radar: invalid ref %q or base %q", ref, base)
+	}
+	branches, err := liveBranches(ctx, git, dir, tasks)
+	if err != nil {
+		return nil, err
+	}
+	var pairs []Pair
+	others := []branch{{id: base, ref: base}}
+	others = append(others, branches...)
+	for _, o := range others {
+		files, err := conflicts(ctx, git, dir, ref, o.ref)
+		if err != nil {
+			return nil, err
+		}
+		if len(files) > 0 {
+			pairs = append(pairs, Pair{A: label, B: o.id, Files: files})
+		}
+	}
+	return pairs, nil
+}
+
 // liveBranches returns the live tasks whose branch exists, sorted by id.
 func liveBranches(ctx context.Context, git gitx.Runner, dir string, tasks []registry.Task) ([]branch, error) {
 	var out []branch

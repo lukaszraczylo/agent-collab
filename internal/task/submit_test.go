@@ -425,3 +425,15 @@ func TestSubmitWithoutRequireGreenIgnoresRecords(t *testing.T) {
 	assert.Equal(t, registry.StateQueued, got.State)
 	assert.NoDirExists(t, filepath.Join(f.Common, "collab", "green"))
 }
+
+func TestSubmitOutOfScopeNamesTheFix(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	tk := readyTask(t, f, "a")
+	f.commitIn(t, tk.Worktree, "stray", map[string]string{"cmd/main.go": "package main\n"})
+
+	_, err := submit(f, f.Dir, task.SubmitInput{ID: "a"})
+
+	require.ErrorIs(t, err, task.ErrOutOfScope)
+	assert.Contains(t, err.Error(), "changes outside the task scope: cmd/main.go (scope: pkg/a); fix: collab scope add a <prefix>, or revert the path")
+}

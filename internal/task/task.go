@@ -22,6 +22,8 @@ const (
 	EventAbandoned    = "abandoned"
 	EventScopeChanged = "scope-changed"
 	EventUnsubmitted  = "unsubmitted"
+	// EventProtectApproved records the coordinator's approval to change protected paths.
+	EventProtectApproved = "protect-approved"
 )
 
 // Journal field names written by this package.
@@ -29,6 +31,7 @@ const (
 	FieldBaseSHA = "base_sha"
 	FieldScope   = "scope"
 	FieldSHA     = "sha"
+	FieldOwner   = "owner"
 )
 
 // The merge queue writes this event; Sync reads it to attribute base commits.
