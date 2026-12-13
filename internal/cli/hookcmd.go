@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"path/filepath"
 
@@ -20,6 +21,7 @@ const (
 	toolBash            = "Bash"
 	toolEnterWorktree   = "EnterWorktree"
 	isolationWorktree   = "worktree"
+	failOpenOn          = "1"
 )
 
 // preToolUseInput is the part of the Claude Code PreToolUse hook input that collab reads.
@@ -46,6 +48,21 @@ type denyBody struct {
 
 func openRegistry(commonDir string) registry.Registry { return registry.NewFS(commonDir) }
 
+// failOpen reports a broken-config denial that the operator turned off with COLLAB_HOOK_FAIL_OPEN=1.
+func (a *app) failOpen(d hook.Decision) bool {
+	return d.Broken && a.env.Getenv(hook.EnvFailOpen) == failOpenOn
+}
+
+func (a *app) printWarnings(d hook.Decision) {
+	seen := map[string]bool{}
+	for _, w := range d.Warnings {
+		if !seen[w] {
+			seen[w] = true
+			a.printf(a.env.Stderr, "%s%s\n", warnPrefix, oneLine(w))
+		}
+	}
+}
+
 func (a *app) absPath(p string) string {
 	if filepath.IsAbs(p) {
 		return p
@@ -66,6 +83,10 @@ func (a *app) checkWriteCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.warn(err)
 	}
+	if a.failOpen(d) {
+		return a.warn(errors.New(d.Reason))
+	}
+	a.printWarnings(d)
 	if d.Allow {
 		return ExitOK
 	}
@@ -91,6 +112,10 @@ func (a *app) checkCommitCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.warn(err)
 	}
+	if a.failOpen(d) {
+		return a.warn(errors.New(d.Reason))
+	}
+	a.printWarnings(d)
 	if d.Allow {
 		return ExitOK
 	}
@@ -118,6 +143,10 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.warn(err)
 	}
+	if a.failOpen(d) {
+		return a.warn(errors.New(d.Reason))
+	}
+	a.printWarnings(d)
 	if d.Allow {
 		return ExitOK
 	}

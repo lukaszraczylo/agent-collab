@@ -43,16 +43,19 @@ func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) 
 		return allow(), nil
 	}
 	p, enabled, err := loadPolicy(ctx, git, open, repo)
+	if be, ok := asBroken(err); ok {
+		return be.decide("write to "+rel, rel), nil
+	}
 	if err != nil {
 		return Decision{}, err
 	}
 	if !enabled {
 		return allow(), nil
 	}
-	if reason := p.judge(rel); reason != "" {
-		return deny(fmt.Sprintf("write to %s denied: %s", rel, reason)), nil
+	if reason := p.verdict(rel); reason != "" {
+		return deny(fmt.Sprintf("write to %s denied: %s", rel, reason)).withWarnings(p), nil
 	}
-	return allow(), nil
+	return allow().withWarnings(p), nil
 }
 
 // resolvePath makes path absolute-clean and resolves symlinks of its nearest existing ancestor,

@@ -58,6 +58,9 @@ func (s WorktreeSource) denial() string {
 // It starts no git process unless the checkout has a .collab.yaml file.
 func CheckWorktree(ctx context.Context, git gitx.Runner, open Opener, dir string, src WorktreeSource) (Decision, error) {
 	on, err := enabled(ctx, git, open, dir)
+	if be, ok := asBroken(err); ok {
+		return be.decide("worktree creation"), nil
+	}
 	if err != nil || !on {
 		return allow(), err
 	}
@@ -99,7 +102,7 @@ func enabled(ctx context.Context, git gitx.Runner, open Opener, dir string) (boo
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("load config from %s: %w", base, err)
+		return false, loadError(repo.Top, base, err)
 	}
 	return true, nil
 }

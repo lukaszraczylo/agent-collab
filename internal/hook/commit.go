@@ -20,6 +20,9 @@ const (
 // It starts no git process unless the nearest checkout opted in with .collab.yaml.
 func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
 	p, top, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
+	if be, ok := asBroken(err); ok {
+		return commitBroken(ctx, git, be)
+	}
 	if err != nil {
 		return Decision{}, err
 	}
@@ -33,10 +36,24 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 	if len(staged) == 0 {
 		return allow(), nil
 	}
+	var d Decision
 	if p.branchDeny != "" {
-		return p.denyBranch(ctx, git, top, staged)
+		d, err = p.denyBranch(ctx, git, top, staged)
+	} else {
+		d = denyPaths(p, staged)
 	}
-	return denyPaths(p, staged), nil
+	return d.withWarnings(p), err
+}
+
+func commitBroken(ctx context.Context, git gitx.Runner, be *brokenConfigError) (Decision, error) {
+	staged, err := stagedPaths(ctx, git, be.top)
+	if err != nil {
+		return Decision{}, err
+	}
+	if len(staged) == 0 {
+		return allow(), nil
+	}
+	return be.decide("commit", staged...), nil
 }
 
 // CheckMerge decides whether git may create a merge commit in the worktree at dir.
@@ -44,13 +61,16 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 // It starts no git process unless the nearest checkout opted in with .collab.yaml.
 func CheckMerge(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
 	p, _, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
+	if be, ok := asBroken(err); ok {
+		return be.decide("merge"), nil
+	}
 	if err != nil {
 		return Decision{}, err
 	}
 	if !enabled || p.branchDeny == "" {
-		return allow(), nil
+		return allow().withWarnings(p), nil
 	}
-	return deny(fmt.Sprintf("merge denied: merges onto %s go through `collab land`; %s", p.base, p.branchDeny)), nil
+	return deny(fmt.Sprintf("merge denied: merges onto %s go through `collab land`; %s", p.base, p.branchDeny)).withWarnings(p), nil
 }
 
 func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {
@@ -82,7 +102,7 @@ func (p policy) denyBranch(ctx context.Context, git gitx.Runner, top string, sta
 func denyPaths(p policy, staged []string) Decision {
 	var offenders []string
 	for _, rel := range staged {
-		if reason := p.judge(rel); reason != "" {
+		if reason := p.verdict(rel); reason != "" {
 			offenders = append(offenders, rel+": "+reason)
 		}
 	}

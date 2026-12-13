@@ -200,19 +200,6 @@ func TestCheckWriteOtherBranches(t *testing.T) {
 	}
 }
 
-func TestCheckWriteErrors(t *testing.T) {
-	t.Parallel()
-	t.Run("bad broken config file", func(t *testing.T) {
-		t.Parallel()
-		e := newEnv(t)
-		wt := e.task(t, "a", registry.StateActive, "pkg/a")
-		e.Write(".collab.yaml", "bogus: [\n")
-		e.Commit("break the config", ".collab.yaml")
-		_, err := hook.CheckWrite(context.Background(), e.Git, open, filepath.Join(wt, "x.go"))
-		require.Error(t, err)
-	})
-}
-
 // TestCheckWriteDriftedClaims covers two live claims that overlap because the shared list changed
 // after both tasks started. Lean: Collab.Policy.exclusive.
 func TestCheckWriteDriftedClaims(t *testing.T) {

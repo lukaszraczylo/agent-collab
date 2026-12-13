@@ -25,7 +25,11 @@ const (
 // Decision is the verdict of a check. Reason is set when Allow is false.
 type Decision struct {
 	Reason string
-	Allow  bool
+	// Warnings are config warnings to print once; they never change the verdict.
+	Warnings []string
+	Allow    bool
+	// Broken marks a denial for a config that does not parse; COLLAB_HOOK_FAIL_OPEN turns it off.
+	Broken bool
 }
 
 // Opener returns the registry stored under a git common dir.
@@ -63,7 +67,7 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 		return policy{}, false, nil
 	}
 	if err != nil {
-		return policy{}, false, fmt.Errorf("load config from %s: %w", base, err)
+		return policy{}, false, loadError(repo.Top, base, err)
 	}
 	if idle && (!cfg.Strict || cfg.Base != base) {
 		return policy{}, false, nil
