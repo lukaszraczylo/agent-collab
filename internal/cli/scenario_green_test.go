@@ -361,3 +361,137 @@ func (g *greenHarness) setState(id string, state registry.State) {
 	tk.State = state
 	require.NoError(g.t, reg.Put(tk))
 }
+
+const (
+	eventAheadStarted  = "ahead-started"
+	eventAheadFinished = "ahead-finished"
+	eventAheadSkipped  = "ahead-skipped"
+	fieldResult        = "result"
+	fieldBehind        = "behind"
+	aheadAuto          = "verify_ahead: auto\nverify_ahead_max_load: 1000000\n"
+)
+
+// aheadGate logs "<phase> <task>" per gate run. The land gate of a waits until b's ahead gate has
+// started, so the two overlap. holdB makes the ahead gate of b hang, and failA makes a's land gate fail.
+func aheadGate(holdB, failA bool) string {
+	script := `echo "$COLLAB_PHASE $COLLAB_TASK" >> "$GATE_LOG"
+if [ "$COLLAB_PHASE $COLLAB_TASK" = "land a" ]; then
+  i=0
+  while ! grep -q 'verify b' "$GATE_LOG" && [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done
+`
+	if failA {
+		script += "  exit 1\n"
+	}
+	script += "fi\n"
+	if holdB {
+		script += "[ \"$COLLAB_PHASE $COLLAB_TASK\" = \"verify b\" ] && sleep 60\n"
+	}
+	return script + "exit 0\n"
+}
+
+// aheadHarness is a repository whose gate script logs each run to a file outside it.
+type aheadHarness struct {
+	*greenHarness
+	log string
+}
+
+func newAhead(t *testing.T, extra, script string) *aheadHarness {
+	t.Helper()
+	dir := t.TempDir()
+	gateLog, gatePath := filepath.Join(dir, "gate.log"), filepath.Join(dir, "gate.sh")
+	// The log path travels in the script, not the environment, which the harness does not forward.
+	body := "GATE_LOG=" + gateLog + "\n" + script
+	require.NoError(t, os.WriteFile(gatePath, []byte(body), fileMode))
+	cfg := "base: main\nreuse_green: on\n" + extra + "gates:\n  - 'sh " + gatePath + "'\n"
+	h := newHarness(t, cfg, map[string]string{"pkg/.keep": "", "shared.txt": sharedSeed})
+	return &aheadHarness{greenHarness: &greenHarness{harness: h}, log: gateLog}
+}
+
+// phaseRuns counts the gate runs of one task in one phase.
+func (a *aheadHarness) phaseRuns(phase, task string) int {
+	a.t.Helper()
+	data, err := os.ReadFile(a.log) // #nosec G304 -- test path under t.TempDir
+	if os.IsNotExist(err) {
+		return 0
+	}
+	require.NoError(a.t, err)
+	return strings.Count(string(data), phase+" "+task+"\n")
+}
+
+func (a *aheadHarness) events(name string) []registry.Entry {
+	a.t.Helper()
+	var out []registry.Entry
+	for _, e := range a.journal() {
+		if e.Event == name {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// queueTwo starts a and b, each with one commit, and queues them in that order.
+func (a *aheadHarness) queueTwo() {
+	a.t.Helper()
+	wtA, wtB := a.work("a"), a.work("b")
+	a.mustOK(a.cli(wtA, "", "submit"))
+	a.mustOK(a.cli(wtB, "", "submit"))
+}
+
+func TestScenarioAutoAheadVerifiesNextTaskDuringLanding(t *testing.T) {
+	t.Parallel()
+	a := newAhead(t, aheadAuto, aheadGate(false, false))
+	a.queueTwo()
+
+	r := a.mustOK(a.base("land"))
+
+	assert.Contains(t, r.out, "a: landed")
+	assert.Contains(t, r.out, "b: landed")
+	assert.Equal(t, 1, a.phaseRuns("verify", "b"), "b gates run once, ahead")
+	assert.Zero(t, a.phaseRuns("land", "b"), "b must reuse the record made ahead")
+	assert.Equal(t, 1, a.phaseRuns("land", "a"))
+	assert.Equal(t, gatesReused, a.landed("b")[fieldGates])
+	require.Len(t, a.events(eventAheadStarted), 1)
+	started := a.events(eventAheadStarted)[0]
+	assert.Equal(t, "b", started.Task)
+	assert.Equal(t, "a", started.Fields[fieldBehind])
+	assert.NotEmpty(t, started.Fields["base_tip"])
+	require.Len(t, a.events(eventAheadFinished), 1)
+	assert.Equal(t, "green", a.events(eventAheadFinished)[0].Fields[fieldResult])
+	assert.Contains(t, r.err, "collab: ahead-started: b on ")
+	assert.Contains(t, r.err, " behind a\n")
+	assert.Contains(t, r.err, "collab: ahead-finished: b green in ")
+}
+
+func TestScenarioAutoAheadCancelledWhenLandingFails(t *testing.T) {
+	t.Parallel()
+	a := newAhead(t, aheadAuto, aheadGate(true, true))
+	a.queueTwo()
+
+	r := a.base("land")
+
+	assert.Equal(t, cli.ExitIncomplete, r.code, "stdout: %s\nstderr: %s", r.out, r.err)
+	assert.Contains(t, r.out, "a: rejected")
+	assert.Contains(t, r.out, "b: landed")
+	assert.Equal(t, 1, a.phaseRuns("verify", "b"))
+	assert.Equal(t, 1, a.phaseRuns("land", "b"), "b runs its own gate once a failed")
+	require.Len(t, a.events(eventAheadFinished), 1)
+	assert.Equal(t, "cancelled", a.events(eventAheadFinished)[0].Fields[fieldResult])
+	assert.NotContains(t, a.landed("b"), fieldGates)
+	assert.NoDirExists(t, filepath.Join(queue.LandRoot(filepath.Join(a.repo.Dir, ".git")), "_ahead-b"))
+}
+
+func TestScenarioAutoAheadOffByDefault(t *testing.T) {
+	t.Parallel()
+	a := newAhead(t, "", aheadGate(false, false))
+	a.queueTwo()
+
+	r := a.mustOK(a.base("land"))
+
+	assert.Contains(t, r.out, "b: landed")
+	assert.Zero(t, a.phaseRuns("verify", "b"))
+	assert.Equal(t, 1, a.phaseRuns("land", "b"))
+	for _, name := range []string{eventAheadStarted, eventAheadFinished, eventAheadSkipped} {
+		assert.Empty(t, a.events(name), name)
+	}
+	assert.NotContains(t, r.out+r.err, "ahead")
+}

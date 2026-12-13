@@ -435,6 +435,8 @@ type VerifyOptions struct {
 	Phase  string
 	Checks []check.Check
 	Task   registry.Task
+	// SkipRecorded ends the run with VerifyResult.Recorded set when a green record of the key exists, before any gate.
+	SkipRecorded bool
 }
 
 // VerifyResult is the outcome of Verify.
@@ -444,6 +446,8 @@ type VerifyResult struct {
 	BaseTip string // base tip the record is keyed on
 	Detail  string // why the checks or gates failed
 	Green   bool
+	// Recorded is true when SkipRecorded found a green record, so nothing ran.
+	Recorded bool
 }
 
 // AheadResult is the outcome of VerifyAhead.
@@ -520,6 +524,11 @@ func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip str
 		return VerifyResult{}, fmt.Errorf("resolve head: %w", err)
 	}
 	res := VerifyResult{Head: head, BaseTip: baseTip}
+	if o.SkipRecorded {
+		if res.Key, res.Recorded, err = l.recordedKey(ctx, dir, head, baseTip, o.Cfg.Gates); err != nil || res.Recorded {
+			return res, err
+		}
+	}
 	tasks, err := l.o.Reg.List()
 	if err != nil {
 		return res, fmt.Errorf("list tasks: %w", err)
@@ -555,6 +564,19 @@ func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip str
 	return res, nil
 }
 
+// recordedKey returns the green key of the tree at head and whether a record of it exists.
+func (l *lander) recordedKey(ctx context.Context, dir, head, baseTip string, gates []string) (green.Key, bool, error) {
+	key, err := greenKey(ctx, l.o.Git, dir, head, baseTip, gates)
+	if err != nil {
+		return key, false, err
+	}
+	found, err := green.Open(l.commonDir).Has(key)
+	if err != nil {
+		return key, false, fmt.Errorf("look up green record: %w", err)
+	}
+	return key, found, nil
+}
+
 // VerifyAhead verifies the task as it would be after the landing in progress. It rebases the task
 // tip onto the head named in the landing marker, in a throwaway worktree, and runs the checks and
 // gates there. The record is keyed on that head as the base tip. If the landing ahead fails, the
@@ -574,9 +596,14 @@ func VerifyAhead(ctx context.Context, o VerifyOptions) (res AheadResult, err err
 	case cur.Task == o.Task.ID:
 		return res, fmt.Errorf("%w: %s", ErrOwnLanding, o.Task.ID)
 	}
-	cfg, err := config.LoadRef(ctx, o.Git, o.CommonDir, cur.Head)
+	return verifyAheadOn(ctx, o, cur.Head)
+}
+
+// verifyAheadOn verifies the task rebased onto head, a head that a landing in progress made.
+func verifyAheadOn(ctx context.Context, o VerifyOptions, head string) (res AheadResult, err error) {
+	cfg, err := config.LoadRef(ctx, o.Git, o.CommonDir, head)
 	if err != nil {
-		return res, fmt.Errorf("load config at %s: %w", cur.Head, err)
+		return res, fmt.Errorf("load config at %s: %w", head, err)
 	}
 	o.Cfg = cfg
 	l := verifier(o)
@@ -591,7 +618,7 @@ func VerifyAhead(ctx context.Context, o VerifyOptions) (res AheadResult, err err
 	if err != nil {
 		return res, err
 	}
-	conflict, err := l.rebaseAhead(ctx, wt, cur.Head, mergeBase)
+	conflict, err := l.rebaseAhead(ctx, wt, head, mergeBase)
 	if err != nil {
 		return res, err
 	}
@@ -599,7 +626,7 @@ func VerifyAhead(ctx context.Context, o VerifyOptions) (res AheadResult, err err
 		res.Conflict, res.Detail = true, detailConflict
 		return res, nil
 	}
-	res.VerifyResult, err = l.verifyAt(ctx, o, wt, cur.Head)
+	res.VerifyResult, err = l.verifyAt(ctx, o, wt, head)
 	return res, err
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/loadavg"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -136,6 +137,10 @@ type Options struct {
 	OnReuse func(GateReuse)
 	// OnWarn is called with a problem that did not stop the run, such as a journal that recovery cannot trust.
 	OnWarn func(string)
+	// OnAhead is called for each step of the automatic verify-ahead run, from the land or the run goroutine.
+	OnAhead func(AheadEvent)
+	// Load reads the 1-minute load average; verify_ahead does not start a run when it errors.
+	Load   func() (float64, error)
 	IDs    []string      // when set, land only these queued tasks, in this order
 	Checks []check.Check // run in order after the rebase, before the gates
 	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
@@ -187,6 +192,10 @@ type verdict struct {
 // lander holds the per-run state of one Land call. base is set per task.
 type lander struct {
 	mark *marker
+	// ahead is the automatic verify-ahead state, shared by every task of the run.
+	ahead *aheadState
+	// seen is the set of submissions that the run has tried, shared by every task of the run.
+	seen map[string]bool
 	// holds releases the tree locks of this run, by tree path.
 	holds map[string]func() error
 	// took holds the seconds fields of one task; nil outside a landing.
@@ -247,8 +256,12 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, err
 	}
+	if o.Load == nil {
+		o.Load = loadavg.One
+	}
 	l := &lander{o: o, commonDir: repo.CommonDir, lockWait: lockWait}
 	l.mark = l.newMarker()
+	l.ahead = &aheadState{reg: o.Reg, on: o.OnAhead}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, l.journalLandFailed(l.running, err))
@@ -265,6 +278,9 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	// A task can be submitted, moved or unsubmitted while the run works, so the run lands the head
 	// of the queue and lists again after each task. Named ids keep the order that the caller gave.
 	seen := map[string]bool{}
+	l.seen = seen
+	// Registered after the marker defer, so it runs first: the run ends before the marker clears.
+	defer l.cancelAhead()
 	for {
 		batch := unseenQueued(tasks, seen)
 		if chosen != nil {
@@ -284,6 +300,10 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 			out, err := l.landOne(ctx, t)
 			if cerr := l.mark.clear(); cerr != nil {
 				err = errors.Join(err, cerr)
+			}
+			if err != nil || out.State != registry.StateLanded {
+				// The base will not reach the predicted tip, so the run is useless.
+				l.cancelAhead()
 			}
 			if err != nil {
 				return outcomes, fmt.Errorf("land %s: %w", t.ID, err)
@@ -396,7 +416,7 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 	if err := l.mark.phase(PhaseRebase); err != nil {
 		return Outcome{}, err
 	}
-	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base, mark: l.mark, took: map[string]time.Duration{FieldLockWaitS: l.lockWait}}
+	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base, mark: l.mark, ahead: l.ahead, seen: l.seen, took: map[string]time.Duration{FieldLockWaitS: l.lockWait}}
 	l.lockWait = 0
 	v, baseTip, err := tl.prepareBase(ctx, t)
 	if err != nil {
@@ -540,6 +560,8 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err := l.mark.phase(PhaseGates); err != nil {
 		return nil, "", err
 	}
+	l.settleAhead(ctx, t, cfg, baseTip)
+	l.startAhead(ctx, t, cfg, head)
 	v, err = l.gatesOrReuse(ctx, wt, cfg, t, baseTip, head)
 	return v, head, err
 }

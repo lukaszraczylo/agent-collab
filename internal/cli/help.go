@@ -139,7 +139,9 @@ func commandDocs() map[string]commandDoc {
 			about: "Lands every queued task on the base branch in queue order, or only the named tasks in the order given. " +
 				"For each task it rebases in a temporary worktree, runs the checks and the gates, and fast-forwards the base. " +
 				"It updates the task records, appends to the journal and removes the worktree of each landed task. " +
-				"A task submitted while the run works lands in the same run. A named task that is unknown or not queued is an error before any landing.",
+				"A task submitted while the run works lands in the same run. A named task that is unknown or not queued is an error before any landing. " +
+				"With verify_ahead: auto in .collab.yaml, the run also verifies the next queued task in the background while a task runs its gates, and prints one line per ahead event. " +
+				"It skips that run when the 1-minute load average reaches verify_ahead_max_load, and it cancels the run when the landing ahead fails.",
 			exits: []exitText{exitOKText, exitErrorText, {text: "a task conflicted, was rejected or bounced", code: ExitIncomplete}},
 		},
 		"status": {

@@ -228,4 +228,64 @@ theorem ahead_reuse_sound {w : World} (hw : Reach w) {t g h : ℕ}
   have hs := (reuse_needs_exact_key .on w _ hreuse).2
   exact ⟨rfl, record_sound hw hs⟩
 
+
+/-! ## Automatic verify-ahead
+
+`startAhead` (`internal/queue/ahead.go`) starts one background `VerifyAhead` for the next queued task
+while the landing task runs its gates, keyed on the head that the landing predicts. The run writes a record
+only when it ends green. A cancelled or red run writes nothing. The land process cancels the run when the
+landing ahead does not land. -/
+
+/-- How an ahead run ends (`ahead-finished` result). -/
+inductive Result | green | red | cancelled
+  deriving DecidableEq, Repr
+
+/-- `finish` in `ahead.go`: only a green run reaches `writeGreen`; the other results leave the world as it was. -/
+def aheadRun (w : World) (k : Key) : Result → World
+  | .green => verify w k
+  | .red => w
+  | .cancelled => w
+
+/-- A cancelled or red ahead run never changes the record store. -/
+theorem aheadRun_no_record (w : World) (k : Key) (r : Result) (h : r ≠ .green) :
+    (aheadRun w k r).store = w.store := by
+  cases r <;> simp_all [aheadRun]
+
+/-- Every ahead record rests on a passing gate run, as `record_sound` requires. -/
+theorem aheadRun_inv {w : World} (k : Key) (r : Result) (h : Inv w) : Inv (aheadRun w k r) := by
+  cases r
+  · exact inv_verify k h
+  · exact h
+  · exact h
+
+/-- How the landing ahead ends: it lands (`fastForward` ran), or it fails (rejected, conflict, bounce,
+interrupt) and the land process cancels the run. -/
+inductive Fate | landed | failed
+  deriving DecidableEq, Repr
+
+/-- The base tip that the next landing starts on. -/
+def baseAfterFate (before head : ℕ) : Fate → ℕ
+  | .landed => head
+  | .failed => before
+
+/-- (b) The record of an ahead run is reusable only when the landing ahead landed at exactly the
+predicted tip. Every record of the run has the predicted head as base tip (`hstore`), and the head
+differs from the tip before the landing (`hne`). A landing that matches a record in mode `on` then
+implies `fate = landed`, so a landing ahead that failed never yields a reusable record. -/
+theorem ahead_reusable_only_if_landed {w : World} {t g before head : ℕ} {fate : Fate}
+    (hne : head ≠ before) (hstore : ∀ x ∈ w.store, x.baseTip = head)
+    (hreuse : reuses .on w (landKey t (baseAfterFate before head fate) g) = true) :
+    fate = .landed := by
+  have hs := (reuse_needs_exact_key .on w _ hreuse).2
+  have hb := hstore _ hs
+  cases fate
+  · rfl
+  · simp [landKey, baseAfterFate] at hb
+    exact absurd hb.symm hne
+
+/-- The other direction: after the landing ahead landed, the ahead key is the key of the next landing. -/
+theorem ahead_reusable_when_landed {t g before head : ℕ} :
+    landKey t (baseAfterFate before head .landed) g = aheadKey t head g :=
+  ahead_matches_after_fast_forward (before := before)
+
 end Collab.Green

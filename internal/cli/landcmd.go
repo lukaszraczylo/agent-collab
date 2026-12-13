@@ -5,7 +5,9 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/guard"
@@ -48,9 +50,20 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	// An interrupt cancels the run, so Land journals land-failed before the process exits.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// The ahead run reports from its own goroutine, so every callback shares one lock.
+	var mu sync.Mutex
+	locked := func(f func()) {
+		mu.Lock()
+		defer mu.Unlock()
+		f()
+	}
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait, IDs: pos,
-		OnOutcome: a.printOutcome, OnGate: a.printGateStart, OnReuse: a.printGateReuse, OnWarn: a.printWarn,
+		OnOutcome: func(o queue.Outcome) { locked(func() { a.printOutcome(o) }) },
+		OnGate:    func(g queue.GateStart) { locked(func() { a.printGateStart(g) }) },
+		OnReuse:   func(r queue.GateReuse) { locked(func() { a.printGateReuse(r) }) },
+		OnWarn:    func(m string) { locked(func() { a.printWarn(m) }) },
+		OnAhead:   func(e queue.AheadEvent) { locked(func() { a.printAhead(e) }) },
 	})
 	if err != nil {
 		return a.fail(err)
@@ -98,6 +111,23 @@ func (a *app) printGateStart(g queue.GateStart) {
 // printGateReuse tells the operator that a green record replaced the gates of a task.
 func (a *app) printGateReuse(r queue.GateReuse) {
 	a.printf(a.env.Stderr, errPrefix+"%s: gates reused (green record %s)\n", r.Task, short(r.Record))
+}
+
+// printAhead tells the operator about a step of the automatic verify-ahead run.
+func (a *app) printAhead(e queue.AheadEvent) {
+	line := e.Event + ": " + e.Task
+	switch e.Event {
+	case queue.EventAheadStarted:
+		line += " on " + short(e.BaseTip) + " behind " + e.Behind
+	case queue.EventAheadFinished:
+		line = e.Event + ": " + e.Task + " " + e.Result + " in " + e.Duration.Round(time.Second).String()
+		if e.Reason != "" {
+			line += " (" + e.Reason + ")"
+		}
+	default:
+		line += " (" + e.Reason + ")"
+	}
+	a.printf(a.env.Stderr, errPrefix+"%s\n", line)
 }
 
 // printOutcome prints one outcome as soon as it settles, so a long run shows its progress.
