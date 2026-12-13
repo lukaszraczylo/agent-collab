@@ -2,6 +2,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,27 @@ const (
 	EventLandFailed = "land-failed"
 	// EventLandingIntent is written before the fast-forward, with FieldSubmitted, FieldHead and FieldBaseBefore.
 	EventLandingIntent = "landing-intent"
+	// EventProtectedHeld is written when a queued task touches protected paths without approval; FieldPaths lists them.
+	EventProtectedHeld = "protected-held"
+	// EventProtectedLanded is written when a task with approval lands a change to protected paths.
+	EventProtectedLanded = "protected-landed"
+	// EventRecoveryWarning is written with FieldDetail when landing recovery cannot trust the journal.
+	EventRecoveryWarning = "recovery-warning"
+)
+
+// Reason classes of a rejected landing, in the reason_class field.
+const (
+	ClassTimeout = "timeout" // a gate ran past gate_timeout
+	ClassTest    = "test"    // a gate or regenerate command exited non-zero
+	ClassCheck   = "check"   // scope, revert guard, conflict markers, ratchet, or a precondition of the task
+	ClassInfra   = "infra"   // a check could not run
+)
+
+// Causes of a bounce, in the cause field.
+const (
+	CauseCommit  = "commit"  // the new tip descends from the submitted commit
+	CauseRewrite = "rewrite" // the new tip does not descend from it
+	CauseDirty   = "dirty"   // the worktree has uncommitted changes
 )
 
 // Journal field keys.
@@ -55,19 +77,36 @@ const (
 	FieldGates = "gates"
 	// FieldWouldReuse is "true" or "false" in shadow mode: whether a record matched.
 	FieldWouldReuse = "would_reuse"
+	// FieldWouldReuseWhy is why no record matched: green.MissNoRecord, MissBaseMoved or MissGatesChanged.
+	FieldWouldReuseWhy = "would_reuse_why"
 	// FieldGreenWrite carries the error of a green record that could not be written; the landing went on.
 	FieldGreenWrite = "green_write_failed"
 	greenWriteNote  = "green record not written: "
 	// FieldBaseTip and FieldPhase describe a verified entry.
 	FieldBaseTip = "base_tip"
 	FieldPhase   = "phase"
+	// Durations in seconds.
+	FieldLockWaitS = "lock_wait_s"
+	FieldRebaseS   = "rebase_s"
+	FieldGateS     = "gate_s"
+	FieldMergeS    = "merge_s"
+	// FieldReasonClass is one of the Class constants.
+	FieldReasonClass = "reason_class"
+	// FieldOldTip, FieldNewTip and FieldCause describe a bounce.
+	FieldOldTip = "old_tip"
+	FieldNewTip = "new_tip"
+	FieldCause  = "cause"
+	// FieldBaseMismatch is <stored>..<computed> when the task base differs from the merge base of its branch.
+	FieldBaseMismatch = "base_mismatch"
+	// FieldPaths lists protected paths, separated by pathSep.
+	FieldPaths = "paths"
 )
 
 const (
 	// MaxDetailBytes caps the text a rejection stores in a task Detail or journal field.
 	MaxDetailBytes = 4096
-	// DetailChangedAfterSubmit is the Detail of a task that moved after it was queued.
-	DetailChangedAfterSubmit = "changed after submit; submit again"
+	// DetailChangedAfterSubmit ends the Detail of a task whose branch moved after it was queued.
+	DetailChangedAfterSubmit = "after submit; run collab sync, re-run the gate, then collab submit"
 
 	headRef = "HEAD"
 
@@ -77,6 +116,11 @@ const (
 
 	detailNoBase = "task record has no base; start the task again"
 	skipPrefix   = "skipped: "
+
+	pathSep        = ", "
+	heldFormat     = "held: touches protected paths %s; approve with collab scope add %s --allow-protected"
+	secondsPrec    = 1
+	unreadableNote = "journal has %d unreadable lines, so task %s may have an interrupted landing that recovery cannot see"
 )
 
 // Options configures Land.
@@ -90,9 +134,11 @@ type Options struct {
 	OnGate func(GateStart)
 	// OnReuse is called when a green record replaces a task's gates.
 	OnReuse func(GateReuse)
-	IDs     []string      // when set, land only these queued tasks, in this order
-	Checks  []check.Check // run in order after the rebase, before the gates
-	Wait    bool          // wait for the land lock instead of failing with registry.ErrBusy
+	// OnWarn is called with a problem that did not stop the run, such as a journal that recovery cannot trust.
+	OnWarn func(string)
+	IDs    []string      // when set, land only these queued tasks, in this order
+	Checks []check.Check // run in order after the rebase, before the gates
+	Wait   bool          // wait for the land lock instead of failing with registry.ErrBusy
 }
 
 // GateStart describes a gate that is about to run.
@@ -113,9 +159,20 @@ type GateReuse struct {
 // Outcome is the result for one queued task.
 type Outcome struct {
 	Task   string
-	State  registry.State // landed, conflict, rejected, or active (bounced)
+	State  registry.State // landed, conflict, rejected, active (bounced), or queued (held or skipped)
 	Detail string
 	Head   string // new base tip when landed
+	// Class is the reason class of a rejection or the cause of a bounce; Reason is its one-line summary.
+	Class  string
+	Reason string
+	// Timing lists the seconds each phase took, for example "rebase 0.4s, gates 12.0s".
+	Timing string
+	// Held lists the protected paths that keep a queued task from landing.
+	Held []string
+	// Protected lists the protected paths that a landing changed with approval.
+	Protected []string
+	// Waived lists the findings that the task declared and the landing let through.
+	Waived []check.Finding
 }
 
 // verdict is how a task ends: a state, a journal event and its fields.
@@ -129,17 +186,33 @@ type verdict struct {
 
 // lander holds the per-run state of one Land call. base is set per task.
 type lander struct {
-	commonDir string
-	base      string
-	running   string // id of the task being landed, for the land-failed entry
-	mark      *marker
+	mark *marker
 	// holds releases the tree locks of this run, by tree path.
 	holds map[string]func() error
+	// took holds the seconds fields of one task; nil outside a landing.
+	took map[string]time.Duration
+	// mergeStart is when the fast-forward began; zero outside a fresh landing.
+	mergeStart time.Time
+	commonDir  string
+	base       string
+	running    string // id of the task being landed, for the land-failed entry
 	// wouldReuse is "true" or "false" once shadow mode compared the record store; "" otherwise.
 	wouldReuse string
+	// reuseWhy is the miss reason of the record store lookup, "" on a hit or when reuse_green is off.
+	reuseWhy string
+	// baseMismatch is <stored>..<computed> when the guard base differs from the stored task base.
+	baseMismatch string
 	// greenWrite is the error text of a green record write that failed after the gates passed.
 	greenWrite string
-	o          Options
+	// waived lists the findings that the checks waived.
+	waived []check.Finding
+	// protected lists approved protected paths that the landing changes.
+	protected []string
+	o         Options
+	// lockWait is how long this run waited for the land lock; the first task reports it.
+	lockWait time.Duration
+	// retention is log_retention of the newest config this run read.
+	retention int
 	// reused is set when a green record replaced the gates of this task.
 	reused bool
 	// pruned is set once the run has pruned the green records.
@@ -154,10 +227,12 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, fmt.Errorf("discover repository: %w", err)
 	}
+	lockStart := time.Now()
 	unlock, err := o.Reg.LandLock(ctx, o.Wait)
 	if err != nil {
 		return nil, fmt.Errorf("take land lock: %w", err)
 	}
+	lockWait := time.Since(lockStart)
 	defer func() {
 		if uerr := unlock(); uerr != nil {
 			err = errors.Join(err, fmt.Errorf("release land lock: %w", uerr))
@@ -172,13 +247,13 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return nil, err
 	}
-	l := &lander{o: o, commonDir: repo.CommonDir}
+	l := &lander{o: o, commonDir: repo.CommonDir, lockWait: lockWait}
 	l.mark = l.newMarker()
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, l.journalLandFailed(l.running, err))
 		}
-		err = errors.Join(err, l.mark.clear())
+		err = errors.Join(err, l.mark.clear(), l.pruneState())
 	}()
 	outcomes, err = l.finishLanded(ctx, tasks)
 	for _, out := range outcomes {
@@ -187,12 +262,15 @@ func Land(ctx context.Context, dir string, o Options) (outcomes []Outcome, err e
 	if err != nil {
 		return outcomes, err
 	}
-	// A task can be submitted while the run works, so list again after each pass.
+	// A task can be submitted, moved or unsubmitted while the run works, so the run lands the head
+	// of the queue and lists again after each task. Named ids keep the order that the caller gave.
 	seen := map[string]bool{}
 	for {
 		batch := unseenQueued(tasks, seen)
 		if chosen != nil {
 			batch = chosen
+		} else if len(batch) > 1 {
+			batch = batch[:1]
 		}
 		if len(batch) == 0 {
 			return outcomes, nil
@@ -318,7 +396,8 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 	if err := l.mark.phase(PhaseRebase); err != nil {
 		return Outcome{}, err
 	}
-	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base, mark: l.mark}
+	tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base, mark: l.mark, took: map[string]time.Duration{FieldLockWaitS: l.lockWait}}
+	l.lockWait = 0
 	v, baseTip, err := tl.prepareBase(ctx, t)
 	if err != nil {
 		return Outcome{}, err
@@ -328,6 +407,9 @@ func (l *lander) landOne(ctx context.Context, t registry.Task) (Outcome, error) 
 		cfg, v, err = tl.loadConfig(ctx, baseTip)
 		if err != nil {
 			return Outcome{}, err
+		}
+		if cfg != nil {
+			l.retention = cfg.LogRetention
 		}
 	}
 	if v == nil {
@@ -391,7 +473,7 @@ func (l *lander) loadConfig(ctx context.Context, baseTip string) (*config.Config
 func rejectedBy(reason string) *verdict {
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: reason,
-		fields: map[string]string{FieldReason: reason},
+		fields: map[string]string{FieldReason: oneLine(reason), FieldReasonClass: ClassCheck},
 	}
 }
 
@@ -421,7 +503,14 @@ func (l *lander) attempt(ctx context.Context, t registry.Task, cfg *config.Confi
 
 // prepare rebases onto baseTip and runs regeneration, checks and gates in the land worktree.
 func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *config.Config, baseTip string) (*verdict, string, error) {
-	if v, err := l.rebase(ctx, wt, cfg, baseTip); err != nil || v != nil {
+	guardBase, err := l.guardBase(ctx, wt, t.BaseSHA, baseTip)
+	if err != nil {
+		return nil, "", err
+	}
+	rebaseStart := time.Now()
+	v, err := l.rebase(ctx, wt, cfg, baseTip)
+	l.took[FieldRebaseS] = time.Since(rebaseStart)
+	if err != nil || v != nil {
 		return v, "", err
 	}
 	if err := l.mark.phase(PhaseChecks); err != nil {
@@ -434,12 +523,15 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err := l.mark.setHead(head); err != nil {
 		return nil, "", err
 	}
+	if v, err := l.holdProtected(ctx, wt, t, cfg, baseTip, head); err != nil || v != nil {
+		return v, "", err
+	}
 	tasks, err := l.o.Reg.List()
 	if err != nil {
 		return nil, "", fmt.Errorf("list tasks: %w", err)
 	}
 	in := check.Input{
-		Config: cfg, Dir: wt, CommonDir: l.commonDir, BaseSHA: t.BaseSHA,
+		Config: cfg, Dir: wt, CommonDir: l.commonDir, BaseSHA: guardBase,
 		BaseTip: baseTip, Head: head, Task: t, Others: registry.Claims(tasks, t.ID),
 	}
 	if v, err := l.runChecks(ctx, in); err != nil || v != nil {
@@ -473,6 +565,7 @@ func (l *lander) land(ctx context.Context, t registry.Task, baseTip, head string
 	if err := l.o.Reg.Journal(intent); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLandingIntent, err)
 	}
+	l.mergeStart = time.Now()
 	if err := l.fastForward(ctx, baseTip, head); err != nil {
 		return Outcome{}, err
 	}
@@ -516,17 +609,36 @@ func (l *lander) completeLanding(ctx context.Context, t registry.Task, baseBefor
 	if l.wouldReuse != "" {
 		fields[FieldWouldReuse] = l.wouldReuse
 	}
+	if l.reuseWhy != "" {
+		fields[FieldWouldReuseWhy] = l.reuseWhy
+	}
 	if l.greenWrite != "" {
 		fields[FieldGreenWrite] = l.greenWrite
 	}
+	if l.baseMismatch != "" {
+		fields[FieldBaseMismatch] = l.baseMismatch
+	}
+	if !l.mergeStart.IsZero() {
+		l.took[FieldMergeS] = time.Since(l.mergeStart)
+	}
+	l.stamp(fields, FieldLockWaitS, FieldRebaseS, FieldGateS, FieldMergeS)
 	if err := l.o.Reg.Journal(registry.Entry{Event: EventLanded, Task: t.ID, Fields: fields}); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", EventLanded, err)
+	}
+	if len(l.protected) > 0 {
+		entry := registry.Entry{Event: EventProtectedLanded, Task: t.ID, Fields: map[string]string{FieldPaths: strings.Join(l.protected, pathSep)}}
+		if err := l.o.Reg.Journal(entry); err != nil {
+			return Outcome{}, fmt.Errorf("journal %s: %w", EventProtectedLanded, err)
+		}
 	}
 	var writeNote string
 	if l.greenWrite != "" {
 		writeNote = greenWriteNote + l.greenWrite
 	}
-	return Outcome{Task: t.ID, State: registry.StateLanded, Detail: joinNotes(res.note, writeNote), Head: head}, nil
+	return Outcome{
+		Task: t.ID, State: registry.StateLanded, Detail: joinNotes(res.note, writeNote), Head: head,
+		Timing: timingText(l.took), Protected: l.protected, Waived: l.waived,
+	}, nil
 }
 
 func joinNotes(notes ...string) string {
@@ -544,7 +656,10 @@ func joinNotes(notes ...string) string {
 func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcome, error) {
 	cur, ok, err := l.compareAndSet(ctx, t, func(cur *registry.Task) {
 		cur.State, cur.Detail = v.state, v.detail
-		cur.QueuedAt = time.Time{}
+		// A held task keeps its place in the queue.
+		if v.state != registry.StateQueued {
+			cur.QueuedAt = time.Time{}
+		}
 	})
 	if err != nil {
 		return Outcome{}, err
@@ -552,11 +667,24 @@ func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcom
 	if !ok {
 		return skipped(t, cur), nil
 	}
+	if v.event == EventRejected {
+		l.stamp(v.fields, FieldGateS)
+	}
+	if l.baseMismatch != "" {
+		v.fields[FieldBaseMismatch] = l.baseMismatch
+	}
 	entry := registry.Entry{Event: v.event, Task: t.ID, Fields: v.fields}
 	if err := l.o.Reg.Journal(entry); err != nil {
 		return Outcome{}, fmt.Errorf("journal %s: %w", v.event, err)
 	}
-	return Outcome{Task: t.ID, State: v.state, Detail: v.detail, Head: v.head}, nil
+	out := Outcome{
+		Task: t.ID, State: v.state, Detail: v.detail, Head: v.head, Timing: timingText(l.took),
+		Class: cmp.Or(v.fields[FieldReasonClass], v.fields[FieldCause]), Reason: v.fields[FieldReason], Waived: l.waived,
+	}
+	if v.event == EventProtectedHeld {
+		out.Held = strings.Split(v.fields[FieldPaths], pathSep)
+	}
+	return out, nil
 }
 
 // skipped is the outcome of a task that is no longer the queued submission the run listed.

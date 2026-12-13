@@ -307,3 +307,43 @@ func TestLandByID(t *testing.T) {
 		assert.Contains(t, err.Error(), "twice")
 	})
 }
+
+func TestLandPicksAMovedTaskInTheNewOrder(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	for _, id := range []string{"a", "b", "c"} {
+		e.addTask(id, map[string]string{id + ".txt": id + "\n"})
+	}
+	// While a lands, c moves in front of b.
+	moved := false
+	e.opts.OnOutcome = func(o queue.Outcome) {
+		if o.Task != "a" || moved {
+			return
+		}
+		moved = true
+		e.setTask("c", func(tk *registry.Task) { tk.QueuedAt = e.task("b").QueuedAt.Add(-time.Nanosecond) })
+	}
+
+	out := e.mustLand()
+
+	require.Len(t, out, 3)
+	assert.Equal(t, []string{"a", "c", "b"}, []string{out[0].Task, out[1].Task, out[2].Task})
+}
+
+func TestLandSkipsATaskUnsubmittedDuringTheRun(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	for _, id := range []string{"a", "b"} {
+		e.addTask(id, map[string]string{id + ".txt": id + "\n"})
+	}
+	e.opts.OnOutcome = func(o queue.Outcome) {
+		if o.Task == "a" {
+			e.setTask("b", func(tk *registry.Task) { tk.State, tk.QueuedAt = registry.StateActive, time.Time{} })
+		}
+	}
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateActive, e.task("b").State)
+}

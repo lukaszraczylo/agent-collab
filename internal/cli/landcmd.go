@@ -17,7 +17,9 @@ import (
 const (
 	stateBounced = "bounced"
 	stateSkipped = "skipped"
+	stateHeld    = "held"
 	detailIndent = "  "
+	pathListSep  = ", "
 )
 
 func (a *app) landChecks() []check.Check {
@@ -48,7 +50,7 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	defer stop()
 	outcomes, err := queue.Land(ctx, a.env.Dir, queue.Options{
 		Git: a.env.Git, Sh: a.env.Sh, Reg: a.registry(commonDir), Checks: a.landChecks(), Wait: *wait, IDs: pos,
-		OnOutcome: a.printOutcome, OnGate: a.printGateStart, OnReuse: a.printGateReuse,
+		OnOutcome: a.printOutcome, OnGate: a.printGateStart, OnReuse: a.printGateReuse, OnWarn: a.printWarn,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -60,9 +62,12 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	return landExit(outcomes)
 }
 
-// landExit is ExitIncomplete when a task conflicted, was rejected or bounced; skipped tasks do not count.
+// landExit is ExitIncomplete when a task conflicted, was rejected, bounced or is held; skipped tasks do not count.
 func landExit(outcomes []queue.Outcome) int {
 	for _, o := range outcomes {
+		if len(o.Held) > 0 {
+			return ExitIncomplete
+		}
 		switch o.State {
 		case registry.StateConflict, registry.StateRejected, registry.StateActive:
 			return ExitIncomplete
@@ -71,12 +76,14 @@ func landExit(outcomes []queue.Outcome) int {
 	return ExitOK
 }
 
-// outcomeLabel names an outcome; any state other than the four the queue sets is a skipped task.
-func outcomeLabel(s registry.State) string {
-	switch s {
-	case registry.StateLanded, registry.StateConflict, registry.StateRejected:
-		return string(s)
-	case registry.StateActive:
+// outcomeLabel names an outcome; a task that stays queued is held when protected paths hold it, else skipped.
+func outcomeLabel(o queue.Outcome) string {
+	switch {
+	case len(o.Held) > 0:
+		return stateHeld
+	case o.State == registry.StateLanded, o.State == registry.StateConflict, o.State == registry.StateRejected:
+		return string(o.State)
+	case o.State == registry.StateActive:
 		return stateBounced
 	default:
 		return stateSkipped
@@ -95,15 +102,41 @@ func (a *app) printGateReuse(r queue.GateReuse) {
 
 // printOutcome prints one outcome as soon as it settles, so a long run shows its progress.
 func (a *app) printOutcome(o queue.Outcome) {
-	line := o.Task + ": " + outcomeLabel(o.State)
+	line := o.Task + ": " + outcomeLabel(o)
 	if o.Head != "" {
 		line += " at " + short(o.Head)
 	}
 	a.printf(a.env.Stdout, "%s\n", line)
+	a.printOutcomeFacts(o)
 	if o.Detail == "" {
 		return
 	}
 	for l := range strings.SplitSeq(strings.TrimRight(o.Detail, "\n"), "\n") {
 		a.printf(a.env.Stdout, "%s%s\n", detailIndent, l)
 	}
+}
+
+// printOutcomeFacts prints the reason class, the timing, protected paths and waived findings of an outcome.
+func (a *app) printOutcomeFacts(o queue.Outcome) {
+	indent := func(format string, v ...any) { a.printf(a.env.Stdout, detailIndent+format+"\n", v...) }
+	switch {
+	case o.State == registry.StateRejected && o.Class != "":
+		indent("reason: %s: %s", o.Class, o.Reason)
+	case o.State == registry.StateActive && o.Class != "":
+		indent("cause: %s", o.Class)
+	}
+	if o.Timing != "" {
+		indent("timing: %s", o.Timing)
+	}
+	if len(o.Protected) > 0 {
+		indent("protected-landed: %s", strings.Join(o.Protected, pathListSep))
+	}
+	for _, f := range o.Waived {
+		indent("waived: %s %s in %s: %s", f.Check, f.Path, f.Commit, f.Reason)
+	}
+}
+
+// printWarn prints a problem that did not stop the run.
+func (a *app) printWarn(msg string) {
+	a.printf(a.env.Stderr, "%s%s\n", warnPrefix, msg)
 }

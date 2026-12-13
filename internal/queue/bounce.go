@@ -25,11 +25,23 @@ func bounced(reason string) *verdict {
 	}
 }
 
-// bouncedAt is a bounce that names the branch tip it found.
-func bouncedAt(reason, tip string) *verdict {
+// bouncedAt is a bounce that names the submitted commit, the branch tip it found and the cause.
+func bouncedAt(reason, cause, old, tip string) *verdict {
 	v := bounced(reason)
 	v.fields[FieldTip] = tip
+	v.fields[FieldOldTip], v.fields[FieldNewTip], v.fields[FieldCause] = old, tip, cause
 	return v
+}
+
+// movedTip bounces a task whose branch left the submitted commit: a commit on top is a plain
+// commit, anything else rewrote the branch.
+func (l *lander) movedTip(ctx context.Context, t registry.Task, tip string) *verdict {
+	cause := CauseRewrite
+	if _, err := l.git(ctx, l.commonDir, "merge-base", "--is-ancestor", t.SubmittedSHA, tip); err == nil {
+		cause = CauseCommit
+	}
+	reason := fmt.Sprintf("branch tip moved %s..%s %s", shortTree(t.SubmittedSHA), shortTree(tip), DetailChangedAfterSubmit)
+	return bouncedAt(reason, cause, t.SubmittedSHA, tip)
 }
 
 // bounce returns a verdict when the task moved after submit, and nil when it can land.
@@ -46,7 +58,7 @@ func (l *lander) bounce(ctx context.Context, t registry.Task, baseTip string) (*
 		return nil, fmt.Errorf("resolve branch %s: %w", branch, err)
 	}
 	if tip != t.SubmittedSHA {
-		return bouncedAt(DetailChangedAfterSubmit, tip), nil
+		return l.movedTip(ctx, t, tip), nil
 	}
 	if t.Worktree == "" || !pathExists(t.Worktree) {
 		return nil, nil
@@ -56,8 +68,8 @@ func (l *lander) bounce(ctx context.Context, t registry.Task, baseTip string) (*
 		return bounced(fmt.Sprintf("worktree %s is unreadable: %v", t.Worktree, err)), nil
 	}
 	if status != "" {
-		return bounced("worktree has uncommitted changes; commit or discard them, then submit again:\n" +
-			capHead(status, MaxDetailBytes)), nil
+		return bouncedAt("worktree has uncommitted changes; commit or discard them, then submit again:\n"+
+			capHead(status, MaxDetailBytes), CauseDirty, t.SubmittedSHA, tip), nil
 	}
 	return nil, nil
 }

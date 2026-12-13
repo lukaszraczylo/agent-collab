@@ -143,14 +143,25 @@ func (l *lander) finishLanded(ctx context.Context, tasks []registry.Task) ([]Out
 	if len(landed) == 0 {
 		return nil, nil
 	}
-	entries, err := l.o.Reg.Entries()
+	entries, skipped, err := l.readEntries()
 	if err != nil {
 		return nil, fmt.Errorf("read journal: %w", err)
 	}
 	var outcomes []Outcome
 	for _, t := range landed {
-		intent, ok := openIntent(entries, t)
+		intent, ok, foreign := openIntent(entries, t)
+		if foreign != "" {
+			if err := l.warnForeignIntent(t, foreign); err != nil {
+				return outcomes, err
+			}
+			continue
+		}
 		if !ok {
+			if skipped > 0 && !hasEvent(entries, t.ID, EventLanded) {
+				if err := l.warn(t.ID, fmt.Sprintf(unreadableNote, skipped, t.ID)); err != nil {
+					return outcomes, err
+				}
+			}
 			continue
 		}
 		tl := &lander{o: l.o, commonDir: l.commonDir, base: t.Base}
@@ -178,13 +189,19 @@ func (l *lander) finishLanded(ctx context.Context, tasks []registry.Task) ([]Out
 // recoverLanding finishes the bookkeeping of a landing that stopped after the fast-forward.
 // It reports false when no landing of this submission reached the base.
 func (l *lander) recoverLanding(ctx context.Context, t registry.Task, baseTip string, keep []string) (Outcome, bool, error) {
-	entries, err := l.o.Reg.Entries()
+	entries, skipped, err := l.readEntries()
 	if err != nil {
 		return Outcome{}, false, fmt.Errorf("read journal: %w", err)
 	}
-	intent, ok := openIntent(entries, t)
+	intent, ok, foreign := openIntent(entries, t)
+	if foreign != "" {
+		return Outcome{}, false, l.warnForeignIntent(t, foreign)
+	}
 	if !ok {
-		return Outcome{}, false, nil
+		if skipped > 0 {
+			err = l.warn(t.ID, fmt.Sprintf(unreadableNote, skipped, t.ID))
+		}
+		return Outcome{}, false, err
 	}
 	head := intent.Fields[FieldHead]
 	onBase, err := l.reachable(ctx, head, baseTip)
@@ -197,21 +214,65 @@ func (l *lander) recoverLanding(ctx context.Context, t registry.Task, baseTip st
 }
 
 // openIntent returns the newest landing intent of this submission that no later landed entry closes.
-func openIntent(entries []registry.Entry, t registry.Task) (registry.Entry, bool) {
-	var found registry.Entry
-	open := false
+// foreign is the submitted sha of a newer intent that belongs to another submission of the task,
+// which no later landed, rejected, conflict or bounced entry closed; recovery must not trust it.
+func openIntent(entries []registry.Entry, t registry.Task) (found registry.Entry, open bool, foreign string) {
 	for _, e := range entries {
 		if e.Task != t.ID {
 			continue
 		}
 		switch {
 		case e.Event == EventLanded:
-			open = false
-		case e.Event == EventLandingIntent && e.Fields[FieldSubmitted] == t.SubmittedSHA && e.Fields[FieldHead] != "":
-			found, open = e, true
+			open, foreign = false, ""
+		case e.Event == EventRejected || e.Event == EventConflict || e.Event == EventBounced:
+			foreign = ""
+		case e.Event == EventLandingIntent && e.Fields[FieldHead] != "" && e.Fields[FieldSubmitted] == t.SubmittedSHA:
+			found, open, foreign = e, true, ""
+		case e.Event == EventLandingIntent && e.Fields[FieldHead] != "":
+			foreign = e.Fields[FieldSubmitted]
 		}
 	}
-	return found, open
+	return found, open && foreign == "", foreign
+}
+
+func hasEvent(entries []registry.Entry, task, event string) bool {
+	for _, e := range entries {
+		if e.Task == task && e.Event == event {
+			return true
+		}
+	}
+	return false
+}
+
+// entryReader is implemented by a registry that counts the journal lines it cannot decode.
+type entryReader interface {
+	ReadEntries() ([]registry.Entry, int, error)
+}
+
+// readEntries returns the journal and the number of lines that did not decode.
+func (l *lander) readEntries() ([]registry.Entry, int, error) {
+	if r, ok := l.o.Reg.(entryReader); ok {
+		return r.ReadEntries()
+	}
+	entries, err := l.o.Reg.Entries()
+	return entries, 0, err
+}
+
+func (l *lander) warnForeignIntent(t registry.Task, intentSHA string) error {
+	return l.warn(t.ID, fmt.Sprintf("landing intent of task %s names submission %s, but the task is at %s; recovery does not use it",
+		t.ID, intentSHA, t.SubmittedSHA))
+}
+
+// warn reports a problem to the caller and writes it to the journal; the run goes on.
+func (l *lander) warn(task, msg string) error {
+	if l.o.OnWarn != nil {
+		l.o.OnWarn(msg)
+	}
+	entry := registry.Entry{Event: EventRecoveryWarning, Task: task, Fields: map[string]string{FieldDetail: capHead(msg, MaxDetailBytes)}}
+	if err := l.o.Reg.Journal(entry); err != nil {
+		return fmt.Errorf("journal %s: %w", EventRecoveryWarning, err)
+	}
+	return nil
 }
 
 // reachable reports whether commit is the base tip or one of its ancestors. A commit that git

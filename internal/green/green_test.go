@@ -193,3 +193,43 @@ func TestGateEnv(t *testing.T) {
 		"COLLAB_PHASE=verify-ahead", "COLLAB_TASK=task1", "COLLAB_BASE_TIP=tip1", "COLLAB_HEAD=head1",
 	}, env)
 }
+
+func TestMissReason(t *testing.T) {
+	t.Parallel()
+	hash := gates(t)
+	other := green.GatesHash([]string{"make lint"})
+	otherTree := strings.Repeat("c", 40)
+	otherTip := strings.Repeat("d", 40)
+	key := green.Key{Tree: tree, BaseTip: tip, Gates: hash}
+	tests := []struct {
+		name  string
+		want  string
+		store []green.Key
+	}{
+		{name: "empty store", want: green.MissNoRecord},
+		{name: "other tree only", want: green.MissNoRecord, store: []green.Key{{Tree: otherTree, BaseTip: tip, Gates: hash}}},
+		{name: "same tree and gates, other tip", want: green.MissBaseMoved, store: []green.Key{{Tree: tree, BaseTip: otherTip, Gates: hash}}},
+		{name: "same tree and tip, other gates", want: green.MissGatesChanged, store: []green.Key{{Tree: tree, BaseTip: tip, Gates: other}}},
+		{name: "same tree, tip and gates both differ", want: green.MissBaseMoved, store: []green.Key{{Tree: tree, BaseTip: otherTip, Gates: other}}},
+		{name: "gates changed wins over base moved", want: green.MissGatesChanged, store: []green.Key{
+			{Tree: tree, BaseTip: otherTip, Gates: hash}, {Tree: tree, BaseTip: tip, Gates: other},
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := green.Open(t.TempDir())
+			for _, k := range tc.store {
+				require.NoError(t, s.Write(k, green.Record{At: time.Now(), Task: "a"}))
+			}
+			got, err := s.MissReason(key)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	t.Run("invalid key", func(t *testing.T) {
+		t.Parallel()
+		_, err := green.Open(t.TempDir()).MissReason(green.Key{Tree: "zz"})
+		require.ErrorIs(t, err, green.ErrInvalidKey)
+	})
+}

@@ -48,6 +48,13 @@ const (
 	keyFields  = 3
 )
 
+// Reasons that a lookup found no record for a key.
+const (
+	MissNoRecord     = "no-record"     // no record for this tree
+	MissBaseMoved    = "base-moved"    // a record for the tree, built on another base tip
+	MissGatesChanged = "gates-changed" // a record for the tree and base tip, with another gate list
+)
+
 // ErrInvalidKey means a key field is empty or not lower-case hex, so it cannot name a file.
 var ErrInvalidKey = errors.New("invalid green key")
 
@@ -110,6 +117,33 @@ func (s Store) Has(k Key) (bool, error) {
 		return false, fmt.Errorf("stat green record: %w", err)
 	}
 	return true, nil
+}
+
+// MissReason says why Has(k) is false: the closest record in the store decides. It returns
+// MissNoRecord when nothing matches, so call it only after a miss.
+func (s Store) MissReason(k Key) (string, error) {
+	if _, err := k.name(); err != nil {
+		return "", err
+	}
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return MissNoRecord, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("list green records: %w", err)
+	}
+	reason := MissNoRecord
+	for _, e := range entries {
+		parts := strings.Split(e.Name(), keySep)
+		if len(parts) != keyFields || parts[0] != k.Tree {
+			continue
+		}
+		if parts[1] == k.BaseTip {
+			return MissGatesChanged, nil
+		}
+		reason = MissBaseMoved
+	}
+	return reason, nil
 }
 
 // Read returns the record of a key. The bool is false when none exists.

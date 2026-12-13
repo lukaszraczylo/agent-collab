@@ -63,6 +63,21 @@ func TestLandKeepsCommitMadeDuringGates(t *testing.T) {
 	assert.Contains(t, e.task("a").Detail, "kept")
 }
 
+// raceReg runs fire right after List returns a queue whose head is id.
+type raceReg struct {
+	registry.Registry
+	fire func()
+	id   string
+}
+
+func (r *raceReg) List() ([]registry.Task, error) {
+	tasks, err := r.Registry.List()
+	if q := registry.Queued(tasks); err == nil && len(q) > 0 && q[0].ID == r.id {
+		r.fire()
+	}
+	return tasks, err
+}
+
 // Q2.
 func TestLandSkipsStaleSnapshot(t *testing.T) {
 	t.Parallel()
@@ -79,9 +94,9 @@ func TestLandSkipsStaleSnapshot(t *testing.T) {
 			e := newEnv(t, plainCfg, nil)
 			e.addTask("a", map[string]string{"a.txt": "a\n"})
 			e.addTask("b", map[string]string{"b.txt": "b\n"})
-			e.opts.Checks = []check.Check{&fakeCheck{name: "inject", run: onceRun(func() {
-				e.setTask("b", m.mutate)
-			})}}
+			// Land lists the queue again after each task, so the change must hit the window between that
+			// listing and the landing of b.
+			e.opts.Reg = &raceReg{Registry: e.reg, id: "b", fire: onceRun(func() { e.setTask("b", m.mutate) })}
 
 			out := e.mustLand()
 

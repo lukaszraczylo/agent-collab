@@ -106,7 +106,10 @@ func treeChanged(label, problem string) *verdict {
 	detail := capHead(label+" "+problem, MaxDetailBytes)
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: detail,
-		fields: map[string]string{FieldGate: label, FieldDetail: detail},
+		fields: map[string]string{
+			FieldGate: label, FieldDetail: detail, FieldReasonClass: ClassCheck,
+			FieldReason: oneLine(label + " changed the tree"),
+		},
 	}
 }
 
@@ -114,6 +117,7 @@ func treeChanged(label, problem string) *verdict {
 // that cannot run rejects the task; a cancelled context stops the run.
 func (l *lander) runChecks(ctx context.Context, in check.Input) (*verdict, error) {
 	var all []check.Finding
+	l.waived = nil
 	for _, c := range l.o.Checks {
 		found, err := c.Run(ctx, in)
 		if cerr := ctx.Err(); cerr != nil {
@@ -129,6 +133,7 @@ func (l *lander) runChecks(ctx context.Context, in check.Input) (*verdict, error
 	}
 	for _, f := range all {
 		if f.Waived {
+			l.waived = append(l.waived, f)
 			if err := l.journalWaived(in.Task.ID, f); err != nil {
 				return nil, err
 			}
@@ -145,7 +150,10 @@ func checkFailed(name string, err error) *verdict {
 	detail := capHead(fmt.Sprintf("check %s could not run: %v", name, err), MaxDetailBytes)
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: detail,
-		fields: map[string]string{FieldCheck: name, FieldDetail: detail},
+		fields: map[string]string{
+			FieldCheck: name, FieldDetail: detail, FieldReasonClass: ClassInfra,
+			FieldReason: fmt.Sprintf("check %s could not run", name),
+		},
 	}
 }
 
@@ -171,7 +179,10 @@ func blockingVerdict(blocking []check.Finding) *verdict {
 	detail := capHead(strings.Join(lines, findingSep), MaxDetailBytes)
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: detail,
-		fields: map[string]string{FieldCheck: strings.Join(names, checkNameSep), FieldDetail: detail},
+		fields: map[string]string{
+			FieldCheck: strings.Join(names, checkNameSep), FieldDetail: detail, FieldReasonClass: ClassCheck,
+			FieldReason: "check failed: " + strings.Join(names, checkNameSep),
+		},
 	}
 }
 
@@ -198,7 +209,9 @@ func contains(list []string, s string) bool {
 // Lean: Collab.Green.reuse_sound, Collab.Green.off_no_io.
 func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config, t registry.Task, baseTip, head string) (*verdict, error) {
 	env := green.GateEnv(green.PhaseLand, t.ID, baseTip, head)
-	l.reused, l.wouldReuse, l.greenWrite = false, "", ""
+	l.reused, l.wouldReuse, l.reuseWhy, l.greenWrite = false, "", "", ""
+	gateStart := time.Now()
+	defer func() { l.took[FieldGateS] = time.Since(gateStart) }()
 	if cfg.ReuseGreen == config.ReuseOff || len(cfg.Gates) == 0 {
 		return l.runGates(ctx, wt, cfg, head, t.ID, env)
 	}
@@ -224,6 +237,11 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 	if cfg.ReuseGreen == config.ReuseShadow {
 		l.wouldReuse = strconv.FormatBool(found)
 	}
+	if !found {
+		if l.reuseWhy, err = green.Open(l.commonDir).MissReason(key); err != nil {
+			return nil, fmt.Errorf("explain green record miss: %w", err)
+		}
+	}
 	v, err := l.runGates(ctx, wt, cfg, head, t.ID, env)
 	if err != nil {
 		return nil, err
@@ -231,6 +249,9 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 	if v != nil {
 		if l.wouldReuse != "" {
 			v.fields[FieldWouldReuse] = l.wouldReuse
+		}
+		if l.reuseWhy != "" {
+			v.fields[FieldWouldReuseWhy] = l.reuseWhy
 		}
 		return v, nil
 	}
@@ -277,15 +298,16 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 		if _, werr := fmt.Fprintf(logFile, gateLogHeader, i+1, len(cfg.Gates), gate); werr != nil {
 			return nil, fmt.Errorf("write %s: %w", logPath, werr)
 		}
+		began := time.Now()
 		res, timedOut, err := runGate(ctx, sh, wt, gate, cfg.GateTimeout, logFile)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
 		if timedOut {
-			return gateTimedOut(gate, cfg.GateTimeout, res), nil
+			return gateTimedOut(gate, cfg.GateTimeout, res, time.Since(began)), nil
 		}
 		if res.Code != 0 {
-			return rejectedByCommand(gate, res), nil
+			return rejectedByCommand(gate, "gate failed: "+gate, res, time.Since(began)), nil
 		}
 		if v, err := l.verifyTree(ctx, wt, head, gate, true); err != nil || v != nil {
 			return v, err
@@ -365,7 +387,7 @@ func runGate(ctx context.Context, sh cmdx.Runner, wt, gate string, limit time.Du
 	return res, false, err
 }
 
-func gateTimedOut(gate string, limit time.Duration, res cmdx.Result) *verdict {
+func gateTimedOut(gate string, limit time.Duration, res cmdx.Result, elapsed time.Duration) *verdict {
 	tail := capTail(res.Output, MaxDetailBytes)
 	detail := fmt.Sprintf("gate timed out after %s: %s", limit, gate)
 	if tail != "" {
@@ -373,7 +395,10 @@ func gateTimedOut(gate string, limit time.Duration, res cmdx.Result) *verdict {
 	}
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: detail,
-		fields: map[string]string{FieldGate: gate, FieldDetail: detail},
+		fields: map[string]string{
+			FieldGate: gate, FieldDetail: detail, FieldReasonClass: ClassTimeout,
+			FieldReason: oneLine("gate timed out: "+gate) + ", " + wholeSeconds(elapsed),
+		},
 	}
 }
 

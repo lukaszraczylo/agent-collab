@@ -5,8 +5,8 @@ import Mathlib
 
 Model of `internal/guard/guard.go`. Commits form a preorder `≤` ("is an ancestor of").
 The window of a task is `guard.window`: the commits in `git log BaseSHA..BaseTip`, which are the
-ancestors of the tip that are not ancestors of `BaseSHA` (`check.Input.BaseSHA`, the base tip when the
-task started, `internal/queue/queue.go` `prepare`).
+ancestors of the tip that are not ancestors of `BaseSHA`. The landing passes `check.Input.BaseSHA`
+from `guardBase` (`internal/queue/guardbase.go`), not the stored task base alone.
 
 Line model: the lines of one file are a `Finset` of line texts. Omitted: line order, duplicate
 lines, renames, binary files and submodules.
@@ -20,6 +20,36 @@ variable {C : Type*} [Preorder C]
 
 /-- `guard.window`: commits in `base..tip`. -/
 def InWindow (base tip c : C) : Prop := c ≤ tip ∧ ¬ c ≤ base
+
+/-- `lander.guardBase`: the older of the stored base and the merge base `m` of the branch and the base
+tip. The stored base counts only when it is an ancestor of `m`; otherwise the merge base stands. -/
+noncomputable def guardBase (stored m : C) : C := by
+  classical exact if stored ≤ m then stored else m
+
+theorem guardBase_le (s m : C) : guardBase s m ≤ m := by
+  unfold guardBase
+  split_ifs with h
+  · exact h
+  · exact le_rfl
+
+theorem guardBase_of_le {s m : C} (h : s ≤ m) : guardBase s m = s := by
+  unfold guardBase
+  simp [h]
+
+theorem guardBase_of_not_le {s m : C} (h : ¬ s ≤ m) : guardBase s m = m := by
+  unfold guardBase
+  simp [h]
+
+/-- Recomputing the base only widens the window: every commit that the merge-base window holds is in
+the window of `guardBase`, whatever the stored base says. A task cannot narrow its window by storing
+a newer base. -/
+theorem window_widens {s m tip c : C} (h : InWindow m tip c) : InWindow (guardBase s m) tip c :=
+  ⟨h.1, fun hc => h.2 (le_trans hc (guardBase_le s m))⟩
+
+/-- When the stored base is the older one, the window is the stored window. -/
+theorem window_of_older_stored {s m tip c : C} (hs : s ≤ m) :
+    InWindow (guardBase s m) tip c ↔ InWindow s tip c := by
+  rw [guardBase_of_le hs]
 
 /-- The window is closed under descendants below the tip: a commit built on a window commit is
 in the window too. -/

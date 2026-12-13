@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
@@ -170,6 +171,7 @@ func (l *lander) continueRebase(ctx context.Context, wt string) error {
 
 // runRegenerate runs one regenerate command; a non-zero exit becomes a rejection.
 func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generated) (*verdict, error) {
+	began := time.Now()
 	res, err := l.o.Sh.Run(ctx, wt, g.Regenerate)
 	if err == nil {
 		err = ctx.Err()
@@ -178,16 +180,21 @@ func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generate
 		return nil, fmt.Errorf("regenerate %s: %w", g.Path, err)
 	}
 	if res.Code != 0 {
-		return rejectedByCommand("regenerate "+g.Path+": "+g.Regenerate, res), nil
+		label := "regenerate " + g.Path + ": " + g.Regenerate
+		return rejectedByCommand(label, label+" failed", res, time.Since(began)), nil
 	}
 	return nil, nil
 }
 
-func rejectedByCommand(label string, res cmdx.Result) *verdict {
+// rejectedByCommand rejects a task whose command exited non-zero. what names the failure in the one-line reason.
+func rejectedByCommand(label, what string, res cmdx.Result, elapsed time.Duration) *verdict {
 	tail := capTail(res.Output, MaxDetailBytes)
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected,
 		detail: fmt.Sprintf("%s (exit %d)\n%s", label, res.Code, tail),
-		fields: map[string]string{FieldGate: label, FieldDetail: tail},
+		fields: map[string]string{
+			FieldGate: label, FieldDetail: tail, FieldReasonClass: ClassTest,
+			FieldReason: oneLine(what) + ", " + wholeSeconds(elapsed),
+		},
 	}
 }
