@@ -112,6 +112,8 @@ func commands() map[string]handler {
 		"adopt":        (*app).adoptCmd,
 		"submit":       (*app).submitCmd,
 		"sync":         (*app).syncCmd,
+		"retry":        (*app).retryCmd,
+		"intake":       (*app).intakeCmd,
 		"abandon":      (*app).abandonCmd,
 		"scope":        (*app).scopeCmd,
 		"unsubmit":     (*app).unsubmitCmd,
@@ -130,17 +132,20 @@ func commands() map[string]handler {
 const usageText = `usage: collab <command> [arguments]
 
 Commands:
-  start <id> --scope <prefix> [--scope ...] [--owner <name>]
+  start <id> --scope <prefix> [--scope ...] [--owner <name>] [--allow-protected]
                           claim a scope and create a worktree; prints its path
-  adopt <id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>]
+  adopt <id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>] [--fetch <remote>] [--propose]
                           register a branch made outside collab start as a task; prints its worktree path
+  intake [--remote <name>] [--pattern <glob>] [--adopt]
+                          report remote branches with a proposed scope and clashes; --adopt takes those that the config allows
   submit [<id>] [--supersedes <sha>:<path> ... --reason <text>]
                           queue the task for landing
   sync [<id>]             rebase the task onto the base branch
+  retry [<id>]            sync, verify, then submit; stops at the first step that fails
   abandon [--remove [--discard]] <id>
                           release the scope of a task; --remove deletes its worktree and branch
-  scope add|rm <id> <prefix>...
-                          widen or narrow the scope of a live task
+  scope add|rm <id> <prefix>... [--allow-protected]
+                          widen or narrow the scope of a live task; add --allow-protected approves protected paths
   unsubmit <id>           take a queued task out of the queue
   verify [--ahead] [<id>] run the checks and gates now and record the result; --ahead builds on the landing in progress
   land [--wait] [<id>...] land the queued tasks, or only the named ones in that order
@@ -153,6 +158,14 @@ Commands:
   hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
   version                 print the version
   help                    print this text
+
+Worker loop (in the task worktree):
+  1. collab start <id> --scope <prefix>   the coordinator claims the scope and prints the worktree
+  2. edit and commit inside the scope
+  3. collab sync                          rebase onto the base branch
+  4. collab verify                        run the checks and gates
+  5. collab submit                        queue the task for landing
+  After a rejection, fix the cause, commit, and run collab retry (sync, verify, submit).
 
 Exit codes: 0 ok, 1 error, 2 denied by a hook check, 3 incomplete.
 `

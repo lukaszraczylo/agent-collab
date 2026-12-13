@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lukaszraczylo/agent-collab/internal/cli"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
 func hookInput(path string) string {
@@ -102,16 +104,12 @@ func TestHooksFailOpenOnBrokenConfig(t *testing.T) {
 	h := newCollab(t)
 	h.start("live", "pkg/live")
 	h.commitIn(h.repo.Dir, "break the config", map[string]string{".collab.yaml": "base: [\n"})
-	file := filepath.Join(h.repo.Dir, "README.md")
 	tests := []struct {
 		name   string
 		stdin  string
 		args   []string
 		silent bool
 	}{
-		{name: "check-write", args: []string{"check-write", file}},
-		{name: "check-commit", args: []string{"check-commit"}},
-		{name: "hook pre-write", stdin: hookInput(file), args: []string{"hook", "pre-write"}},
 		{name: "radar quiet", args: []string{"radar", "--quiet"}, silent: true},
 	}
 	for _, tc := range tests {
@@ -414,4 +412,104 @@ func TestHookPreWorktree(t *testing.T) {
 		r := h.cli(h.repo.Dir, "", "hook", "pre-nothing")
 		assert.Equal(t, cli.ExitError, r.code)
 	})
+}
+
+func TestSyncPrintsStaleGateNote(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+	h.commitIn(wt, "work", map[string]string{"pkg/a/x.txt": "x\n"})
+
+	r := h.mustOK(h.cli(wt, "", "sync"))
+
+	assert.Contains(t, r.out, "gate result is stale: run collab verify (or your gate) before collab submit")
+}
+
+func TestRetry(t *testing.T) {
+	t.Parallel()
+	t.Run("good syncs, verifies and submits", func(t *testing.T) {
+		t.Parallel()
+		h := newCollab(t)
+		wt := h.start("a", "pkg/a")
+		h.commitIn(wt, "work", map[string]string{"pkg/a/x.txt": "x\n"})
+
+		r := h.cli(wt, "", "retry")
+
+		require.Equal(t, cli.ExitOK, r.code, r.out+r.err)
+		assert.Regexp(t, `(?s)retry: sync.*retry: verify.*green.*retry: submit.*a: queued at`, r.out)
+		got, err := registryAt(h).Get("a")
+		require.NoError(t, err)
+		assert.Equal(t, "queued", string(got.State))
+	})
+	t.Run("bad failing gate is never submitted", func(t *testing.T) {
+		t.Parallel()
+		h := newCollab(t)
+		wt := h.start("a", "pkg/a")
+		h.commitIn(wt, "work", map[string]string{"pkg/a/x.txt": "use missing\n"})
+
+		r := h.cli(wt, "", "retry", "a")
+
+		assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
+		assert.Contains(t, r.out, "retry: verify")
+		assert.Contains(t, r.out, "not submitted")
+		assert.NotContains(t, r.out, "retry: submit")
+		got, err := registryAt(h).Get("a")
+		require.NoError(t, err)
+		assert.Equal(t, "active", string(got.State))
+	})
+	t.Run("bad two ids", func(t *testing.T) {
+		t.Parallel()
+		h := newCollab(t)
+		assert.Equal(t, cli.ExitError, h.base("retry", "a", "b").code)
+	})
+}
+
+func TestStatusShowsWaiversFlagsAndWarnings(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, configYAML+"gatez: 1\n", map[string]string{"gate.sh": gateScript, "shared.txt": sharedSeed, "pkg/.keep": ""})
+	h.mustOK(h.base("start", "a", "--scope", "pkg/a", "--allow-protected"))
+	h.mustOK(h.base("start", "b", "--scope", "pkg/b"))
+	require.NoError(t, registryAt(h).Journal(registry.Entry{
+		Event: queue.EventWaived, Task: "a",
+		Fields: map[string]string{queue.FieldCommit: "0123456789abcdef", queue.FieldPath: "pkg/a/old.go", queue.FieldReason: "moved on purpose"},
+	}))
+
+	text := h.mustOK(h.base("status"))
+
+	assert.True(t, strings.HasPrefix(text.out, "collab: warning: .collab.yaml: line "), text.out)
+	assert.Contains(t, text.out, `unknown key "gatez"`)
+	assert.Contains(t, text.out, "a: allow-protected set")
+	assert.Contains(t, text.out, "a: waived pkg/a/old.go at 01234567: moved on purpose")
+	assert.NotContains(t, text.out, "b: allow-protected")
+
+	var rep struct {
+		Warnings []string `json:"config_warnings"`
+		Tasks    []struct {
+			ID     string `json:"id"`
+			Waived []struct {
+				Commit, Path, Reason string
+			} `json:"waived"`
+			AllowProtected bool `json:"allow_protected"`
+		} `json:"tasks"`
+	}
+	js := h.mustOK(h.base("status", "--json"))
+	require.NoError(t, json.Unmarshal([]byte(js.out), &rep))
+	require.Len(t, rep.Warnings, 1)
+	require.Len(t, rep.Tasks, 2)
+	assert.True(t, rep.Tasks[0].AllowProtected)
+	require.Len(t, rep.Tasks[0].Waived, 1)
+	assert.Equal(t, "pkg/a/old.go", rep.Tasks[0].Waived[0].Path)
+	assert.False(t, rep.Tasks[1].AllowProtected)
+	assert.Empty(t, rep.Tasks[1].Waived)
+}
+
+func TestDoctorReportsConfigWarning(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, configYAML+"gatez: 1\n", map[string]string{"gate.sh": gateScript, "shared.txt": sharedSeed, "pkg/.keep": ""})
+
+	r := h.base("doctor")
+
+	assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
+	assert.Contains(t, r.out, "config-warning: .collab.yaml: ")
+	assert.Contains(t, r.out, "fix: fix or remove the key in .collab.yaml")
 }

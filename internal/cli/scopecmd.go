@@ -13,18 +13,22 @@ const (
 	scopeListSep = ", "
 	// scopeMinArgs is the sub-command, the task id and one prefix.
 	scopeMinArgs = 3
+	// scopeApproveArgs is the sub-command and the task id: --allow-protected alone approves.
+	scopeApproveArgs = 2
 )
 
 func (a *app) scopeCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("scope")
+	allow := fs.Bool("allow-protected", false, allowProtectedUsage)
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
 	}
-	if len(pos) < scopeMinArgs || (pos[0] != scopeAdd && pos[0] != scopeRm) {
+	approveOnly := *allow && len(pos) == scopeApproveArgs && pos[0] == scopeAdd
+	if (len(pos) < scopeMinArgs && !approveOnly) || (pos[0] != scopeAdd && pos[0] != scopeRm) || (*allow && pos[0] == scopeRm) {
 		return a.usageError("usage: collab scope %s", commandDocs()["scope"].synopsis)
 	}
-	in := task.AmendInput{ID: pos[1]}
+	in := task.AmendInput{ID: pos[1], AllowProtected: *allow}
 	if pos[0] == scopeAdd {
 		in.Add = pos[2:]
 	} else {

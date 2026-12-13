@@ -15,6 +15,9 @@ const (
 	envUser       = "USER"
 	supersedeSep  = ":"
 	maxPositional = 1
+
+	allowProtectedUsage = "approve changes to protected paths (config protect: and .collab.yaml); coordinator only"
+	staleGateNote       = "gate result is stale: run collab verify (or your gate) before collab submit"
 )
 
 func (a *app) taskDeps(commonDir string) task.Deps {
@@ -45,6 +48,7 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 	var scopes stringList
 	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
 	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then $USER")
+	allow := fs.Bool("allow-protected", false, allowProtectedUsage)
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -57,7 +61,7 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	t, err := task.Start(ctx, a.taskDeps(commonDir), a.env.Dir, task.StartInput{
-		ID: pos[0], Owner: a.owner(*owner), Scope: scopes,
+		ID: pos[0], Owner: a.owner(*owner), Scope: scopes, AllowProtected: *allow,
 	})
 	if err != nil {
 		return a.fail(err)
@@ -153,7 +157,7 @@ func (a *app) syncCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	if res.Rebased {
-		a.printf(a.env.Stdout, "rebased onto the base branch\n")
+		a.printf(a.env.Stdout, "rebased onto the base branch\n%s\n", staleGateNote)
 		return ExitOK
 	}
 	a.printConflicts(res.Conflicts)

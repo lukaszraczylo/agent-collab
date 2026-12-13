@@ -124,3 +124,71 @@ func TestScenarioScopeWarnsAboutFileNamePrefix(t *testing.T) {
 		}
 	}
 }
+
+func TestScenarioScopeProtectedApproval(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.start("a", "pkg/a")
+
+	refused := h.base("scope", "add", "a", ".collab.yaml")
+	assert.Equal(t, cli.ExitError, refused.code)
+	assert.Contains(t, refused.err, "protected path .collab.yaml: needs coordinator approval: rerun with --allow-protected")
+
+	approved := h.mustOK(h.base("scope", "add", "a", ".collab.yaml", "--allow-protected"))
+	assert.Contains(t, approved.out, "pkg/a, .collab.yaml")
+	assert.Equal(t, 1, countEvents(h, task.EventProtectApproved))
+}
+
+func TestScenarioScopeApproveOnlyOnQueuedTask(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.go": "x\n"})
+
+	plain := h.base("scope", "add", "a")
+	assert.Equal(t, cli.ExitError, plain.code, "no prefix and no flag is a usage error")
+
+	rm := h.base("scope", "rm", "a", "pkg/a", "--allow-protected")
+	assert.Equal(t, cli.ExitError, rm.code)
+
+	h.mustOK(h.base("scope", "add", "a", "--allow-protected"))
+
+	got, err := registryAt(h).Get("a")
+	require.NoError(t, err)
+	assert.True(t, got.AllowProtected)
+	assert.Equal(t, "queued", string(got.State), "approval does not unsubmit")
+	assert.Contains(t, h.mustOK(h.base("status")).out, "a: allow-protected set")
+}
+
+func TestScenarioStartAllowProtected(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+
+	h.mustOK(h.base("start", "a", "--scope", "docs", "--allow-protected"))
+
+	got, err := registryAt(h).Get("a")
+	require.NoError(t, err)
+	assert.True(t, got.AllowProtected)
+	assert.Equal(t, 1, countEvents(h, task.EventProtectApproved))
+}
+
+func TestScenarioSubmitOutOfScopeNamesFix(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+	h.commitIn(wt, "stray", map[string]string{"docs/x.md": "x\n"})
+
+	r := h.cli(wt, "", "submit")
+
+	assert.Equal(t, cli.ExitError, r.code)
+	assert.Contains(t, r.err, "changes outside the task scope: docs/x.md (scope: pkg/a); fix: collab scope add a <prefix>, or revert the path")
+}
+
+func countEvents(h *harness, event string) int {
+	n := 0
+	for _, e := range h.journal() {
+		if e.Event == event {
+			n++
+		}
+	}
+	return n
+}

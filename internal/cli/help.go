@@ -41,33 +41,37 @@ var (
 func commandDocs() map[string]commandDoc {
 	return map[string]commandDoc{
 		"start": {
-			synopsis: "<id> --scope <prefix> [--scope ...] [--owner <name>]", flagged: true,
+			synopsis: "<id> --scope <prefix> [--scope ...] [--owner <name>] [--allow-protected]", flagged: true,
 			about: "Claims the path prefixes for a new task and records the base branch. " +
+				"--allow-protected approves changes to the protected paths (config `protect:` and .collab.yaml) and journals protect-approved; only the coordinator passes it. " +
 				"It creates the branch agent/<id> and its worktree, and writes the task record under <git common dir>/collab. " +
 				"It prints the worktree path on stdout.",
 			exits: []exitText{exitOKText, {text: "error, for example a scope that another live task holds", code: ExitError}},
 		},
 		"adopt": {
-			synopsis: "<id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>]", flagged: true,
+			synopsis: "<id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>] [--fetch <remote>] [--propose]", flagged: true,
 			about: "Registers a branch made outside `collab start` as a task, so it gets the scope check, the revert guard, the checks, the gates and serial landing. " +
 				"It claims the path prefixes, records the merge base of <ref> and the base branch as the task base, " +
 				"and creates the branch agent/<id> at <ref> with its worktree. " +
 				"It refuses a branch that changes paths outside the scope, shares no history with the base branch, or is already merged. " +
-				"For a branch from another clone, fetch it first with `git fetch <remote> <branch>`, then adopt `FETCH_HEAD` or the remote-tracking ref. " +
+				"For a branch from another clone, pass --fetch <remote> with --branch <branch>: it runs `git fetch <remote> <branch>` and adopts the fetched tip. The scope stays explicit and required. " +
+				"--propose (or `--scope propose`) prints a candidate scope and exits without adopting: " +
+				"the shortest prefix of each changed path that no live task clashes with. Review it, then pass it as --scope. " +
 				"The revert guard window starts at the merge base, so changes on the base branch between the merge base and the time the branch was made are not protected for this task. " +
 				"It prints the worktree path on stdout; continue with `collab sync` and `collab submit`.",
 			exits: []exitText{exitOKText, {text: "error, for example an out-of-scope path or a scope that another live task holds", code: ExitError}},
 		},
 		"submit": {
 			synopsis: "[<id>] [--supersedes <sha>:<path> ... --reason <text>]", flagged: true,
-			about: "Checks that the task worktree is clean and that its commits stay inside the scope. " +
+			about: "Checks that the task worktree is clean and that its commits stay inside the scope; a path outside it is refused with the command that fixes it. " +
 				"It then marks the task queued in the registry and records the submitted commit and the waivers.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"sync": {
 			synopsis: "[<id>]", flagged: true,
 			about: "Rebases the task branch onto the base branch. It rewrites the task branch in its worktree. " +
-				"On a conflict it stops inside the rebase and lists the base commits that touch each conflicted file.",
+				"On a conflict it stops inside the rebase and lists the base commits that touch each conflicted file. " +
+				"After a clean rebase the gate result is stale: run `collab verify` before `collab submit`.",
 			exits: []exitText{exitOKText, exitErrorText, {text: "the rebase stopped with conflicts", code: ExitIncomplete}},
 		},
 		"abandon": {
@@ -80,13 +84,32 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"scope": {
-			synopsis: "add|rm <id> <prefix>...", flagged: true,
+			synopsis: "add|rm <id> <prefix>... [--allow-protected]", flagged: true,
 			about: "Changes the scope of a task that has not been submitted, or that came back as conflict or rejected. " +
 				"`add` claims more prefixes and refuses one that another live task holds; a prefix under a shared path never clashes. " +
 				"`rm` drops prefixes and refuses one that covers a path the task branch already changes, and refuses to drop the last prefix. " +
-				"A queued task is refused: run `collab unsubmit` first, or wait for the landing. " +
+				"A prefix that overlaps a protected path is refused unless the task is approved: rerun with --allow-protected. " +
+				"`collab scope add <id> --allow-protected` with no prefix only approves, and it also works on a queued task. " +
+				"Any other change to a queued task is refused: run `collab unsubmit` first, or wait for the landing. " +
 				"The hooks read the new scope on their next call.",
 			exits: []exitText{exitOKText, {text: "error, for example a prefix that another live task holds", code: ExitError}},
+		},
+		"retry": {
+			synopsis: "[<id>]", flagged: true,
+			about: "Runs `collab sync`, then `collab verify`, then `collab submit` for a task that came back rejected or in conflict, and prints each step. " +
+				"It stops at the first step that does not pass and never submits a head that failed verify.",
+			exits: []exitText{exitOKText, exitErrorText, {text: "the rebase conflicted or verify failed", code: ExitIncomplete}},
+		},
+		"intake": {
+			synopsis: "[--remote <name>] [--pattern <glob>] [--adopt] [--owner <name>]", flagged: true,
+			about: "Lists the remote branches that match the glob (path.Match: `*` stops at `/`; default: the patterns of the `intake:` config). " +
+				"For each it prints the proposed scope, the live tasks that hold its paths, merge conflicts with live tasks and whether it touches protected paths. " +
+				"It fetches branch objects and changes no ref and no task. " +
+				"With --adopt it adopts the branches that an `intake:` rule covers, with the scope of the rule. " +
+				"It refuses a branch that touches a protected path or leaves the scope, adopts at most the rule's `max` (default 5) per run, " +
+				"skips a branch already adopted at the same commit, and journals intake-adopted. " +
+				"Config comes from the base branch tip.",
+			exits: []exitText{exitOKText, exitErrorText, {text: "with --adopt, a branch was refused", code: ExitIncomplete}},
 		},
 		"unsubmit": {
 			synopsis: "<id>", flagged: true,
@@ -115,6 +138,7 @@ func commandDocs() map[string]commandDoc {
 		"status": {
 			synopsis: "[--json] [--all]", flagged: true,
 			about: "Lists the live tasks with their base branch, and the landing queue. " +
+				"It shows the warnings of the config, the protected-path approval of each task, and the revert-guard findings waived for it. " +
 				"It reports commits that reached the base outside collab land. It changes nothing on disk.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},

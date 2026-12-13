@@ -114,3 +114,90 @@ func TestScenarioAdoptRefusals(t *testing.T) {
 		require.NotEmpty(t, h.gitIn(h.repo.Dir, "branch", "--list", "agent/e"))
 	})
 }
+
+// remoteClone clones the repository, registers the clone as origin and returns its path.
+func (h *harness) remoteClone() string {
+	h.t.Helper()
+	dir := filepath.Join(h.t.TempDir(), "remote")
+	h.gitIn(h.repo.Dir, "clone", "-q", h.repo.Dir, dir)
+	h.gitIn(h.repo.Dir, "remote", "add", "origin", dir)
+	return dir
+}
+
+func (h *harness) remoteBranch(dir, name string, files map[string]string) string {
+	h.t.Helper()
+	h.gitIn(dir, "checkout", "-q", "-b", name, "main")
+	sha := h.commitIn(dir, name+" work", files)
+	h.gitIn(dir, "checkout", "-q", "main")
+	return sha
+}
+
+func TestScenarioAdoptFetch(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	remote := h.remoteClone()
+	tip := h.remoteBranch(remote, "feat/x", map[string]string{"pkg/b/x.txt": "x\n"})
+
+	r := h.mustOK(h.base("adopt", "b", "--fetch", "origin", "--branch", "feat/x", "--scope", "pkg/b"))
+
+	assert.Contains(t, r.err, "collab: adopted b on agent/b from origin feat/x ("+tip[:8]+")")
+	assert.Equal(t, tip, h.gitIn(strings.TrimSpace(r.out), "rev-parse", "HEAD"))
+
+	missing := h.base("adopt", "c", "--fetch", "origin", "--branch", "nope", "--scope", "pkg/c")
+	assert.Equal(t, cli.ExitError, missing.code)
+}
+
+func TestScenarioAdoptPropose(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.start("live", "pkg/b")
+	remote := h.remoteClone()
+	h.remoteBranch(remote, "feat/x", map[string]string{"pkg/a/x.txt": "x\n", "pkg/c/y.txt": "y\n", "docs/g.md": "g\n"})
+
+	tests := [][]string{
+		{"adopt", "--fetch", "origin", "--branch", "feat/x", "--scope", "propose"},
+		{"adopt", "ignored", "--fetch", "origin", "--branch", "feat/x", "--propose"},
+	}
+	for _, args := range tests {
+		r := h.mustOK(h.base(args...))
+		assert.Equal(t, "proposed scope: docs, pkg/a, pkg/c\n", r.out, args)
+	}
+	assert.NotContains(t, h.gitIn(h.repo.Dir, "branch", "--list"), "agent/ignored", "propose adopts nothing")
+}
+
+func TestScenarioIntake(t *testing.T) {
+	t.Parallel()
+	cfg := configYAML + "protect:\n  - lean4\nintake:\n  - pattern: \"feat/*\"\n    scope: [pkg/b]\n"
+	h := newHarness(t, cfg, map[string]string{"gate.sh": gateScript, "shared.txt": sharedSeed, "pkg/.keep": ""})
+	remote := h.remoteClone()
+	h.remoteBranch(remote, "feat/ok", map[string]string{"pkg/b/x.txt": "x\n"})
+	h.remoteBranch(remote, "feat/prot", map[string]string{"lean4/m.lean": "m\n"})
+
+	report := h.mustOK(h.base("intake"))
+	assert.Contains(t, report.out, "origin/feat/ok ")
+	assert.Contains(t, report.out, "proposed scope: pkg")
+	assert.Contains(t, report.out, "protected paths: lean4/m.lean")
+	assert.NotContains(t, h.gitIn(h.repo.Dir, "branch", "--list"), "agent/", "a report adopts nothing")
+
+	adopt := h.base("intake", "--adopt")
+	assert.Equal(t, cli.ExitIncomplete, adopt.code, "a refused branch makes the exit incomplete: "+adopt.out+adopt.err)
+	assert.Contains(t, adopt.out, "adopted as feat-ok, scope pkg/b")
+	assert.Contains(t, adopt.out, "skipped: changes protected path lean4/m.lean")
+	assert.Equal(t, 1, countEvents(h, "intake-adopted"))
+
+	none := h.base("intake", "--pattern", "zzz/*")
+	assert.Equal(t, cli.ExitOK, none.code)
+	assert.Contains(t, none.out, "no matching branches")
+}
+
+func TestScenarioIntakeNeedsPatternOrRule(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.remoteClone()
+
+	r := h.base("intake")
+
+	assert.Equal(t, cli.ExitError, r.code)
+	assert.Contains(t, r.err, "no branch pattern")
+	assert.Equal(t, cli.ExitError, h.base("intake", "extra").code)
+}
