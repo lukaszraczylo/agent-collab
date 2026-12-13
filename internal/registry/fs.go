@@ -33,11 +33,20 @@ const (
 	lockPoll = 10 * time.Millisecond
 )
 
+// durableEvents are journal events that crash recovery reads, so Journal fsyncs them.
+// internal/queue owns the names (EventLandingIntent, EventLanded); it cannot be imported here.
+var durableEvents = map[string]struct{}{
+	"landing-intent": {},
+	"landed":         {},
+}
+
 // FS is the filesystem Registry under <commonDir>/collab.
 type FS struct {
 	// Now supplies timestamps; NewFS sets time.Now.
 	Now func() time.Time
-	dir string
+	// syncFile replaces File.Sync in tests.
+	syncFile func(*os.File) error
+	dir      string
 }
 
 var _ Registry = (*FS)(nil)
@@ -289,6 +298,8 @@ func (f *FS) Journal(e Entry) error {
 		return fmt.Errorf("create %s: %w", f.dir, err)
 	}
 	path := filepath.Join(f.dir, journalName)
+	_, statErr := os.Stat(path)
+	created := errors.Is(statErr, fs.ErrNotExist)
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, fileMode) // #nosec G304 -- fixed name under the registry dir
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
@@ -297,19 +308,36 @@ func (f *FS) Journal(e Entry) error {
 	if _, err := file.Write(line); err != nil {
 		return errors.Join(fmt.Errorf("append %s: %w", path, err), file.Close())
 	}
+	if _, durable := durableEvents[e.Event]; durable {
+		if err := f.sync(file); err != nil {
+			return errors.Join(fmt.Errorf("sync %s: %w", path, err), file.Close())
+		}
+	}
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close %s: %w", path, err)
+	}
+	if created {
+		return syncDir(f.dir)
 	}
 	return nil
 }
 
-// Entries implements Registry. It skips lines that do not decode; ReadEntries counts them.
+func (f *FS) sync(file *os.File) error {
+	if f.syncFile != nil {
+		return f.syncFile(file)
+	}
+	return file.Sync()
+}
+
+// Entries implements Registry. It silently skips lines that do not decode; recovery callers
+// must use ReadEntries so a damaged journal is noticed.
 func (f *FS) Entries() ([]Entry, error) {
 	out, _, err := f.ReadEntries()
 	return out, err
 }
 
 // ReadEntries returns the decodable journal entries and the number of lines it skipped.
+// It is the API for recovery code, which must act on a non-zero skip count.
 func (f *FS) ReadEntries() ([]Entry, int, error) {
 	path := filepath.Join(f.dir, journalName)
 	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the registry dir

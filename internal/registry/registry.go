@@ -1,4 +1,6 @@
 // Package registry stores task records and the journal shared by every worktree of a clone.
+//
+// Locking uses flock, so the package supports macOS and Linux only.
 package registry
 
 import (

@@ -52,3 +52,48 @@ func TestBusyIsFalseForLockFileOfDeadHolder(t *testing.T) {
 	require.NoError(t, err, "a stale lock file must not block a new holder")
 	require.NoError(t, release())
 }
+
+func replaceLockFile(t *testing.T, lockPath string) {
+	t.Helper()
+	require.NoError(t, os.Remove(lockPath))
+	require.NoError(t, os.WriteFile(lockPath, nil, 0o600))
+}
+
+func TestHoldRetriesWhenLockFileWasReplaced(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		replaced  int
+		wantBusy  bool
+		wantCalls int
+	}{
+		{name: "good replaced once then held", replaced: 1, wantCalls: 2},
+		{name: "good never replaced", replaced: 0, wantCalls: 1},
+		{name: "bad replaced every attempt", replaced: treelock.MaxHoldAttempts, wantBusy: true, wantCalls: treelock.MaxHoldAttempts},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tree := filepath.Join(t.TempDir(), "fib-1")
+			calls := 0
+			stop := treelock.OnAfterLock(tree, func() {
+				calls++
+				if calls <= tt.replaced {
+					replaceLockFile(t, tree+treelock.Suffix)
+				}
+			})
+			defer stop()
+
+			release, err := treelock.Hold(tree)
+			assert.Equal(t, tt.wantCalls, calls)
+			if tt.wantBusy {
+				require.ErrorIs(t, err, treelock.ErrBusy)
+				return
+			}
+			require.NoError(t, err)
+			_, err = treelock.Hold(tree)
+			require.ErrorIs(t, err, treelock.ErrBusy, "the held file must be the one on disk")
+			require.NoError(t, release())
+		})
+	}
+}

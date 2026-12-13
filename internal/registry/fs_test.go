@@ -17,6 +17,15 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
+func appendRaw(t *testing.T, path, text string) {
+	t.Helper()
+	fh, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- test temp dir
+	require.NoError(t, err)
+	_, err = fh.WriteString(text)
+	require.NoError(t, err)
+	require.NoError(t, fh.Close())
+}
+
 var epoch = time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 func newFS(t *testing.T, commonDir string) *registry.FS {
@@ -325,6 +334,44 @@ func TestFSJournal(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, got, 1)
 		assert.Equal(t, "ok", got[0].Event)
+	})
+	t.Run("edge corrupt line in the middle is counted exactly", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		f := newFS(t, dir)
+		path := filepath.Join(dir, "collab", "journal.jsonl")
+		require.NoError(t, f.Journal(registry.Entry{Event: "a"}))
+		appendRaw(t, path, "not json\n{\"broken\n")
+		require.NoError(t, f.Journal(registry.Entry{Event: "b"}))
+		got, skipped, err := f.ReadEntries()
+		require.NoError(t, err)
+		require.Len(t, got, 2)
+		assert.Equal(t, "a", got[0].Event)
+		assert.Equal(t, "b", got[1].Event)
+		assert.Equal(t, 2, skipped)
+	})
+	t.Run("good only recovery events are fsynced", func(t *testing.T) {
+		t.Parallel()
+		tests := []struct {
+			event string
+			want  int
+		}{
+			{"landing-intent", 1}, {"landed", 1}, {"start", 0}, {"", 0},
+		}
+		for _, tt := range tests {
+			f := newFS(t, t.TempDir())
+			syncs := 0
+			registry.SetSyncFile(f, func(*os.File) error { syncs++; return nil })
+			require.NoError(t, f.Journal(registry.Entry{Event: tt.event}))
+			assert.Equal(t, tt.want, syncs, tt.event)
+		}
+	})
+	t.Run("bad sync failure is reported", func(t *testing.T) {
+		t.Parallel()
+		f := newFS(t, t.TempDir())
+		registry.SetSyncFile(f, func(*os.File) error { return os.ErrInvalid })
+		require.ErrorIs(t, f.Journal(registry.Entry{Event: "landed"}), os.ErrInvalid)
+		require.NoError(t, f.Journal(registry.Entry{Event: "start"}))
 	})
 	t.Run("edge torn last line is skipped and counted", func(t *testing.T) {
 		t.Parallel()
