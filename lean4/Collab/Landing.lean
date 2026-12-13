@@ -12,7 +12,8 @@ Omitted: the checks and gates (they pass), other tasks, a base that other writer
 journal entries of other tasks. The land lock (`registry.LandLock`) makes runs serial.
 
 `Queue` (end of file) models the run over many tasks: `unsubmit`, an explicit id order (`collab land <id>...`)
-and the gate timeout. It omits the crash points above, the rebase and conflict detail, and
+and the gate timeout. `collab queue move` rewrites `QueuedAt` only and refuses the landing task like `unsubmit`;
+the model carries no queue order, so it needs no action of its own. It omits the crash points above, the rebase and conflict detail, and
 tasks submitted during a run (they only add `begin`/`ff` steps for new ids).
 -/
 
@@ -144,13 +145,14 @@ def settleRejected (s : Sys) (i : ℕ) : Sys :=
   if s.phase i = .landing ∧ s.cur = some i then
     { s with phase := setPhase s i .rejected, cur := none } else s
 
-/-- One action. A guard that fails leaves the state as it was. `unsubmit` needs a free land lock, as
-`Abandon` does (`internal/task/abandon.go`). -/
+/-- One action. A guard that fails leaves the state as it was. `unsubmit` refuses only the task that
+is landing right now (`Unsubmit` reads the landing marker, `internal/task/queuemove.go`); other queued
+tasks can leave the queue while a run works, because `Land` lists the queue again after each task. -/
 def step (s : Sys) : Act → Sys
   | .submit i =>
       if s.phase i = .active ∨ s.phase i = .rejected then { s with phase := setPhase s i .queued } else s
   | .unsubmit i =>
-      if s.phase i = .queued ∧ s.cur = none then { s with phase := setPhase s i .active } else s
+      if s.phase i = .queued ∧ s.cur ≠ some i then { s with phase := setPhase s i .active } else s
   | .begin i =>
       if s.phase i = .queued ∧ s.cur = none then
         { s with phase := setPhase s i .landing, cur := some i } else s
@@ -232,28 +234,39 @@ theorem lands_at_most_once {s : Sys} (h : Inv s) (l : List Act) (i : ℕ) :
   split_ifs at this <;> omega
 
 /-- Unsubmit never removes the task whose landing is in progress. -/
-theorem unsubmit_keeps_landing (s : Sys) (i j : ℕ) (hj : s.phase j = .landing) :
+theorem unsubmit_keeps_landing (s : Sys) (i j : ℕ) (hj : s.phase j = .landing) (hcur : s.cur = some j) :
     (step s (.unsubmit i)).phase j = .landing ∧ (step s (.unsubmit i)).cur = s.cur := by
   simp only [step]
   split_ifs with hc
   · refine ⟨?_, rfl⟩
     have hne : j ≠ i := by
       rintro rfl
-      simp [hj] at hc
+      exact hc.2 hcur
     simp [setPhase, Function.update_of_ne hne, hj]
   · exact ⟨hj, rfl⟩
 
-/-- Unsubmit changes nothing while a land run holds the lock. -/
-theorem unsubmit_refused_while_landing (s : Sys) (i : ℕ) (h : s.cur ≠ none) :
+/-- Unsubmit changes nothing for the task that is landing right now. -/
+theorem unsubmit_refused_for_landing_task (s : Sys) (i : ℕ) (h : s.cur = some i) :
     step s (.unsubmit i) = s := by
   simp [step, h]
 
+/-- While a run works on `j`, another queued task can leave the queue. -/
+theorem unsubmit_other_during_landing (s : Sys) (i j : ℕ) (hcur : s.cur = some j) (hij : i ≠ j)
+    (hq : s.phase i = .queued) : (step s (.unsubmit i)).phase i = .active := by
+  have : s.cur ≠ some i := by
+    rw [hcur]
+    intro h
+    exact hij (Option.some.inj h).symm
+  simp [step, hq, this, setPhase]
+
 /-- A series of unsubmits keeps the landing task. -/
-theorem unsubmits_keep_landing (s : Sys) (j : ℕ) (hj : s.phase j = .landing) (l : List ℕ) :
-    (run s (l.map .unsubmit)).phase j = .landing := by
+theorem unsubmits_keep_landing (s : Sys) (j : ℕ) (hj : s.phase j = .landing) (hcur : s.cur = some j)
+    (l : List ℕ) : (run s (l.map .unsubmit)).phase j = .landing := by
   induction l generalizing s with
   | nil => exact hj
-  | cons i l ih => exact ih _ ((unsubmit_keeps_landing s i j hj).1)
+  | cons i l ih =>
+    obtain ⟨h1, h2⟩ := unsubmit_keeps_landing s i j hj hcur
+    exact ih _ h1 (h2.trans hcur)
 
 /-- A gate timeout settles the task as rejected, never landed, and leaves the base where it was.
 The run goes on: nothing holds the lock afterwards. -/

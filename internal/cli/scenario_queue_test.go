@@ -249,3 +249,107 @@ func TestScenarioDoctorIgnoresLandingMarker(t *testing.T) {
 	assert.NotContains(t, r.out, "land-leftover", r.out+r.err)
 	assert.NotContains(t, r.out, "landing.json")
 }
+
+func TestScenarioQueueMove(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	for _, id := range []string{"a", "b", "c"} {
+		h.submitWork(id, "pkg/"+id, map[string]string{"pkg/" + id + "/x.txt": "x\n"})
+	}
+
+	r := h.mustOK(h.base("queue", "move", "c", "first"))
+	assert.Contains(t, r.out, "c: moved to 1 of 3")
+	st := h.mustOK(h.base("status"))
+	assert.Less(t, strings.Index(st.out, "1. c"), strings.Index(st.out, "2. a"), st.out)
+	h.mustOK(h.base("queue", "move", "c", "last"))
+	h.mustOK(h.base("queue", "move", "a", "after", "b"))
+
+	land := h.mustOK(h.base("land"))
+	assert.Less(t, strings.Index(land.out, "b: landed"), strings.Index(land.out, "a: landed"), land.out)
+	assert.Less(t, strings.Index(land.out, "a: landed"), strings.Index(land.out, "c: landed"), land.out)
+	moved := 0
+	for _, e := range h.journal() {
+		if e.Event == "queue-moved" {
+			moved++
+		}
+	}
+	assert.Equal(t, 3, moved)
+}
+
+func TestScenarioQueueMoveRefusals(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.submitWork("b", "pkg/b", map[string]string{"pkg/b/x.txt": "x\n"})
+	h.start("act", "pkg/act")
+	h.writeMarker("a", queue.PhaseGates, os.Getpid())
+
+	tests := []struct {
+		name string
+		args string
+		want string
+	}{
+		{"the landing task", "queue move a last", "landing right now"},
+		{"an active task", "queue move act first", "only a queued task"},
+		{"no subcommand", "queue", "usage: collab queue"},
+		{"unknown subcommand", "queue shuffle a", "usage: collab queue"},
+		{"unknown position", "queue move b middle", "position must be first, last or after"},
+		{"after without a task", "queue move b after", "usage: collab queue"},
+		{"extra arguments", "queue move b first x", "usage: collab queue"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := h.base(strings.Fields(tc.args)...)
+			assert.NotEqual(t, cli.ExitOK, r.code, r.out)
+			assert.Contains(t, r.err, tc.want)
+		})
+	}
+}
+
+func TestScenarioUnsubmitDuringLandRun(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	h.submitWork("b", "pkg/b", map[string]string{"pkg/b/x.txt": "x\n"})
+	h.writeMarker("a", queue.PhaseGates, os.Getpid())
+
+	other := h.mustOK(h.base("unsubmit", "b"))
+	own := h.base("unsubmit", "a")
+
+	assert.Contains(t, other.out, "b: unsubmitted")
+	assert.Equal(t, cli.ExitError, own.code)
+	assert.Contains(t, own.err, "landing right now")
+}
+
+func TestScenarioLandHoldsProtectedTask(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, "base: main\nprotect:\n  - infra\n", map[string]string{"pkg/.keep": "", "infra/.keep": ""})
+	h.submitWork("held", "infra", map[string]string{"infra/x.txt": "x\n"})
+	h.submitWork("free", "pkg/free", map[string]string{"pkg/free/x.txt": "x\n"})
+
+	r := h.base("land")
+
+	assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
+	assert.Contains(t, r.out, "held: held")
+	assert.Contains(t, r.out, "held: touches protected paths infra/x.txt; approve with collab scope add held --allow-protected")
+	assert.Contains(t, r.out, "free: landed")
+	st := h.mustOK(h.base("status"))
+	assert.Regexp(t, `(?m)^held\s+queued\s`, st.out)
+}
+
+func TestScenarioLandWarnsOnUnreadableJournal(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	h.submitWork("a", "pkg/a", map[string]string{"pkg/a/x.txt": "x\n"})
+	path := filepath.Join(h.repo.Dir, ".git", "collab", "journal.jsonl")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, fileMode) // #nosec G304 -- test path
+	require.NoError(t, err)
+	_, err = f.WriteString("not json\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Close())
+
+	r := h.mustOK(h.base("land"))
+
+	assert.Contains(t, r.out, "a: landed")
+	assert.Contains(t, r.err, "collab: warning: journal has 1 unreadable lines, so task a may have an interrupted landing")
+}

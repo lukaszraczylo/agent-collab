@@ -114,7 +114,14 @@ func commandDocs() map[string]commandDoc {
 		"unsubmit": {
 			synopsis: "<id>", flagged: true,
 			about: "Takes a queued task out of the landing queue and makes it active again. " +
-				"Submit it again to queue it at the back. It refuses while a land run works.",
+				"Submit it again to queue it at the back. A land run does not block it: only the task that is landing right now is refused.",
+			exits: []exitText{exitOKText, exitErrorText},
+		},
+		"queue": {
+			synopsis: "move <id> first|last|after <other-id>", flagged: true,
+			about: "Changes the place of a queued task in the landing queue by rewriting its queue time. " +
+				"A land run lists the queue again after each task, so a move takes effect during a run. " +
+				"It refuses the task that is landing right now and a task that is not queued.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"verify": {
