@@ -372,7 +372,13 @@ Every gate sees these environment variables:
 
 ## Verify ahead
 
-The `verify_ahead` key accepts `off` and `auto`, and the default is `off`. With `auto`, `land` starts one capped `collab verify --ahead` run for the next queued task while a landing runs its gates (see [Verify a task](#verify-a-task) for the manual command). The `verify_ahead_max_load` key accepts a number of 0 or more, and `0` means the number of CPUs.
+The `verify_ahead` key accepts `off` and `auto`, and the default is `off`. With `auto`, `land` starts one background `collab verify --ahead` run for the next queued task when a landing reaches its gates (see [Verify a task](#verify-a-task) for the manual command).
+
+- The run checks task B against the head of task A, the landing in progress, in its own `_ahead-<id>` tree. Its gates get `COLLAB_PHASE=verify`, so a gate wrapper does not give it merge-lane resources.
+- It only writes a green record. The record is used when B lands on exactly that head and `reuse_green` is `on`. With `reuse_green: shadow`, `would_reuse` and `would_reuse_why` in the journal show what the run would save.
+- When A lands, B waits for the run before its own gates, for at most `gate_timeout` when that is set. When A is rejected, conflicts or bounces, the run is cancelled and its tree is removed. The run is also cancelled when `land` exits.
+- Only one run is live per `land` process. No run starts when the 1-minute load average is at or above `verify_ahead_max_load` (`0`: the number of CPUs), or when the load is unknown.
+- The journal records `ahead-started` (`behind`: the task ahead), `ahead-finished` (`result`: `green`, `red` or `cancelled`; `duration_s`) and `ahead-skipped` (`reason`: `load`, `busy`, `no-next`, `has-record`, `no-gates` or `reuse-off`).
 
 ## Protected paths
 
