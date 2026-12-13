@@ -72,8 +72,16 @@ func TestParse(t *testing.T) {
 		{name: "edge empty file gives defaults", in: "", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff}},
 		{name: "edge comment only gives defaults", in: "# nothing\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff}},
 		{name: "edge empty base falls back to main", in: "base: \"\"\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff}},
-		{name: "bad unknown key", in: "bse: main\n", wantErr: "bse"},
-		{name: "bad unknown nested key", in: "generated:\n  - path: a\n    regenerate: b\n    extra: c\n", wantErr: "extra"},
+		{name: "edge unknown key is a warning", in: "bse: main\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff, Warnings: []string{`.collab.yaml: line 1: unknown key "bse" is ignored`}}},
+		{name: "edge unknown nested key is a warning", in: "generated:\n  - path: a\n    regenerate: b\n    extra: c\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff, Generated: []config.Generated{{Path: "a", Regenerate: "b"}}, Warnings: []string{".collab.yaml: line 4: unknown key generated[0].extra is ignored"}}},
+		{name: "good protect normalised", in: "protect: [\"./tools/gate\"]\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff, Protect: []string{"tools/gate"}}},
+		{name: "bad protect escape", in: "protect: [\"../x\"]\n", wantErr: "protect[0]"},
+		{name: "good verify_ahead auto", in: "verify_ahead: auto\nverify_ahead_max_load: 8\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff, VerifyAhead: config.AheadAuto, AheadMaxLoad: 8}},
+		{name: "bad verify_ahead value", in: "verify_ahead: always\n", wantErr: "verify_ahead"},
+		{name: "bad verify_ahead_max_load negative", in: "verify_ahead_max_load: -1\n", wantErr: "verify_ahead_max_load"},
+		{name: "good log_retention", in: "log_retention: 50\n", want: config.Config{Base: "main", ReuseGreen: config.ReuseOff, LogRetention: 50}},
+		{name: "bad log_retention negative", in: "log_retention: -1\n", wantErr: "log_retention"},
+		{name: "bad type of a known key", in: "gates: 3\n", wantErr: ".collab.yaml"},
 		{name: "bad malformed yaml", in: "base: [\n", wantErr: ".collab.yaml"},
 		{name: "bad shared absolute", in: "shared: [\"/etc\"]\n", wantErr: "shared[0]"},
 		{name: "bad shared escape", in: "shared: [\"a\", \"../b\"]\n", wantErr: "shared[1]"},
@@ -88,12 +96,28 @@ func TestParse(t *testing.T) {
 			if tt.wantErr != "" {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tt.wantErr)
+				var pe *config.ParseError
+				assert.ErrorAs(t, err, &pe, "every parse failure is a *ParseError")
 				return
 			}
 			require.NoError(t, err)
-			assert.Equal(t, tt.want, *got)
+			want := tt.want
+			if want.VerifyAhead == "" {
+				want.VerifyAhead = config.AheadOff
+			}
+			assert.Equal(t, want, *got)
 		})
 	}
+}
+
+func TestProtectedPaths(t *testing.T) {
+	t.Parallel()
+	c, err := config.Parse([]byte("protect: [tools/gate]\n"))
+	require.NoError(t, err)
+	assert.Equal(t, []string{".collab.yaml", "tools/gate"}, c.ProtectedPaths())
+	empty, err := config.Parse(nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{".collab.yaml"}, empty.ProtectedPaths())
 }
 
 func TestGeneratedPaths(t *testing.T) {
@@ -125,7 +149,7 @@ func TestLoadFile(t *testing.T) {
 	t.Run("bad invalid content is not ErrNotEnabled", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("nope: 1\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, config.FileName), []byte("base: [\n"), 0o600))
 		_, err := config.LoadFile(dir)
 		require.Error(t, err)
 		assert.NotErrorIs(t, err, config.ErrNotEnabled)
@@ -176,7 +200,7 @@ func TestLoadRef(t *testing.T) {
 	t.Run("edge invalid content in ref", func(t *testing.T) {
 		t.Parallel()
 		bad := testrepo.New(t)
-		bad.Write(config.FileName, "bogus: 1\n")
+		bad.Write(config.FileName, "gates: 3\n")
 		bad.Commit("bad config", config.FileName)
 		_, err := config.LoadRef(ctx, bad.Git, bad.Dir, "HEAD")
 		require.Error(t, err)

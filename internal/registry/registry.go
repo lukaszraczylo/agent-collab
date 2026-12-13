@@ -84,6 +84,9 @@ type Task struct {
 	// Supersedes and Version come last to minimise pointer bytes.
 	Supersedes []Supersede `json:"supersedes,omitempty"`
 	Version    int         `json:"version"`
+	// AllowProtected lets the task change a protected path (config protect: and .collab.yaml).
+	// The coordinator sets it at start or with scope add; land journals every protected landing.
+	AllowProtected bool `json:"allow_protected,omitempty"`
 }
 
 // Entry is one journal line.
