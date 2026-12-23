@@ -46,6 +46,8 @@ type Env struct {
 	Getenv func(string) string
 	// Now supplies timestamps.
 	Now func() time.Time
+	// Ping sends the adoption ping with the release version; nil sends nothing.
+	Ping func(version string)
 	// Dir is the working directory.
 	Dir string
 }
@@ -83,6 +85,9 @@ func Run(ctx context.Context, env Env, args []string) int {
 		if err := a.requireGit(ctx); err != nil {
 			return a.fail(err)
 		}
+	}
+	if a.env.Ping != nil && !pingExempt(name, rest) {
+		a.env.Ping(version)
 	}
 	return h(a, ctx, rest)
 }

@@ -34,6 +34,7 @@ Platforms: macOS and Linux only. The code uses `flock`, and the releases build f
 - [Where state lives](#where-state-lives)
 - [Journal events and fields](#journal-events-and-fields)
 - [Operations](#operations)
+- [Telemetry](#telemetry)
 - [Upgrading to 0.20](#upgrading-to-020)
 - [Hooks](docs/hooks.md)
 - [Architecture](docs/ARCHITECTURE.md)
@@ -1014,6 +1015,12 @@ git reset --hard <base_before>
 ```
 
 The command discards every commit after `base_before`, also the landings of other tasks that came later. The operator decides whether to push the result. `collab` never pushes, and never resets the base itself.
+
+## Telemetry
+
+Each run of a command sends one anonymous adoption ping: project name, version and timestamp. It has a 2-second timeout and cannot block the command. The hook commands and `collab version` send no ping.
+
+To opt out, set `DO_NOT_TRACK=1`, `OSS_TELEMETRY_DISABLED=1` or `AGENT_COLLAB_DISABLE_TELEMETRY=1`. See [oss-telemetry](https://github.com/lukaszraczylo/oss-telemetry#disabling-telemetry) for the wire format and source.
 
 ## Upgrading to 0.20
 

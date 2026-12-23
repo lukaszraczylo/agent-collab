@@ -205,6 +205,14 @@ func commandDocs() map[string]commandDoc {
 	}
 }
 
+// pingExempt lists the commands that send no adoption ping: the editor and git hooks run on every write and commit.
+func pingExempt(name string, args []string) bool {
+	if name == "radar" {
+		return slices.Contains(args, "--quiet")
+	}
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version"}, name)
+}
+
 // versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.
 func versionExempt(name string) bool {
 	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand, "doctor"}, name)
