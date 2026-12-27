@@ -85,6 +85,8 @@ collab <command> --help
 
 The optional editor and git hooks are in [docs/hooks.md](docs/hooks.md).
 
+The optional session hooks show Claude Code sessions in one clone to each other, also across accounts. Each account must opt in. See [Session peers](docs/hooks.md#session-peers).
+
 ## Quickstart: your first two parallel tasks
 
 This quickstart uses a scratch repository. It needs no hooks.
@@ -182,6 +184,7 @@ To clean up, delete the `demo` directory.
 - The commands come from the base branch, not from the task branch. `land` reads `.collab.yaml` from the base tip with `config.LoadRef` (`internal/queue/queue.go:195`).
 - Use `collab` only in repositories that you trust.
 - `collab` coordinates cooperating agents. It is not a security boundary.
+- With [session peers](docs/hooks.md#session-peers), messages can carry repository content between accounts. The session records are not a security boundary.
 - A process that runs as you can move the base branch, edit `<git common dir>/collab`, change hooks, or commit with `--no-verify`.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
@@ -606,10 +609,11 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
 | `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
 | `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [docs/hooks.md](docs/hooks.md). |
+| `hook session-start\|prompt\|stop\|session-end\|stop-failure` | Claude Code session hooks. They keep the session record and list the other sessions. They never deny. See [Session peers](docs/hooks.md#session-peers). |
 | `version` | Print the version. |
 | `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
-The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree` and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [docs/hooks.md](docs/hooks.md#a-broken-collabyaml). All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
+The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [docs/hooks.md](docs/hooks.md#a-broken-collabyaml). All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
 
 ## Exit codes
 
@@ -869,6 +873,7 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 State lives under `<git common dir>/collab/`. Every worktree of the clone shares it, and git does not track it.
 
 - `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
+- `peers/<session id>.json` holds one record per Claude Code session that uses [session peers](docs/hooks.md#session-peers).
 - `journal.jsonl` holds one JSON line per event. Each line has the keys `time`, `event`, `task`, `v` (the format version) and `fields`. See [Journal events and fields](#journal-events-and-fields).
 - `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
 - `ratchet/` holds the ratchet cache. Ratchet runs made by an older `collab` can leave directories there.

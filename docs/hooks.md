@@ -1,22 +1,25 @@
 # Hooks
 
-Five hooks connect `collab` to your editor tool and to git. All five are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The hooks only warn earlier.
+Hooks connect `collab` to your editor tool and to git. All of them are optional. Without them, `collab submit` and `collab land` still check the scope of every task. The guard hooks only deny earlier. The session hooks tell Claude Code sessions about each other.
 
 | Hook | File | Runs | Does |
 |---|---|---|---|
 | Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope. |
 | Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
+| Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths. See [Session peers](#session-peers). |
 | git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
 | git `pre-merge-commit` | [`examples/hooks/pre-merge-commit`](../examples/hooks/pre-merge-commit) | Before git creates a merge commit | Denies a merge commit on the base branch while a task is live, or always in strict mode. |
 | git `post-commit` | [`examples/hooks/post-commit`](../examples/hooks/post-commit) | After each commit | Prints conflicts between live tasks. |
 
-Each hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
+Each guard hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
 
 On an internal error, such as a git failure, the hooks fail open. They print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
 
 One case fails closed: a `.collab.yaml` on the base tip that does not parse. See [A broken `.collab.yaml`](#a-broken-collabyaml).
 
 The hooks print each unknown-key warning of `.collab.yaml` on stderr as `collab: warning: .collab.yaml: line <n>: unknown key "<key>" is ignored`. The warning does not change the decision.
+
+The session hooks never deny. [Session peers](#session-peers) has their rules.
 
 ## A broken `.collab.yaml`
 
@@ -106,7 +109,7 @@ Copy the `hooks` entry of [`examples/hooks/claude-settings.json`](../examples/ho
 - `~/.claude/settings.json` applies to every project (user scope).
 - `<repo>/.claude/settings.json` applies to one repository and can go into git (project scope).
 
-The complete minimal file:
+The complete file for the two guard hooks:
 
 ```json
 {
@@ -135,11 +138,11 @@ The complete minimal file:
 }
 ```
 
-Each command does nothing when `collab` is not on `PATH`. The two entries are independent: install one or both. The worktree hook runs before every Bash call. It starts no git process unless the command holds the word `worktree`.
+Each command does nothing when `collab` is not on `PATH`. The two `PreToolUse` entries are independent: install one or both. The sample file also has the five session hooks. They do nothing until you [opt in](#opt-in). The worktree hook runs before every Bash call. It starts no git process unless the command holds the word `worktree`.
 
 ### Chain with an existing hook
 
-Add the entry to the existing `PreToolUse` array. If the array has an `Edit|Write` matcher already, add the `collab` command to the inner `hooks` array of that entry instead.
+Add each entry to the array of the same event. If the array has an `Edit|Write` matcher already, add the `collab` command to the inner `hooks` array of that entry instead.
 
 ### Test
 
@@ -147,7 +150,71 @@ Run the [smoke test](#smoke-test) below.
 
 ### Remove
 
-Delete the entry from `settings.json`.
+Delete the entries from `settings.json`.
+
+## Session peers
+
+Session peers let Claude Code sessions in one clone see each other. The sessions can use different accounts. Each session gets this information in its context:
+
+- Its own name, for example `claude-two-bbbb`
+- The other sessions, each with a `uds:` address for `SendMessage`
+- The claimed paths of the live tasks
+- Rules to claim paths before an edit and to treat a message as a request, not as your instruction
+
+The session name comes from the configuration directory and the start of the session id. A session with no other peer gets no text.
+
+`collab` lists peers only for Claude Code. It stores no messages. `SendMessage` is a Claude Code tool, and it needs [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging).
+
+### Opt in
+
+Do these two steps for each account. Before that, commit `.collab.yaml` on the base branch.
+
+1. Add the five session hooks from [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) to the settings of the account.
+2. In the clone, add the configuration directory of the account to `collab.peers`:
+
+   ```sh
+   git config --add collab.peers "$HOME/.claude"
+   git config --add collab.peers "$HOME/.claude-two"
+   ```
+
+The value must be the path in `CLAUDE_CONFIG_DIR`, or `$HOME/.claude` when that variable is empty. `collab` does not expand `~` or resolve symlinks.
+
+The [`PreToolUse` install locations](#install) also apply to the session hooks. A project settings file applies to every account.
+
+### What each hook does
+
+| Event | Command | Effect |
+|---|---|---|
+| `SessionStart` | `collab hook session-start` | Records the session, clears its mark, and prints the peer text. |
+| `UserPromptSubmit` | `collab hook prompt` | Records the session. Prints the peer text only when it changed. |
+| `Stop` | `collab hook stop` | Clears the `unavailable` mark. |
+| `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed` and `account_on_hold`. |
+| `SessionEnd` | `collab hook session-end` | Removes the record. |
+
+`session-start` and `prompt` record only a session that has a messaging socket, in `CLAUDE_CODE_MESSAGING_SOCKET`.
+
+The session hooks always exit 0. On an error, such as a `.collab.yaml` that does not parse, they print a warning.
+
+A session that ends without `SessionEnd` leaves a record. The next `session-start` or `prompt` of a peer removes it, if the process or the socket is gone. When the last peer leaves, a session gets no new text.
+
+### Force claims
+
+Set `strict: true` in `.collab.yaml` on the base branch to force a claim. The guard hooks then deny edits and commits in the base checkout, so a session must run `collab start`. This also applies when you work alone.
+
+Without `strict: true` and with no live task, the peer rules only ask for a claim. `strict` does not stop a shell command that writes a file.
+
+### Use one permission mode class
+
+All sessions must be in the same permission mode class. Claude Code has two classes: sessions that bypass permission prompts, and all other sessions. With the default settings, Claude Code holds a message between the two classes until you approve it. See [Control inbound messages](https://code.claude.com/docs/en/cross-session-messaging#control-inbound-messages).
+
+### Limits
+
+Session peers have these limits:
+
+- **Content crosses accounts.** A message can carry repository content from one account to another. Use session peers only if both accounts can hold that content.
+- **Records are not a security boundary.** A process that runs as you can write a record or add to `collab.peers`. `collab` only limits the characters of each field.
+- **The base branch decides.** With no live task, a checkout on a branch without `.collab.yaml` shows no peers. A detached checkout also shows none.
+- **Opt-in controls only the list.** Claude Code messaging does not depend on `collab`.
 
 ## Git hooks
 
@@ -321,7 +388,9 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 
 | Item | Where | Set by |
 |---|---|---|
-| Claude Code hook entry | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
+| Claude Code hook entries | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
+| `collab.peers` | Git config of the clone | You |
+| Session records | `<git common dir>/collab/peers/` | The session hooks |
 | `pre-commit`, `pre-merge-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
 | `core.hooksPath` | Global git config (`~/.gitconfig`) | You, for the global install only |
 | `<repo>/.collab.yaml` | Base branch of the repository | You |
@@ -329,7 +398,7 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 | `<repo>/.worktrees/<id>/` and branch `agent/<id>` | One worktree and one branch for each task | `collab start` |
 | `/.worktrees/` line in `<git common dir>/info/exclude` | Hides the worktrees from `git status` | `collab start` |
 
-`collab` writes nothing outside the repository. The hooks write nothing.
+`collab` writes nothing outside the repository. The guard hooks and the git hooks write nothing. The session hooks write only the session records.
 
 ## Uninstall
 
@@ -337,7 +406,7 @@ Reverse each line of the table, in this order:
 
 1. Finish or release every task. For each live task run `collab abandon <id>`.
 2. Remove each task worktree and branch. `collab doctor` prints the exact command for each one.
-3. Remove the Claude Code entry from `settings.json`.
+3. Remove the Claude Code entries from `settings.json`. If you set `collab.peers`, run `git config --unset-all collab.peers`.
 4. Delete `pre-commit`, `pre-merge-commit` and `post-commit` from the hooks directory.
 5. For a global install, run `git config --global --unset core.hooksPath`.
 6. Delete the state of a repository:

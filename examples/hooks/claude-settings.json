@@ -19,6 +19,56 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook session-start || true"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook prompt || true"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook stop || true"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook session-end || true"
+          }
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v collab >/dev/null 2>&1 && collab hook stop-failure || true"
+          }
+        ]
+      }
     ]
   }
 }
