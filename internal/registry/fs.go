@@ -300,9 +300,17 @@ func (f *FS) Journal(e Entry) error {
 	path := filepath.Join(f.dir, journalName)
 	_, statErr := os.Stat(path)
 	created := errors.Is(statErr, fs.ErrNotExist)
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, fileMode) // #nosec G304 -- fixed name under the registry dir
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, fileMode) // #nosec G304 -- fixed name under the registry dir
 	if err != nil {
 		return fmt.Errorf("open %s: %w", path, err)
+	}
+	torn, err := endsTorn(file)
+	if err != nil {
+		return errors.Join(fmt.Errorf("read %s: %w", path, err), file.Close())
+	}
+	// A crash can leave half a line; the newline keeps this entry out of it.
+	if torn {
+		line = append([]byte{'\n'}, line...)
 	}
 	// One write call keeps concurrent O_APPEND lines from interleaving.
 	if _, err := file.Write(line); err != nil {
@@ -320,6 +328,19 @@ func (f *FS) Journal(e Entry) error {
 		return syncDir(f.dir)
 	}
 	return nil
+}
+
+// endsTorn reports a file whose last line has no newline.
+func endsTorn(file *os.File) (bool, error) {
+	info, err := file.Stat()
+	if err != nil || info.Size() == 0 {
+		return false, err
+	}
+	last := make([]byte, 1)
+	if _, err := file.ReadAt(last, info.Size()-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
 }
 
 func (f *FS) sync(file *os.File) error {
