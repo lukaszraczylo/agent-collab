@@ -40,3 +40,20 @@ func TestSubmitAndSyncRefuseDetachedHead(t *testing.T) {
 	assert.Equal(t, registry.StateActive, f.get(t, "a").State)
 	assert.Equal(t, head, f.RunIn(tk.Worktree, "rev-parse", "HEAD"))
 }
+
+func TestSyncDoesNotMoveOtherBranches(t *testing.T) {
+	f := newFixture(t, baseConfig)
+	tk := f.committed(t, "a")
+	f.RunIn(tk.Worktree, "branch", "keep")
+	before := f.RunIn(tk.Worktree, "rev-parse", "keep")
+	f.commitIn(t, tk.Worktree, "more", map[string]string{"a/y.txt": "y\n"})
+	f.Write("f.txt", "two\n")
+	f.Commit("base moves", "f.txt")
+	f.RunIn(f.Dir, "config", "rebase.updateRefs", "true")
+
+	got, err := task.Sync(context.Background(), f.Deps, f.Dir, "a")
+	require.NoError(t, err)
+	require.True(t, got.Rebased)
+
+	assert.Equal(t, before, f.RunIn(tk.Worktree, "rev-parse", "keep"))
+}

@@ -45,7 +45,7 @@ func Sync(ctx context.Context, d Deps, dir, id string) (SyncResult, error) {
 }
 
 func (d Deps) rebaseOnto(ctx context.Context, t registry.Task, base string) (SyncResult, error) {
-	_, rebaseErr := d.Git.Run(ctx, t.Worktree, "-c", "rerere.enabled=false", "rebase", "--no-autostash", base)
+	_, rebaseErr := d.Git.Run(ctx, t.Worktree, "-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false", "rebase", "--no-autostash", base)
 	if rebaseErr == nil {
 		return SyncResult{Rebased: true}, nil
 	}
