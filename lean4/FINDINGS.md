@@ -12,14 +12,20 @@ All results are proved about the models, not about the Go code. Each model names
 
 ## Open findings (the Go code does not meet these)
 
-Each has a theorem that holds for the current code. A fix must change the theorem and the pin in `lean4/conformance`.
+Finding 1 has a theorem that holds for the current code. A fix must change the theorem. The others have no theorem.
 
 1. The queue hold for protected paths compares bytes (`internal/queue/protected.go`, `holdProtected`). The hook and the amend guard ignore letter case. With `protect: [infra]`, a task that commits `Infra/x.txt` lands without approval (`Policy.queue_hold_misses_case_variant`). Reproduced with a temporary test of `collab land`.
-2. The queue holder test compares bytes (`internal/leftover/leftover.go`, `heldByOther`); the hook does not (`Policy.queue_passes_case_variant`).
-3. The hook refuses a case variant of a shared path that another task's claim covers, with no drift of `shared`, and reports that the shared paths changed (`Policy.fold_refuses_without_drift`). The theorem `allowed_eq_old_without_drift` now needs the hypothesis `spelled`.
-4. The comment rule of the lexer (`internal/hook/shell.go`) hides a command that bash runs: ``echo `true # note`; git worktree add ../x`` and `echo ${v:- #}; git worktree add ../x` (`Shell.backquote_comment_missed`, `Shell.parameter_hash_missed`). Both ran the second command in bash and zsh.
-5. `WorktreeAddDirs` looks for `worktree` in the raw text, so a continuation inside that word passes (`Shell.split_word_missed`).
-6. The lexer keeps no operator (`Shell.operators_are_lost`), so `shellVars.assign` (`internal/hook/shellvars.go`) takes `false && D=/nonrepo` or `(D=/nonrepo)` as an assignment that ran. `git -C "$D" worktree add ../x` is then judged in `/nonrepo`, but bash runs it in the current directory when `D` is unset. `WorktreeAddDirs` returns `["/nonrepo"]` for both.
+2. A `cd` that does not run in the current shell still moves the directory that the hook judges. `(cd /nonrepo); git worktree add ../x` and `false && cd /nonrepo; git worktree add ../x` are judged in `/nonrepo`.
+3. A `<<` inside `${...}` starts a heredoc in the lexer. In bash, `echo ${v:-<<x}` is text, so the lines after it run, but the hook drops them.
+4. `shellVars` keeps the first value after `while read D` and after `D+=/b`.
+
+## Fixed findings
+
+- Queue holder test: `leftover.heldByOther` compared bytes, the hook did not. Both use `scope.AllowedFold` now (`Policy.queue_refuses_case_variant`).
+- A case variant of a shared path that another task claims is still refused (`Policy.fold_refuses_without_drift`), because the shared test is exact. The reason said that the shared paths changed. `leftover.OverlapCause` now names the spelling, and `refusal_without_drift_is_spelling` proves that without drift such a refusal always matches a shared entry after the fold. `allowed_eq_old_without_drift` keeps its hypothesis `spelled`.
+- The comment rule hid ``echo `true # note`; git worktree add ../x`` and `echo ${v:- #}; git worktree add ../x` (`Shell.backquote_comment_detected`, `Shell.parameter_hash_detected`).
+- `WorktreeAddDirs` looked for `worktree` in the raw text, so a continuation or quotes inside that word passed. The raw-text test is gone (`Shell.split_word_detected`). The model omits quotes.
+- The lexer kept no operator, so `false && D=/nonrepo` and `(D=/nonrepo)` counted as assignments that ran. `shellCommands` now marks each command as certain or not, and `shellVars` expands only a certain assignment. Theorem `Shell.operators_are_lost` is replaced by `Shell.operators_are_kept` and one `*_untrusted` theorem for each case. A command after a compound keyword is never certain, also after the construct ends.
 
 ## Revert guard (`Collab/Guard.lean`)
 
@@ -40,7 +46,7 @@ Found four commands that bash runs as `git worktree add` but the detector passed
 
 Fix: the lexer drops a backslash-newline and splits at a backquote. After `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` or `xargs`, the command starts at the first `git` word. The theorems `*_detected` prove that the model now detects each command, and `detach_allowed` and `wrapped_other_program_allowed` prove two allowed cases.
 
-Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wrapper) are in the model, with one theorem each. They do not cover findings 4 to 6.
+Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wrapper) are in the model, with one theorem each.
 
 ## Ratchet (`Collab/Ratchet.lean`)
 
