@@ -1,0 +1,155 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+const (
+	// maxArgsKept keeps a spawn record under its size limit; a prefix of argv is enough.
+	maxArgsKept = 1024
+	argsEnd     = "--"
+)
+
+// ErrKeep means a session must not be ended; the wrapping message says why.
+var ErrKeep = errors.New("the session stays")
+
+// Process identifies the process of a spawned session, so that a reused pid is not taken for it.
+type Process struct {
+	Started string   // start time as ps prints it
+	Args    []string // argv up to the prompt
+}
+
+// Matches reports whether now is the same process as p.
+func (p Process) Matches(now Process) bool {
+	return p.Started != "" && len(p.Args) > 0 && p.Started == now.Started &&
+		len(now.Args) >= len(p.Args) && slices.Equal(p.Args, now.Args[:len(p.Args)])
+}
+
+// trimArgs drops the prompt and what does not fit in a record.
+func trimArgs(args []string) []string {
+	size := 0
+	for i, a := range args {
+		size += len(a)
+		if a == argsEnd || size > maxArgsKept {
+			return args[:i]
+		}
+	}
+	return args
+}
+
+// Finished reports whether collab started the session of self and its work ended.
+func Finished(d Deps, self peers.Peer) (bool, error) {
+	rec, err := d.spawnOf(self)
+	if err == nil {
+		err = d.finished(rec, self)
+	}
+	if errors.Is(err, ErrKeep) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Retire ends a finished spawned session, once. current reads the record of the session and check
+// compares its process with the one of the spawn record; both run under the registry lock.
+func Retire(ctx context.Context, d Deps, current func() (peers.Peer, error),
+	check func(peers.Peer, Process) error, end func(peers.Peer) error,
+) error {
+	return withLock(ctx, d.Reg, func() error {
+		self, err := current()
+		if err != nil {
+			return err
+		}
+		rec, err := d.spawnOf(self)
+		if err != nil {
+			return err
+		}
+		if rec.Retired {
+			return fmt.Errorf("%w: it was already told to end", ErrKeep)
+		}
+		if err := d.finished(rec, self); err != nil {
+			return err
+		}
+		if err := check(self, Process{Started: rec.Started, Args: rec.Args}); err != nil {
+			return err
+		}
+		// Marked first, so that a failed signal is not repeated.
+		rec.Retired = true
+		if err := d.writeSpawn(rec); err != nil {
+			return err
+		}
+		return end(self)
+	})
+}
+
+// spawnOf returns the newest record of the running spawned process of self.
+func (d Deps) spawnOf(self peers.Peer) (spawnRecord, error) {
+	none := fmt.Errorf("%w: collab did not start it", ErrKeep)
+	if !self.Spawned || !d.running(self.Socket) {
+		return spawnRecord{}, none
+	}
+	tokens, err := d.spawnTokens()
+	if err != nil {
+		return spawnRecord{}, err
+	}
+	var found spawnRecord
+	for _, token := range tokens {
+		rec, err := d.readSpawn(token)
+		if err == nil && rec.Session != "" && rec.Socket == self.Socket && !rec.CreatedAt.Before(found.CreatedAt) {
+			found = rec
+		}
+	}
+	if found.Token == "" {
+		return spawnRecord{}, none
+	}
+	return found, nil
+}
+
+// finished returns an ErrKeep error while the session of rec still has work. It matches the
+// socket too, because /clear gives the same process a new session id.
+func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
+	offers, bad, err := d.scanOffers()
+	if err != nil || bad != nil {
+		return errors.Join(err, bad)
+	}
+	for _, o := range offers {
+		if !o.Open() {
+			continue
+		}
+		if o.From == self.SessionID || o.Socket == self.Socket && o.From == rec.Session {
+			return fmt.Errorf("%w: its offer of task %q is open", ErrKeep, o.Task)
+		}
+		if o.To != self.SessionID && o.ToSocket != self.Socket && o.Spawn != rec.Token {
+			continue
+		}
+		t, err := d.Reg.Get(o.Task)
+		if errors.Is(err, registry.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if unfinished(t) && t.Owner == o.ToLabel {
+			return fmt.Errorf("%w: task %q is offered to it", ErrKeep, o.Task)
+		}
+	}
+	tasks, err := d.Reg.List()
+	if err != nil {
+		return fmt.Errorf("list tasks: %w", err)
+	}
+	first := peers.Label(rec.Account, rec.Session)
+	for _, t := range tasks {
+		if unfinished(t) && (t.Owner == self.Label || t.Owner == first) {
+			return fmt.Errorf("%w: it owns task %q", ErrKeep, t.ID)
+		}
+	}
+	return nil
+}
+
+// unfinished reports whether a session still has to work on t.
+func unfinished(t registry.Task) bool { return t.State.Live() && t.State != registry.StateQueued }

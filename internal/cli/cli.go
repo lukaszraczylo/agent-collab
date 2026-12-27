@@ -41,8 +41,8 @@ var version = "dev"
 type Env struct {
 	Git gitx.Runner
 	Sh  cmdx.Runner
-	// Exec runs ps and the terminal for a spawn; nil runs the real programs.
-	Exec   spawn.Runner
+	// Exec runs, detaches and ends processes; nil uses the real ones.
+	Exec   spawn.System
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -146,6 +146,7 @@ func commands() map[string]handler {
 		"peers":        (*app).peersCmd,
 		"handoff":      (*app).handoffCmd,
 		"spawn":        (*app).spawnCmd,
+		"retire":       (*app).retireCmd,
 		"version":      (*app).versionCmd,
 	}
 }
@@ -187,6 +188,8 @@ Commands:
   handoff accept|decline <id>
                           take or refuse a task that another session offered to this one
   spawn <config dir>      open a session of that account in a new terminal pane, with the flags of this one
+  retire --session <id> [--after <duration>]
+                          end a session that collab started, when its work ended
   version                 print the version
   help                    print this text
 

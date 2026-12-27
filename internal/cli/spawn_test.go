@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,8 +30,29 @@ type fakeExec struct {
 	err      error
 	env      map[string]string
 	procs    map[int]string // pid to "ppid args"
+	during   func()         // runs while collab waits
 	ps       string         // argv of the claude process
+	started  string         // start time of every process
 	launches [][]string
+	detached [][]string // dir, then argv
+	ended    []int
+}
+
+func (f *fakeExec) Detach(dir string, argv []string) error {
+	f.detached = append(f.detached, append([]string{dir}, argv...))
+	return nil
+}
+
+func (f *fakeExec) Terminate(pid int) error {
+	f.ended = append(f.ended, pid)
+	return nil
+}
+
+func (f *fakeExec) Wait(context.Context, time.Duration) error {
+	if f.during != nil {
+		f.during()
+	}
+	return nil
 }
 
 func (f *fakeExec) Output(_ context.Context, name string, args ...string) (string, error) {
@@ -41,6 +63,9 @@ func (f *fakeExec) Output(_ context.Context, name string, args ...string) (strin
 	pid, err := strconv.Atoi(args[len(args)-1])
 	if err != nil {
 		return "", err
+	}
+	if slices.Contains(args, "lstart=") {
+		return cmp.Or(f.started, "Sun Dec 27 10:00:00 2026") + "\n", nil
 	}
 	if line, ok := f.procs[pid]; ok {
 		return line + "\n", nil

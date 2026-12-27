@@ -1,0 +1,140 @@
+package cli_test
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lukaszraczylo/agent-collab/internal/cli"
+)
+
+// spawnedReceiver returns a spawned session b that accepted the task "one".
+func spawnedReceiver(t *testing.T) (h *harness, f *fakeExec, a, b session) {
+	t.Helper()
+	h, f, a, b = spawnSetup(t)
+	h.mustOK(a.offer("one"))
+	// The socket variable of the harness names the session whose hook runs.
+	b.startSpawned(f.launches[0])
+	h.mustOK(b.run("", "handoff", "accept", "one"))
+	return h, f, a, b
+}
+
+func (s session) stopInput(extra map[string]any) {
+	s.h.t.Helper()
+	in := map[string]any{"session_id": s.id, "cwd": s.h.repo.Dir}
+	for k, v := range extra {
+		in[k] = v
+	}
+	data, err := json.Marshal(in)
+	require.NoError(s.h.t, err)
+	s.h.mustOK(s.hookIn(s.h.repo.Dir, "stop", string(data)))
+}
+
+func (s session) retire() result {
+	s.h.t.Helper()
+	return s.h.mustOK(s.h.base("retire", "--session", s.id, "--after", "0s"))
+}
+
+func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+
+	b.stopInput(nil)
+	assert.Empty(t, f.detached, "the task is open")
+
+	h.mustOK(h.base("abandon", "one"))
+	b.stopInput(map[string]any{"background_tasks": []string{"x"}})
+	b.stopInput(map[string]any{"session_crons": []string{"x"}})
+	assert.Empty(t, f.detached, "it waits for its own work")
+	assert.Contains(t, b.retire().out, "waits for its own work")
+
+	b.stopInput(nil)
+	require.Len(t, f.detached, 1)
+	assert.Equal(t, h.repo.Dir, mustResolve(t, f.detached[0][0], h.repo.Dir))
+	assert.Equal(t, []string{"retire", "--session", b.id, "--after", "2m0s"}, f.detached[0][2:])
+	assert.Empty(t, f.ended)
+
+	assert.Contains(t, b.retire().out, "ended session "+b.id)
+	assert.Equal(t, []int{os.Getppid()}, f.ended)
+
+	b.stopInput(nil)
+	assert.Contains(t, b.retire().out, "already told to end")
+	assert.Len(t, f.ended, 1)
+}
+
+// mustResolve returns want when got and want are the same directory.
+func mustResolve(t *testing.T, got, want string) string {
+	t.Helper()
+	gi, err := os.Stat(got)
+	require.NoError(t, err)
+	wi, err := os.Stat(want)
+	require.NoError(t, err)
+	require.True(t, os.SameFile(gi, wi), "%s is not %s", got, want)
+	return want
+}
+
+func TestRetireKeepsTheSession(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(h *harness, f *fakeExec, b session)
+		want  string
+	}{
+		{"prompt during the wait", func(_ *harness, f *fakeExec, b session) {
+			f.during = func() { b.hook("prompt") }
+		}, "works"},
+		{"a turn during the wait", func(_ *harness, f *fakeExec, b session) {
+			f.during = func() { b.hook("prompt"); b.stopInput(nil) }
+		}, "in the meantime"},
+		{"another start time", func(_ *harness, f *fakeExec, _ session) {
+			f.started = "Mon Dec 28 10:00:00 2026"
+		}, "not the one that started"},
+		{"another command", func(_ *harness, f *fakeExec, _ session) { f.ps = "claude --model other" }, "not the one that started"},
+		{"not claude", func(_ *harness, f *fakeExec, _ session) { f.ps = "vim" }, "not the one that started"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, f, _, b := spawnedReceiver(t)
+			h.mustOK(h.base("abandon", "one"))
+			b.stopInput(nil)
+			tt.setup(h, f, b)
+
+			r := b.retire()
+
+			assert.Contains(t, r.out, tt.want)
+			assert.Empty(t, f.ended)
+		})
+	}
+}
+
+func TestRetireKeepsASessionWithWork(t *testing.T) {
+	h, f, a, b := spawnedReceiver(t)
+	b.stopInput(nil)
+	assert.Contains(t, b.retire().out, "offered to it")
+
+	h.mustOK(h.base("abandon", "one"))
+	h.mustOK(h.base("start", "two", "--scope", "pkg/two", "--owner", b.peer().Label))
+	assert.Contains(t, b.retire().out, `owns task "two"`)
+
+	a.stopInput(nil)
+	assert.Contains(t, a.retire().out, "collab did not start it", "a session of the user")
+	assert.Contains(t, h.mustOK(h.base("retire", "--session", "zzzz9999")).out, "no record")
+	assert.Equal(t, cli.ExitError, h.base("retire").code)
+	assert.Empty(t, f.ended)
+}
+
+func TestSpawnedSessionWithAnExpiredOfferRetires(t *testing.T) {
+	h, f, a, b := spawnSetup(t)
+	h.mustOK(a.offer("one"))
+	for range 301 {
+		h.clock.now()
+	}
+	b.startSpawned(f.launches[0])
+
+	b.stopInput(nil)
+
+	require.Len(t, f.detached, 1)
+	assert.Contains(t, b.retire().out, "ended session")
+	assert.Len(t, f.ended, 1)
+}

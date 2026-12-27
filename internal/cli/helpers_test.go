@@ -66,7 +66,7 @@ type harness struct {
 	sh    cmdx.Runner
 	clock *stepClock
 	env   map[string]string
-	exec  spawn.Runner // never a real runner: a test must not open a pane
+	exec  spawn.System // never a real runner: a test must not open a pane
 }
 
 // newHarness creates a repository with cfg committed as .collab.yaml when cfg is not empty.

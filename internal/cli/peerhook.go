@@ -43,6 +43,7 @@ type peerHookInput struct {
 	Source    string `json:"source"`
 	// BackgroundTasks is the work that still runs when the Stop hook fires.
 	BackgroundTasks []json.RawMessage `json:"background_tasks"`
+	SessionCrons    []json.RawMessage `json:"session_crons"`
 }
 
 type contextOutput struct {
@@ -180,9 +181,13 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	if len(s.in.BackgroundTasks) == 0 {
 		p.IdleSince = now
 	}
+	p.Waiting = len(s.in.BackgroundTasks) > 0 || len(s.in.SessionCrons) > 0
 	err = s.store.Put(p)
 	// Reap after the record is current, so this session does not look unavailable.
 	_, rerr := a.reapOffers(ctx, s.repo.CommonDir)
+	if err == nil {
+		err = a.startRetire(s, p)
+	}
 	return errors.Join(handoffErr, err, rerr)
 }
 
@@ -230,7 +235,7 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	case event != subSessionStart:
 		self.IdleSince = time.Time{}
 	case s.in.Source == sourceCompact:
-		self.IdleSince = p.IdleSince
+		self.IdleSince, self.Waiting = p.IdleSince, p.Waiting
 	default:
 		self.IdleSince = now
 	}

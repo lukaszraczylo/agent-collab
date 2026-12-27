@@ -41,7 +41,7 @@ func (h *handoffFixture) spawn(self peers.Peer, id string) (task.Offer, task.Spa
 
 func (h *handoffFixture) bind(t *testing.T, token string, p peers.Peer) bool {
 	t.Helper()
-	ok, err := task.BindSpawn(context.Background(), h.Deps, token, p)
+	ok, err := task.BindSpawn(context.Background(), h.Deps, token, p, task.Process{})
 	require.NoError(t, err)
 	return ok
 }

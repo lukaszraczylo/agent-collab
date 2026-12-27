@@ -234,6 +234,14 @@ func commandDocs() map[string]commandDoc {
 				"It needs a recorded session and never answers a prompt of the new one.",
 			exits: []exitText{exitOKText, {text: "error, for example no Rex or tmux terminal", code: ExitError}},
 		},
+		"retire": {
+			synopsis: "--session <id> [--after <duration>]", flagged: true,
+			about: "Ends a session that collab started, after the wait, with one SIGTERM. The stop hook starts it. " +
+				"It keeps the session unless all of these hold: the session still waits since the same moment, it has " +
+				"no open offer and no unfinished task, and the process of its socket is the claude process that started. " +
+				"A session that a user opened is never ended.",
+			exits: []exitText{exitOKText, {text: "error, for example an unknown session id", code: ExitError}},
+		},
 		"version": {
 			synopsis: "",
 			about:    "Prints the version of collab. It changes nothing on disk.",
@@ -253,7 +261,7 @@ func pingExempt(name string, args []string) bool {
 	if name == "radar" {
 		return slices.Contains(args, "--quiet")
 	}
-	return slices.Contains([]string{"check-write", "check-commit", "hook", "version"}, name)
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", "retire"}, name)
 }
 
 // versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.

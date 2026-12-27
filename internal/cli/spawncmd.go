@@ -160,5 +160,16 @@ func (a *app) bindSpawn(ctx context.Context, s peerSession, self peers.Peer) (bo
 	if token == "" {
 		return false, nil
 	}
-	return task.BindSpawn(ctx, a.taskDeps(s.repo.CommonDir), token, self)
+	// Without the identity of its process the session is never ended.
+	var proc task.Process
+	var procErr error
+	if pid, ok := peers.PID(self.Socket); ok {
+		if nearest, _, _, err := a.ancestors(ctx); err != nil {
+			procErr = err
+		} else if nearest == pid {
+			proc, procErr = a.identify(ctx, pid)
+		}
+	}
+	spawned, err := task.BindSpawn(ctx, a.taskDeps(s.repo.CommonDir), token, self, proc)
+	return spawned, errors.Join(procErr, err)
 }

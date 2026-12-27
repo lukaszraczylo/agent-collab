@@ -64,6 +64,9 @@ type spawnRecord struct {
 	Task      string    `json:"task,omitempty"`
 	Session   string    `json:"session,omitempty"`
 	Socket    string    `json:"socket,omitempty"`
+	Started   string    `json:"started,omitempty"` // of the process of Socket
+	Args      []string  `json:"args,omitempty"`
+	Retired   bool      `json:"retired,omitempty"` // told to end
 }
 
 // HandoffSpawn creates a task and an offer with no receiver, for a session that the caller
@@ -161,7 +164,7 @@ func ReserveSpawn(ctx context.Context, d Deps, self peers.Peer, account string) 
 
 // BindSpawn reports whether self is the session of the spawn token. The first session of the
 // right account takes the token, and with it the open offer of the spawn.
-func BindSpawn(ctx context.Context, d Deps, token string, self peers.Peer) (bool, error) {
+func BindSpawn(ctx context.Context, d Deps, token string, self peers.Peer, proc Process) (bool, error) {
 	if !spawnTokenRe.MatchString(token) {
 		return false, nil
 	}
@@ -183,6 +186,7 @@ func BindSpawn(ctx context.Context, d Deps, token string, self peers.Peer) (bool
 			return nil
 		}
 		rec.Session, rec.Socket = self.SessionID, self.Socket
+		rec.Started, rec.Args = proc.Started, trimArgs(proc.Args)
 		if err := d.writeSpawn(rec); err != nil {
 			return err
 		}

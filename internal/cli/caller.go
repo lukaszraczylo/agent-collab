@@ -37,26 +37,11 @@ func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Pe
 	if !ok {
 		return caller{}, fmt.Errorf("%w: the socket %q names no process", errNotCaller, self.Socket)
 	}
-	var (
-		found   caller
-		nearest int // pid of the first claude above this process
-		lineage []int
-	)
-	for pid, depth := a.env.PID, 0; pid > 1 && depth < maxLineage; depth++ {
-		parent, args, err := a.process(ctx, pid)
-		if err != nil {
-			// The processes above the claude one can belong to another user.
-			if nearest != 0 {
-				break
-			}
-			return caller{}, fmt.Errorf("%w: %w", errNotCaller, err)
-		}
-		if nearest == 0 && depth > 0 && isClaude(args) {
-			nearest, found.args = pid, args
-		}
-		lineage = append(lineage, pid)
-		pid = parent
+	nearest, args, lineage, err := a.ancestors(ctx)
+	if err != nil {
+		return caller{}, fmt.Errorf("%w: %w", errNotCaller, err)
 	}
+	found := caller{args: args}
 	if nearest != want {
 		return caller{}, fmt.Errorf("%w: process %d is not the nearest claude above this command", errNotCaller, want)
 	}
@@ -67,6 +52,27 @@ func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Pe
 	// The variable and the record cover a session that the process tree no longer shows.
 	self.Spawned = self.Spawned || spawned || a.env.Getenv(spawn.SpawnEnv) != ""
 	return found, nil
+}
+
+// ancestors walks up from this process and returns the nearest claude above it, with its argv,
+// and every pid on the way.
+func (a *app) ancestors(ctx context.Context) (nearest int, claude []string, lineage []int, err error) {
+	for pid, depth := a.env.PID, 0; pid > 1 && depth < maxLineage; depth++ {
+		parent, args, err := a.process(ctx, pid)
+		if err != nil {
+			// The processes above the claude one can belong to another user.
+			if nearest != 0 {
+				break
+			}
+			return 0, nil, nil, err
+		}
+		if nearest == 0 && depth > 0 && isClaude(args) {
+			nearest, claude = pid, args
+		}
+		lineage = append(lineage, pid)
+		pid = parent
+	}
+	return nearest, claude, lineage, nil
 }
 
 // process returns the parent and the argv of pid, split at spaces.

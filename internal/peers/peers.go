@@ -49,6 +49,7 @@ type Peer struct {
 	Away        bool      `json:"away,omitempty"`        // set by the user, kept across session starts
 	Handoff     bool      `json:"handoff,omitempty"`     // the account opted in to handoff
 	Spawned     bool      `json:"spawned,omitempty"`     // collab started the session
+	Waiting     bool      `json:"waiting,omitempty"`     // background tasks or crons were pending at the last stop
 }
 
 // Eligible reports whether the session can get a handoff at now.
