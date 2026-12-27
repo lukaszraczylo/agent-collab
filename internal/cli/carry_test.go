@@ -50,3 +50,31 @@ func TestHandoffCommandNewTaskWithoutBrief(t *testing.T) {
 	r := a.run("", "handoff", "one", "--scope", "pkg/one")
 	assert.Equal(t, cli.ExitError, r.code)
 }
+
+func TestCheckCommitDeniesFormerHolder(t *testing.T) {
+	h, a, b, _ := handoffSessions(t)
+	h.mustOK(a.run("", "start", "one", "--scope", "pkg/one"))
+	wt := h.worktree("one")
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "pkg", "one"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "pkg", "one", "new.go"), []byte("package one\n"), fileMode))
+	h.repo.RunIn(wt, "add", "pkg/one/new.go")
+	commit := func(socket string, args ...string) result {
+		h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = socket
+		return h.cli(wt, "", append([]string{"check-commit"}, args...)...)
+	}
+	h.mustOK(commit(a.socket))
+
+	h.mustOK(a.run("", "handoff", "one"))
+	h.mustOK(b.run("", "handoff", "accept", "one"))
+
+	for _, r := range []result{commit(a.socket), commit(a.socket, "--merge")} {
+		assert.Equal(t, cli.ExitDenied, r.code, r.err)
+		assert.Contains(t, r.err, "moved to another session")
+	}
+	h.mustOK(commit(b.socket))
+	h.mustOK(commit(""))
+
+	// A conflicted rebase leaves HEAD detached.
+	h.repo.RunIn(wt, "checkout", "--detach")
+	assert.Equal(t, cli.ExitDenied, commit(a.socket).code)
+}

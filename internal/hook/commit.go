@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
 // Git dir entries whose presence marks a merge or rebase that git itself is committing for.
@@ -16,9 +17,21 @@ const (
 	markerRebaseApply = "rebase-apply"
 )
 
+// Caller is the session that runs a git hook. The zero value is a user at a terminal.
+type Caller struct {
+	// Session returns the session id that the clone at commonDir records for Socket, or "".
+	Session func(commonDir string) string
+	Socket  string
+}
+
 // CheckCommit decides whether the staged changes in the worktree at dir may be committed.
 // It starts no git process unless the nearest checkout opted in with .collab.yaml or the clone has collab state.
 func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
+	return CheckCommitBy(ctx, git, open, dir, Caller{})
+}
+
+// CheckCommitBy is CheckCommit for a known session, which may not commit to a task that moved away from it.
+func CheckCommitBy(ctx context.Context, git gitx.Runner, open Opener, dir string, caller Caller) (Decision, error) {
 	p, top, enabled, err := loadGitHookPolicy(ctx, git, open, dir)
 	if be, ok := asBroken(err); ok {
 		return commitBroken(ctx, git, be)
@@ -28,6 +41,10 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 	}
 	if !enabled {
 		return allow(), nil
+	}
+	// Before the staged paths: an amend can change the branch with nothing staged.
+	if d, err := p.denyMoved(ctx, git, open, top, "commit", caller); err != nil || !d.Allow {
+		return d, err
 	}
 	staged, err := stagedPaths(ctx, git, top)
 	if err != nil {
@@ -65,17 +82,65 @@ func commitBroken(ctx context.Context, git gitx.Runner, be *brokenConfigError) (
 // It runs for git's pre-merge-commit hook; a fast-forward merge runs no hook, so it cannot see one.
 // It starts no git process unless the nearest checkout opted in with .collab.yaml or the clone has collab state.
 func CheckMerge(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
-	p, _, enabled, err := loadGitHookPolicy(ctx, git, open, dir)
+	return CheckMergeBy(ctx, git, open, dir, Caller{})
+}
+
+// CheckMergeBy is CheckMerge for a known session, which may not merge into a task that moved away from it.
+func CheckMergeBy(ctx context.Context, git gitx.Runner, open Opener, dir string, caller Caller) (Decision, error) {
+	p, top, enabled, err := loadGitHookPolicy(ctx, git, open, dir)
 	if be, ok := asBroken(err); ok {
 		return be.decide("merge"), nil
 	}
 	if err != nil {
 		return Decision{}, err
 	}
-	if !enabled || p.branchDeny == "" {
+	if !enabled {
+		return allow().withWarnings(p), nil
+	}
+	if d, err := p.denyMoved(ctx, git, open, top, "merge", caller); err != nil || !d.Allow {
+		return d, err
+	}
+	if p.branchDeny == "" {
 		return allow().withWarnings(p), nil
 	}
 	return deny(fmt.Sprintf("merge denied: merges onto %s go through `collab land`; %s", p.base, p.branchDeny)).withWarnings(p), nil
+}
+
+// denyMoved denies a caller whose task moved to another session. The task is the one of the
+// worktree at top, which also covers a detached HEAD, else the one of the checked-out branch.
+func (p policy) denyMoved(ctx context.Context, git gitx.Runner, open Opener, top, action string, caller Caller) (Decision, error) {
+	if caller.Socket == "" {
+		return allow(), nil
+	}
+	repo, err := gitx.Discover(ctx, git, top)
+	if err != nil {
+		return Decision{}, fmt.Errorf("discover %s: %w", top, err)
+	}
+	session := ""
+	if caller.Session != nil {
+		session = caller.Session(repo.CommonDir)
+	}
+	resolved, err := resolvePath(top)
+	if err != nil {
+		return Decision{}, err
+	}
+	id, why, err := releasedTask(open, repo, resolved, session, caller.Socket)
+	if err != nil {
+		return Decision{}, err
+	}
+	if id == "" && p.own != nil {
+		moved, err := task.MovedFrom(task.Deps{CommonDir: repo.CommonDir}, p.own.ID, session, caller.Socket)
+		if err != nil {
+			return Decision{}, err
+		}
+		if moved {
+			id, why = p.own.ID, movedAway
+		}
+	}
+	if id == "" {
+		return allow(), nil
+	}
+	return deny(fmt.Sprintf("%s denied: task %q %s. Stop work on it", action, id, why)).withWarnings(p), nil
 }
 
 func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {

@@ -112,11 +112,12 @@ func (a *app) checkCommitCmd(ctx context.Context, args []string) int {
 	if len(pos) > 0 {
 		return a.usageError("check-commit takes no arguments")
 	}
-	judge := hook.CheckCommit
+	judge := hook.CheckCommitBy
 	if *merge {
-		judge = hook.CheckMerge
+		judge = hook.CheckMergeBy
 	}
-	d, err := judge(ctx, a.env.Git, openRegistry, a.env.Dir)
+	d, err := judge(ctx, a.env.Git, openRegistry, a.env.Dir,
+		hook.Caller{Socket: a.env.Getenv(messagingSocketEnv), Session: a.callerSession})
 	if err != nil {
 		return a.warn(err)
 	}

@@ -21,6 +21,8 @@ const (
 	gitEntry = ".git"
 	// maxLinks matches the symlink limit of filepath.EvalSymlinks.
 	maxLinks = 255
+	// movedAway is why a session may not change a task that another session holds.
+	movedAway = "moved to another session"
 )
 
 // CheckWrite decides whether the file at absolute path may be written.
@@ -79,14 +81,14 @@ func releasedTask(open Opener, repo gitx.Repo, path, session, socket string) (id
 	}
 	deps := task.Deps{CommonDir: repo.CommonDir}
 	if t.State != registry.StateAbandoned {
-		if !t.State.Live() || session == "" {
+		if !t.State.Live() || session == "" && socket == "" {
 			return "", "", nil
 		}
 		moved, err := task.MovedFrom(deps, id, session, socket)
 		if err != nil || !moved {
 			return "", "", err
 		}
-		return id, "moved to another session", nil
+		return id, movedAway, nil
 	}
 	released, err := task.Released(deps, t)
 	if err != nil || !released {
