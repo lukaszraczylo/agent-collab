@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,8 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/treelock"
 )
 
 // mergeMain merges main into the worktree of id, adds extra to the merge commit and queues the new tip.
@@ -130,4 +133,27 @@ func TestLandDoesNotMoveOtherBranches(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
 	assert.Equal(t, mid, e.git(e.common, "rev-parse", "refs/heads/side"))
+}
+
+func TestVerifyKeepsTreeThatAnotherRunHolds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	task := e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	root, err := queue.EnsureLandRoot(context.Background(), e.repo.Git, e.common)
+	require.NoError(t, err)
+	tree := filepath.Join(root, "_verify-t1")
+	require.NoError(t, os.MkdirAll(tree, dirMode))
+	inUse := filepath.Join(tree, "in-use")
+	require.NoError(t, os.WriteFile(inUse, nil, fileMode))
+	release, err := treelock.Hold(tree)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, release()) }()
+
+	_, err = queue.Verify(context.Background(), queue.VerifyOptions{
+		Git: e.repo.Git, Sh: e.opts.Sh, Reg: e.reg, Cfg: &config.Config{}, Task: task,
+		Dir: task.Worktree, CommonDir: e.common, BaseTip: e.baseSHA(),
+	})
+
+	require.ErrorIs(t, err, treelock.ErrBusy)
+	assert.FileExists(t, inUse)
 }

@@ -498,11 +498,12 @@ func (l *lander) addDetachedTree(ctx context.Context, name, rev string) (string,
 		return "", err
 	}
 	wt := filepath.Join(root, name)
-	if err = l.removeLandTree(ctx, wt); err != nil {
-		return "", fmt.Errorf("clear stale worktree %s: %w", name, err)
-	}
+	// Hold first: another run can be working in a tree of this name.
 	if err = l.hold(wt); err != nil {
 		return "", err
+	}
+	if err = l.clearLandTree(ctx, wt); err != nil {
+		return wt, fmt.Errorf("clear stale worktree %s: %w", name, err)
 	}
 	if _, err = l.git(ctx, l.commonDir, "worktree", "add", "--detach", wt, rev); err != nil {
 		return wt, fmt.Errorf("add worktree %s: %w", name, err)

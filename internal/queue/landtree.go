@@ -150,8 +150,19 @@ func (l *lander) hold(wt string) error {
 	return nil
 }
 
-// removeLandTree deletes the worktree directory and its registration. A missing worktree is fine.
+// removeLandTree clears the tree at wt and releases the hold that this run has on it.
 func (l *lander) removeLandTree(ctx context.Context, wt string) error {
+	err := l.clearLandTree(ctx, wt)
+	var releaseErr error
+	if release, ok := l.holds[wt]; ok {
+		delete(l.holds, wt)
+		releaseErr = release()
+	}
+	return errors.Join(err, wrap("release "+wt, releaseErr))
+}
+
+// clearLandTree deletes the worktree directory and its registration. A missing worktree is fine.
+func (l *lander) clearLandTree(ctx context.Context, wt string) error {
 	root, legacy := LandRoot(l.commonDir), LegacyLandRoot(l.commonDir)
 	if !within(root, wt) && !within(legacy, wt) {
 		return fmt.Errorf("refuse to remove %s: outside %s and %s", wt, root, legacy)
@@ -162,12 +173,7 @@ func (l *lander) removeLandTree(ctx context.Context, wt string) error {
 	}
 	rmErr := os.RemoveAll(wt)
 	_, pruneErr := l.git(ctx, l.commonDir, "worktree", "prune")
-	var releaseErr error
-	if release, ok := l.holds[wt]; ok {
-		delete(l.holds, wt)
-		releaseErr = release()
-	}
-	return errors.Join(wrap("remove "+wt, rmErr), wrap("prune worktrees", pruneErr), wrap("release "+wt, releaseErr))
+	return errors.Join(wrap("remove "+wt, rmErr), wrap("prune worktrees", pruneErr))
 }
 
 func wrap(msg string, err error) error {
