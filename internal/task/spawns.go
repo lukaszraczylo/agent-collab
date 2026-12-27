@@ -106,6 +106,9 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 			if held, err = d.carryable(in.ID, self); err != nil {
 				return err
 			}
+			if held, err = d.withGates(ctx, dir, held, in.Gates); err != nil {
+				return err
+			}
 		}
 		pending, err := d.checkSpawnLimit(limits.MaxSpawned)
 		if err != nil {
@@ -137,7 +140,7 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 			spawn = Spawn{Token: rec.Token, Account: account}
 			return nil
 		}
-		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: label, Scope: want}, want)
+		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: label, Scope: want, Gates: in.Gates}, want)
 		if err != nil {
 			return errors.Join(err, d.removeSpawn(rec.Token))
 		}

@@ -212,14 +212,21 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 	l.reused, l.wouldReuse, l.reuseWhy, l.greenWrite = false, "", "", ""
 	gateStart := time.Now()
 	defer func() { l.took[FieldGateS] = time.Since(gateStart) }()
-	if cfg.ReuseGreen == config.ReuseOff || len(cfg.Gates) == 0 {
-		return l.runGates(ctx, wt, cfg, head, t.ID, env)
+	gates, err := l.gates(ctx, wt, cfg, t, baseTip, head)
+	if errors.Is(err, config.ErrUnknownGate) {
+		return unknownGate(err), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if cfg.ReuseGreen == config.ReuseOff || len(gates) == 0 {
+		return l.runGates(ctx, wt, gates, cfg.GateTimeout, head, t.ID, env)
 	}
 	if !l.pruned {
 		green.Open(l.commonDir).Prune(time.Now())
 		l.pruned = true
 	}
-	key, err := greenKey(ctx, l.o.Git, wt, head, baseTip, cfg.Gates)
+	key, err := greenKey(ctx, l.o.Git, wt, head, baseTip, gates)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +249,7 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 			return nil, fmt.Errorf("explain green record miss: %w", err)
 		}
 	}
-	v, err := l.runGates(ctx, wt, cfg, head, t.ID, env)
+	v, err := l.runGates(ctx, wt, gates, cfg.GateTimeout, head, t.ID, env)
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +266,24 @@ func (l *lander) gatesOrReuse(ctx context.Context, wt string, cfg *config.Config
 		l.greenWrite = capHead(werr.Error(), MaxDetailBytes)
 	}
 	return nil, nil
+}
+
+// gates returns the commands for t at head: the gates of cfg and the extra gates that t asks
+// for or that the changed paths require.
+func (l *lander) gates(ctx context.Context, dir string, cfg *config.Config, t registry.Task, baseTip, head string) ([]string, error) {
+	changed, err := gitx.ChangedPaths(ctx, l.o.Git, dir, baseTip, head)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.GatesFor(t.Gates, changed)
+}
+
+// unknownGate rejects a task that asks for a gate that the base config no longer defines.
+func unknownGate(err error) *verdict {
+	return &verdict{
+		state: registry.StateRejected, event: EventRejected, detail: err.Error(),
+		fields: map[string]string{FieldDetail: err.Error(), FieldReasonClass: ClassCheck, FieldReason: err.Error()},
+	}
 }
 
 // greenKey names the green record of the tree at head, built on baseTip.
@@ -281,8 +306,10 @@ func writeGreen(commonDir string, key green.Key, task, head, phase string) error
 
 // runGates runs each gate in order and rejects on the first non-zero exit or timeout. The output
 // of every gate goes live to the task's gate log. env is added to the environment of each gate.
-func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, head, id string, env []string) (v *verdict, err error) {
-	if len(cfg.Gates) == 0 {
+func (l *lander) runGates(ctx context.Context, wt string, gates []string, limit time.Duration,
+	head, id string, env []string,
+) (v *verdict, err error) {
+	if len(gates) == 0 {
 		return nil, nil
 	}
 	sh := cmdx.WithEnv(l.o.Sh, env)
@@ -291,20 +318,20 @@ func (l *lander) runGates(ctx context.Context, wt string, cfg *config.Config, he
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, wrap("close "+logPath, logFile.Close())) }()
-	for i, gate := range cfg.Gates {
+	for i, gate := range gates {
 		if l.o.OnGate != nil {
-			l.o.OnGate(GateStart{Task: id, Command: gate, Log: logPath, N: i + 1, Total: len(cfg.Gates)})
+			l.o.OnGate(GateStart{Task: id, Command: gate, Log: logPath, N: i + 1, Total: len(gates)})
 		}
-		if _, werr := fmt.Fprintf(logFile, gateLogHeader, i+1, len(cfg.Gates), gate); werr != nil {
+		if _, werr := fmt.Fprintf(logFile, gateLogHeader, i+1, len(gates), gate); werr != nil {
 			return nil, fmt.Errorf("write %s: %w", logPath, werr)
 		}
 		began := time.Now()
-		res, timedOut, err := runGate(ctx, sh, wt, gate, cfg.GateTimeout, logFile)
+		res, timedOut, err := runGate(ctx, sh, wt, gate, limit, logFile)
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
 		if timedOut {
-			return gateTimedOut(gate, cfg.GateTimeout, res, time.Since(began)), nil
+			return gateTimedOut(gate, limit, res, time.Since(began)), nil
 		}
 		if res.Code != 0 {
 			return rejectedByCommand(gate, "gate failed: "+gate, res, time.Since(began)), nil
@@ -525,8 +552,12 @@ func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip str
 		return VerifyResult{}, fmt.Errorf("resolve head: %w", err)
 	}
 	res := VerifyResult{Head: head, BaseTip: baseTip}
+	gates, err := l.gates(ctx, dir, o.Cfg, o.Task, baseTip, head)
+	if err != nil {
+		return res, err
+	}
 	if o.SkipRecorded {
-		if res.Key, res.Recorded, err = l.recordedKey(ctx, dir, head, baseTip, o.Cfg.Gates); err != nil || res.Recorded {
+		if res.Key, res.Recorded, err = l.recordedKey(ctx, dir, head, baseTip, gates); err != nil || res.Recorded {
 			return res, err
 		}
 	}
@@ -540,7 +571,7 @@ func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip str
 	}
 	v, err := l.runChecks(ctx, in)
 	if err == nil && v == nil {
-		v, err = l.runGates(ctx, dir, o.Cfg, head, o.Task.ID, green.GateEnv(o.Phase, o.Task.ID, baseTip, head))
+		v, err = l.runGates(ctx, dir, gates, o.Cfg.GateTimeout, head, o.Task.ID, green.GateEnv(o.Phase, o.Task.ID, baseTip, head))
 	}
 	if err != nil {
 		return res, err
@@ -549,7 +580,7 @@ func (l *lander) verifyAt(ctx context.Context, o VerifyOptions, dir, baseTip str
 		res.Detail = v.detail
 		return res, nil
 	}
-	if res.Key, err = greenKey(ctx, l.o.Git, dir, head, baseTip, o.Cfg.Gates); err != nil {
+	if res.Key, err = greenKey(ctx, l.o.Git, dir, head, baseTip, gates); err != nil {
 		return res, err
 	}
 	if err = writeGreen(l.commonDir, res.Key, o.Task.ID, head, o.Phase); err != nil {

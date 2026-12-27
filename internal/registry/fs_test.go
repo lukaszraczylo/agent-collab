@@ -625,7 +625,7 @@ func TestFSFormatVersion(t *testing.T) {
 	t.Run("bad newer record fails Get, List and Scan with ErrNewerFormat", func(t *testing.T) {
 		t.Parallel()
 		common := t.TempDir()
-		writeTask(t, common, `{"id":"t1","state":"active","version":`+strconv.Itoa(registry.FormatVersion+1)+`}`)
+		writeTask(t, common, `{"id":"t1","state":"active","version":`+strconv.Itoa(registry.FormatVersion+2)+`}`)
 		f := newFS(t, common)
 
 		_, err := f.Get("t1")

@@ -41,7 +41,7 @@ var (
 func commandDocs() map[string]commandDoc {
 	return map[string]commandDoc{
 		"start": {
-			synopsis: "<id> --scope <prefix> [--scope ...] [--owner <name>] [--allow-protected]", flagged: true,
+			synopsis: "<id> --scope <prefix> [--scope ...] [--gate <name> ...] [--owner <name>] [--allow-protected]", flagged: true,
 			about: "Claims the path prefixes for a new task and records the base branch. " +
 				"--allow-protected approves changes to the protected paths (config `protect:` and .collab.yaml) and journals protect-approved; only the coordinator passes it. " +
 				"It creates the branch agent/<id> and its worktree, and writes the task record under <git common dir>/collab. " +
@@ -49,7 +49,7 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, {text: "error, for example a scope that another live task holds", code: ExitError}},
 		},
 		"adopt": {
-			synopsis: "<id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>] [--fetch <remote>] [--propose]", flagged: true,
+			synopsis: "<id> --branch <ref> --scope <prefix> [--scope ...] [--gate <name> ...] [--owner <name>] [--fetch <remote>] [--propose]", flagged: true,
 			about: "Registers a branch made outside `collab start` as a task, so it gets the scope check, the revert guard, the checks, the gates and serial landing. " +
 				"It claims the path prefixes, records the merge base of <ref> and the base branch as the task base, " +
 				"and creates the branch agent/<id> at <ref> with its worktree. " +
@@ -96,6 +96,13 @@ func commandDocs() map[string]commandDoc {
 				"Any other change to a queued task is refused: run `collab unsubmit` first, or wait for the landing. " +
 				"The hooks read the new scope on their next call.",
 			exits: []exitText{exitOKText, {text: "error, for example a prefix that another live task holds", code: ExitError}},
+		},
+		"gate": {
+			synopsis: "add <id> <name>...",
+			about: "Adds extra gates to a task that has not been submitted, or that came back as conflict or rejected. " +
+				"A name is a key of extra_gates in .collab.yaml on the base branch; an unknown name is refused. " +
+				"verify, land and require_green run these gates after the gates of the config, together with those that gate_paths requires for the changed paths.",
+			exits: []exitText{exitOKText, {text: "error, for example an unknown gate name", code: ExitError}},
 		},
 		"retry": {
 			synopsis: "[<id>]", flagged: true,
@@ -229,7 +236,7 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, {text: "error, for example away outside a recorded session", code: ExitError}},
 		},
 		"handoff": {
-			synopsis: "<id> [--scope <prefix> ...] [--brief <file|->] | accept <id> | decline <id>", flagged: true,
+			synopsis: "<id> [--scope <prefix> ...] [--gate <name> ...] [--brief <file|->] | accept <id> | decline <id>", flagged: true,
 			about: "Hands a task to another Claude Code session of this repository. " +
 				"With --scope, the first form claims the scope, creates the task for the session that is idle longest and prints its address and the message to send it. " +
 				"Without --scope, <id> is an active task that this session holds: the receiver carries it on in the same worktree and branch, " +

@@ -83,3 +83,12 @@ func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, erro
 	}
 	return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 }
+
+// ChangedPaths returns the paths that differ between two commits; a rename counts both paths.
+func ChangedPaths(ctx context.Context, r Runner, dir, from, to string) ([]string, error) {
+	out, err := r.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", from, to, "--")
+	if err != nil {
+		return nil, fmt.Errorf("list changes from %s to %s: %w", from, to, err)
+	}
+	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), nil
+}

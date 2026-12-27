@@ -129,7 +129,15 @@ func (d Deps) requireGreen(ctx context.Context, t registry.Task, cfg *config.Con
 	if err != nil {
 		return fmt.Errorf("resolve base %s: %w", t.Base, err)
 	}
-	found, err := green.Open(repo.CommonDir).Has(green.Key{Tree: tree, BaseTip: baseTip, Gates: green.GatesHash(cfg.Gates)})
+	changed, err := gitx.ChangedPaths(ctx, d.Git, t.Worktree, baseTip, sha)
+	if err != nil {
+		return err
+	}
+	gates, err := cfg.GatesFor(t.Gates, changed)
+	if err != nil {
+		return err
+	}
+	found, err := green.Open(repo.CommonDir).Has(green.Key{Tree: tree, BaseTip: baseTip, Gates: green.GatesHash(gates)})
 	if err != nil {
 		return fmt.Errorf("look up green record: %w", err)
 	}

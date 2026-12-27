@@ -96,7 +96,7 @@ func (l *lander) startAhead(ctx context.Context, t registry.Task, cfg *config.Co
 	switch {
 	case s.run != nil:
 		skip(s.run.task, SkipBusy, "")
-	case len(cfg.Gates) == 0:
+	case len(cfg.Gates) == 0 && len(cfg.GatePaths) == 0 && len(next.Gates) == 0:
 		skip(t.ID, SkipNoGates, "")
 	case cfg.ReuseGreen == config.ReuseOff:
 		skip(t.ID, SkipReuseOff, "")

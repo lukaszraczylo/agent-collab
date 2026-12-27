@@ -96,6 +96,14 @@ Recovery trusts an intent only when it belongs to the same submission, that is, 
 
 The Lean model `lean4/Collab/Landing.lean` covers these windows. Its theorem `Collab.Landing.recover_complete` is cited in `internal/queue/finish.go`.
 
+## Extra gates
+
+`extra_gates` in `.collab.yaml` names commands, and `gate_paths` requires a name for a path. A task can ask for names with `--gate` on `start`, `adopt` and `handoff`, or with `collab gate add`. The task record holds the names. A record with names has format version 2, so an older binary refuses it and does not skip a gate.
+
+`Config.GatesFor` returns the commands: the `gates`, then the extra gates in name order. The changed paths come from `git diff <base tip> <head>`. `verify`, `land`, `require_green` and the green key use the same list. A name that the base config does not define stops the task: `land` rejects it, and `verify` and `submit` fail.
+
+`collab status` shows the requested names only. It does not show the names that `gate_paths` adds.
+
 ## Session handoff
 
 An offer reserves a task for one session. The task is a normal task whose owner is the label of the receiver. The offer is a second file, `offers/<task id>.json`, with the states `offered`, `accepted`, `declined`, `expired`, `lost`, `withdrawn` and `done`.

@@ -34,6 +34,8 @@ type StartInput struct {
 	// Socket is that of the starting session when it is the owner.
 	Socket string
 	Scope  []string
+	// Gates names the extra gates that the task asks for.
+	Gates []string
 	// AllowProtected approves changes to protected paths from the start.
 	AllowProtected bool
 }
@@ -87,6 +89,10 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, in St
 	if err := checkFree(tasks, in.ID, want, cfg.Shared); err != nil {
 		return registry.Task{}, err
 	}
+	gates, err := cfg.SelectGates(in.Gates, nil)
+	if err != nil {
+		return registry.Task{}, err
+	}
 	slot, err := d.reserve(ctx, dir, repo, in.ID)
 	if err != nil {
 		return registry.Task{}, err
@@ -97,7 +103,7 @@ func (d Deps) startLocked(ctx context.Context, dir string, repo gitx.Repo, in St
 	}
 	out, err := d.create(ctx, dir, repo, slot, newTask{
 		task: registry.Task{
-			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Socket: in.Socket, Scope: want, AllowProtected: in.AllowProtected,
+			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Socket: in.Socket, Scope: want, Gates: gates, AllowProtected: in.AllowProtected,
 		},
 		startAt: baseSHA,
 		event:   EventStarted,

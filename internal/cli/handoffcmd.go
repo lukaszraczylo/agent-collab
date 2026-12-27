@@ -48,6 +48,8 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("handoff")
 	var scopes stringList
 	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
+	var gates stringList
+	fs.Var(&gates, "gate", gateUsage)
 	brief := fs.String("brief", "", "`file` with the instructions for the receiver, or - for stdin")
 	pos, code, ok := parse(fs, args)
 	if !ok {
@@ -55,10 +57,10 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	}
 	answer := len(pos) > 0 && (pos[0] == subAccept || pos[0] == subDecline)
 	switch {
-	case answer && len(pos) == 2 && len(scopes) == 0 && *brief == "":
+	case answer && len(pos) == 2 && len(scopes) == 0 && len(gates) == 0 && *brief == "":
 	case !answer && len(pos) == 1:
 	default:
-		return a.usageError("handoff takes <id> [--scope <path>] [--brief <file|->], or accept <id>, or decline <id>")
+		return a.usageError("handoff takes <id> [--scope <path>] [--gate <name>] [--brief <file|->], or accept <id>, or decline <id>")
 	}
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
@@ -103,7 +105,7 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	case subDecline:
 		return a.declineOffer(ctx, deps, pos[1], self)
 	}
-	return a.sendOffer(ctx, deps, task.HandoffInput{ID: pos[0], Brief: text, Scope: scopes, NoBrief: *brief == ""}, self, live, from)
+	return a.sendOffer(ctx, deps, task.HandoffInput{ID: pos[0], Brief: text, Scope: scopes, Gates: gates, NoBrief: *brief == ""}, self, live, from)
 }
 
 // requireHandoffOptIn reads both git config keys, because the flag in the record can be old.

@@ -29,6 +29,8 @@ type statusTask struct {
 	Worktree string   `json:"worktree"`
 	Detail   string   `json:"detail,omitempty"`
 	Scope    []string `json:"scope"`
+	// Gates lists the extra gates that the task asks for; gate_paths can require more.
+	Gates []string `json:"gates,omitempty"`
 	// Waived lists the revert-guard findings that the journal records as waived for the task.
 	Waived         []statusWaiver `json:"waived,omitempty"`
 	AgeSeconds     int64          `json:"age_seconds"`
@@ -115,7 +117,7 @@ func (a *app) buildStatus(tasks []registry.Task, entries []registry.Entry, all b
 		}
 		rep.Tasks = append(rep.Tasks, statusTask{
 			ID: t.ID, State: string(t.State), Owner: t.Owner, Branch: t.Branch, Base: t.Base, Worktree: t.Worktree,
-			Detail: t.Detail, Scope: sc, AgeSeconds: int64(now.Sub(t.CreatedAt) / time.Second),
+			Detail: t.Detail, Scope: sc, Gates: t.Gates, AgeSeconds: int64(now.Sub(t.CreatedAt) / time.Second),
 			AllowProtected: t.AllowProtected, Waived: waivedOf(entries, t.ID),
 		})
 	}
@@ -228,6 +230,9 @@ func (a *app) printStatus(rep statusReport) {
 // printTaskFlags prints a line per protected-path approval and per waived finding, under the table.
 func (a *app) printTaskFlags(tasks []statusTask) {
 	for _, t := range tasks {
+		if len(t.Gates) > 0 {
+			a.printf(a.env.Stdout, "%s: extra gates %s\n", t.ID, strings.Join(t.Gates, scopeListSep))
+		}
 		if t.AllowProtected {
 			a.printf(a.env.Stdout, "%s: allow-protected set\n", t.ID)
 		}

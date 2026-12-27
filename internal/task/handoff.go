@@ -49,6 +49,8 @@ type HandoffInput struct {
 	ID    string
 	Brief string
 	Scope []string
+	// Gates names extra gates that the offered task asks for.
+	Gates []string
 	// NoBrief tells the receiver to ask the sender instead of reading a brief.
 	NoBrief bool
 }
@@ -97,13 +99,16 @@ func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peer
 			if err != nil {
 				return err
 			}
+			if t, err = d.withGates(ctx, dir, t, in.Gates); err != nil {
+				return err
+			}
 			offer, out, err = d.carry(t, Offer{
 				From: self.SessionID, FromLabel: self.Label, Socket: self.Socket,
 				To: to.SessionID, ToLabel: to.Label, ToSocket: to.Socket, Brief: in.brief(t, self),
 			})
 			return err
 		}
-		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: to.Label, Scope: want}, want)
+		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: to.Label, Scope: want, Gates: in.Gates}, want)
 		if err != nil {
 			return err
 		}

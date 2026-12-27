@@ -18,6 +18,7 @@ const (
 	maxPositional = 1
 
 	allowProtectedUsage = "approve changes to protected paths (config protect: and .collab.yaml); coordinator only"
+	gateUsage           = "extra gate from the config extra_gates that the task must pass (repeatable)"
 	staleGateNote       = "gate result is stale: run collab verify (or your gate) before collab submit"
 )
 
@@ -75,6 +76,8 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
 	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then the label of this session, then $USER")
 	allow := fs.Bool("allow-protected", false, allowProtectedUsage)
+	var gates stringList
+	fs.Var(&gates, "gate", gateUsage)
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -88,7 +91,7 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 	}
 	name, socket := a.startOwner(commonDir, *owner)
 	t, err := task.Start(ctx, a.taskDeps(commonDir), a.env.Dir, task.StartInput{
-		ID: pos[0], Owner: name, Socket: socket, Scope: scopes, AllowProtected: *allow,
+		ID: pos[0], Owner: name, Socket: socket, Scope: scopes, Gates: gates, AllowProtected: *allow,
 	})
 	if err != nil {
 		return a.fail(err)

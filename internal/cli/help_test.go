@@ -41,7 +41,7 @@ func TestCommandHelp(t *testing.T) {
 		name  string
 		flags []string
 	}{
-		{name: "start", flags: []string{"--scope", "--owner"}},
+		{name: "start", flags: []string{"--scope", "--owner", "--gate"}},
 		{name: "submit", flags: []string{"--supersedes", "--reason"}},
 		{name: "sync"},
 		{name: "abandon"},
@@ -53,7 +53,7 @@ func TestCommandHelp(t *testing.T) {
 		{name: "check-commit"},
 		{name: "hook"},
 		{name: "peers"},
-		{name: "handoff", flags: []string{"--scope", "--brief"}},
+		{name: "handoff", flags: []string{"--scope", "--brief", "--gate"}},
 		{name: "version"},
 		{name: "help"},
 	}

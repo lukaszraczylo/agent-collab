@@ -170,8 +170,8 @@ func (f *FS) Get(id string) (Task, error) {
 	if t.ID != id {
 		return Task{}, fmt.Errorf("%w: %s holds id %q", ErrCorrupt, path, t.ID)
 	}
-	if t.Version > FormatVersion {
-		return Task{}, fmt.Errorf("task %q has format version %d, this collab reads up to %d: %w", id, t.Version, FormatVersion, ErrNewerFormat)
+	if t.Version > gatedVersion {
+		return Task{}, fmt.Errorf("task %q has format version %d, this collab reads up to %d: %w", id, t.Version, gatedVersion, ErrNewerFormat)
 	}
 	return t, nil
 }
@@ -184,6 +184,9 @@ func (f *FS) Put(t Task) error {
 	now := f.now()
 	t.UpdatedAt = now
 	t.Version = FormatVersion
+	if len(t.Gates) > 0 {
+		t.Version = gatedVersion
+	}
 	if t.CreatedAt.IsZero() {
 		t.CreatedAt = now
 	}

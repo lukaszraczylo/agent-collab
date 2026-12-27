@@ -17,6 +17,8 @@ func (a *app) adoptCmd(ctx context.Context, args []string) int {
 	ref := fs.String("branch", "", "existing branch or commit to adopt; with --fetch, the branch on the remote")
 	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then $USER")
 	remote := fs.String("fetch", "", "fetch --branch from this remote first and adopt the fetched tip")
+	var gates stringList
+	fs.Var(&gates, "gate", gateUsage)
 	propose := fs.Bool("propose", false, "print a candidate scope for the branch and exit without adopting")
 	pos, code, ok := parse(fs, args)
 	if !ok {
@@ -36,7 +38,7 @@ func (a *app) adoptCmd(ctx context.Context, args []string) int {
 		return a.usageError("adopt needs exactly one task id")
 	}
 	t, err := task.Adopt(ctx, a.taskDeps(commonDir), a.env.Dir, task.AdoptInput{
-		ID: pos[0], Ref: *ref, Owner: a.owner(*owner), Remote: *remote, Scope: scopes,
+		ID: pos[0], Ref: *ref, Owner: a.owner(*owner), Remote: *remote, Scope: scopes, Gates: gates,
 	})
 	if err != nil {
 		return a.fail(err)

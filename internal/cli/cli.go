@@ -134,6 +134,7 @@ func commands() map[string]handler {
 		"abandon":      (*app).abandonCmd,
 		"scope":        (*app).scopeCmd,
 		"unsubmit":     (*app).unsubmitCmd,
+		"gate":         (*app).gateCmd,
 		"queue":        (*app).queueCmd,
 		"verify":       (*app).verifyCmd,
 		"land":         (*app).landCmd,
@@ -155,7 +156,7 @@ func commands() map[string]handler {
 const usageText = `usage: collab <command> [arguments]
 
 Commands:
-  start <id> --scope <prefix> [--scope ...] [--owner <name>] [--allow-protected]
+  start <id> --scope <prefix> [--scope ...] [--gate <name> ...] [--owner <name>] [--allow-protected]
                           claim a scope and create a worktree; prints its path
   adopt <id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>] [--fetch <remote>] [--propose]
                           register a branch made outside collab start as a task; prints its worktree path
@@ -169,6 +170,7 @@ Commands:
                           release the scope of a task; --remove deletes its worktree and branch
   scope add|rm <id> <prefix>... [--allow-protected]
                           widen or narrow the scope of a live task; add --allow-protected approves protected paths
+  gate add <id> <name>... require extra gates of the config for a task
   unsubmit <id>           take a queued task out of the queue
   queue move <id> first|last|after <other-id>
                           change the landing order of a queued task

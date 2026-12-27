@@ -37,6 +37,9 @@ var ErrNewerFormat = errors.New("record written by a newer collab; upgrade colla
 // FormatVersion is the version of the task and journal record format that this build writes.
 const FormatVersion = 1
 
+// gatedVersion marks a task with extra gates, so that a build that cannot run them refuses it.
+const gatedVersion = 2
+
 // State is the lifecycle stage of a task.
 type State string
 
@@ -84,6 +87,7 @@ type Task struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 	QueuedAt     time.Time `json:"queued_at,omitzero"` // zero unless queued
 	Scope        []string  `json:"scope"`
+	Gates        []string  `json:"gates,omitempty"` // extra gates requested for the task
 	// Supersedes and Version come last to minimise pointer bytes.
 	Supersedes []Supersede `json:"supersedes,omitempty"`
 	Version    int         `json:"version"`

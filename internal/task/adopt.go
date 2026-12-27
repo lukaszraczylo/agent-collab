@@ -35,6 +35,8 @@ type AdoptInput struct {
 	// Remote, when set, makes Adopt fetch the branch Ref from that remote and adopt the fetched tip.
 	Remote string
 	Scope  []string
+	// Gates names the extra gates that the task asks for.
+	Gates []string
 }
 
 // Adopt registers a branch made outside collab start as an active task on agent/<id>.
@@ -98,6 +100,10 @@ func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in Ad
 	if err := checkFree(tasks, in.ID, want, cfg.Shared); err != nil {
 		return registry.Task{}, err
 	}
+	gates, err := cfg.SelectGates(in.Gates, nil)
+	if err != nil {
+		return registry.Task{}, err
+	}
 	s, err := d.reserve(ctx, dir, repo, in.ID)
 	if err != nil {
 		return registry.Task{}, err
@@ -111,7 +117,7 @@ func (d Deps) adoptLocked(ctx context.Context, dir string, repo gitx.Repo, in Ad
 	}
 	return d.create(ctx, dir, repo, s, newTask{
 		task: registry.Task{
-			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Scope: want,
+			ID: in.ID, Base: base, BaseSHA: baseSHA, Owner: in.Owner, Scope: want, Gates: gates,
 		},
 		startAt: sha,
 		event:   EventAdopted,
