@@ -226,3 +226,19 @@ func TestSyncRefusesQueuedTask(t *testing.T) {
 	assert.Equal(t, before, f.RunIn(tk.Worktree, "rev-parse", "HEAD"), "the branch must not move")
 	assert.Equal(t, registry.StateQueued, f.get(t, "a").State)
 }
+
+func TestSyncLinearisesWithRebaseMergesConfigured(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	tk := readyTask(t, f, "a")
+	f.commitIn(t, f.Dir, "base work", map[string]string{"other/y.go": "package other\n"})
+	f.RunIn(tk.Worktree, "merge", "--no-ff", "-m", "merge base", "main")
+	f.commitIn(t, f.Dir, "more base work", map[string]string{"other/z.go": "package other\n"})
+	f.Run("config", "rebase.rebaseMerges", "true")
+
+	res, err := syncTask(f, tk.Worktree, "a")
+	require.NoError(t, err)
+
+	assert.True(t, res.Rebased)
+	assert.Empty(t, f.RunIn(tk.Worktree, "rev-list", "--merges", "main..HEAD"))
+}
