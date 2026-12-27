@@ -231,7 +231,7 @@ func TestPeerHookStopFailureMarks(t *testing.T) {
 	assert.Empty(t, b.hook("prompt").out)
 
 	a.fail("rate_limit")
-	assert.NotContains(t, b.start(), "server_error")
+	assert.Contains(t, b.start(), "(unavailable: rate_limit)")
 	assert.NotContains(t, a.start(), "unavailable")
 	assert.NotContains(t, b.start(), "unavailable", "session-start clears the mark")
 }
