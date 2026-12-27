@@ -42,9 +42,10 @@ func (s scopeCheck) Run(ctx context.Context, in check.Input) ([]check.Finding, e
 		}
 		if holder, held := heldByOther(in, p); held {
 			findings = append(findings, check.Finding{
-				Check:  ScopeName,
-				Path:   p,
-				Detail: fmt.Sprintf("path is also in the scope of live task %q; the shared paths changed after the tasks started", holder),
+				Check: ScopeName,
+				Path:  p,
+				Detail: fmt.Sprintf("path is also in the scope of live task %q; %s",
+					holder, OverlapCause(p, sharedPaths(in), generatedPaths(in))),
 			})
 		}
 	}

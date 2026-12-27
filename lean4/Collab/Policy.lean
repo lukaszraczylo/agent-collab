@@ -5,9 +5,9 @@ import Collab.Scope
 
 Model of `policy.judgeOwn` in `internal/hook/policy.go` (editor and commit hooks of a task worktree)
 and of the scope check in `internal/leftover/scope.go` with `heldByOther` in `internal/leftover/leftover.go`
-(the queue). Both read the config of the base branch at the time of the check. The hook finds a holder in any
-letter case (`scope.AllowedFold`); the queue compares bytes (`scope.Allowed`). The model carries the holder
-fold `f`: lower case for the hook, `id` for the queue. `collab start` (`internal/task/start.go`) refused overlaps against the
+(the queue). Both read the config of the base branch at the time of the check. Both find a holder in any
+letter case (`scope.AllowedFold`). The model carries the holder fold `f`: lower case for both, `id` for the
+exact test. `collab start` (`internal/task/start.go`) refused overlaps against the
 `shared` list of the base config at the time of the start.
 
 `collab scope add` and `collab scope rm` (`task.Amend` in `internal/task/amend.go`) change the scope of one
@@ -34,7 +34,7 @@ structure Config where
 def Common (c : Config) (p : Path) : Prop := Allowed p c.shared ∨ Allowed p c.generated
 
 /-- A path of another live task: it lies under one of its prefixes after the fold `f`
-(`policy.holderOf` with lower case, `leftover.heldByOther` with `id`). -/
+(`policy.holderOf` and `leftover.heldByOther`, both with lower case). -/
 def HeldByOther (f : String → String) (others : List (List Path)) (p : Path) : Prop :=
   ∃ s ∈ others, AllowedBy f p s
 
@@ -68,15 +68,15 @@ theorem exclusive (f : String → String) (c : Config) (own : List Path) (others
     (p : Path) (h : allowed f c own others p) (held : HeldByOther f others p) : Common c p :=
   h.2 held
 
-/-- The hook refuses whatever the queue refuses for a held path: its holder test is the wider one. -/
+/-- The folded holder test is the wider one: what it lets through, the exact test lets through. -/
 theorem hook_implies_queue (f : String → String) {c : Config} {own : List Path}
     {others : List (List Path)} {p : Path} (h : allowed f c own others p) : allowed id c own others p := by
   refine ⟨h.1, fun ⟨s, hs, q, hq, hqp⟩ => h.2 ⟨s, hs, q, hq, ?_⟩⟩
   exact List.IsPrefix.map f (by simpa [CoversBy] using hqp)
 
-/-- Finding: the queue lets through a case variant of a held path that the hook refuses. The task has
-scope `.`, another live task holds `docs`, and `docs` is no longer shared. -/
-theorem queue_passes_case_variant :
+/-- The hook and the queue refuse a case variant of a held path that the exact test lets through. The
+task has scope `.`, another live task holds `docs`, and `docs` is no longer shared. -/
+theorem queue_refuses_case_variant :
     let now : Config := ⟨[], []⟩
     allowed id now [[]] [[["docs"]]] ["Docs", "a.md"] ∧
     ¬ allowed String.toLower now [[]] [[["docs"]]] ["Docs", "a.md"] := by
@@ -87,9 +87,10 @@ theorem queue_passes_case_variant :
       ⟨[["docs"]], by simp, ["docs"], by simp, by unfold CoversBy; decide +kernel⟩
     simpa [Common, Allowed] using h.2 held
 
-/-- Finding: "nothing changes without drift" is false for the folded holder test. `docs` is shared
+/-- "Nothing changes without drift" is false for the folded holder test. `docs` is shared
 now and was at the start, so `collab start` saw no clash between `.` and `docs`. The hook still refuses
-`Docs/a.md`, because the shared test is exact and the holder test is not. -/
+`Docs/a.md`, because the shared test is exact and the holder test is not. The refusal is meant: on a
+case-sensitive file system `Docs` is not the shared directory. -/
 theorem fold_refuses_without_drift :
     let cfg : Config := ⟨[["docs"]], []⟩
     NoClashBy String.toLower cfg.shared [] ["docs"] ∧
@@ -124,6 +125,21 @@ theorem allowed_eq_old_without_drift (f : String → String) (c : Config) (own :
         (by simpa [CoversBy, Covers] using hwp) (by simpa [CoversBy, Covers] using hqp)
       exact Or.inl ⟨t, ht, by simpa [CoversBy, Covers] using htp⟩
     · exact hc
+
+/-- The reason of such a refusal (`leftover.OverlapCause`): without drift, a path that the own claim
+allows and the holder test refuses matches a shared entry after the fold, so it is a spelling matter and
+not a change of `shared`. -/
+theorem refusal_without_drift_is_spelling (f : String → String) (c : Config) (own : List Path)
+    (others : List (List Path)) (hstart : ∀ s ∈ others, ∀ w ∈ own, ∀ hp ∈ s, NoClashBy f c.shared w hp)
+    (p : Path) (old : allowedOld c own p) (refused : ¬ allowed f c own others p) :
+    ∃ t ∈ c.shared, CoversBy f t p := by
+  obtain ⟨⟨s, hs, q, hq, hqf⟩, nc⟩ := Classical.not_imp.1 fun h => refused ⟨old, h⟩
+  rcases old with ⟨w, hw, hwp⟩ | hc
+  · rcases hstart s hs w hw q hq with ⟨t, ht, htw⟩ | ⟨t, ht, htq⟩ | hno
+    · exact absurd (Or.inl ⟨t, ht, covers_trans htw hwp⟩) nc
+    · exact ⟨t, ht, (List.IsPrefix.map f htq).trans hqf⟩
+    · exact absurd (List.prefix_or_prefix_of_prefix (List.IsPrefix.map f hwp) hqf) hno
+  · exact absurd hc nc
 
 /-! ## Amending a scope
 

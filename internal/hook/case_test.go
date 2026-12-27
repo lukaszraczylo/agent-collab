@@ -62,3 +62,17 @@ func TestCheckWriteRootScopeProtectedCase(t *testing.T) {
 	assert.False(t, checkWrite(t, e, filepath.Join(wt, "deploy", "x")).Allow)
 	assert.False(t, checkWrite(t, e, filepath.Join(wt, "Deploy", "x")).Allow)
 }
+
+// Lean: Collab.Policy.refusal_without_drift_is_spelling.
+func TestCheckWriteSharedPathInAnotherCase(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	wt := e.task(t, "a", registry.StateActive, ".")
+	e.task(t, "b", registry.StateActive, "go.mod")
+	assert.True(t, checkWrite(t, e, filepath.Join(wt, "go.mod")).Allow)
+	d := checkWrite(t, e, filepath.Join(wt, "Go.mod"))
+	assert.False(t, d.Allow)
+	assert.Contains(t, d.Reason, `"b"`)
+	assert.Contains(t, d.Reason, "letter case")
+	assert.NotContains(t, d.Reason, "changed after")
+}

@@ -21,14 +21,23 @@ func sharedPaths(in check.Input) []string {
 	return in.Config.Shared
 }
 
-// heldByOther names a live task other than in.Task whose scope covers path, unless path is shared
-// or generated. Lean: Collab.Policy.exclusive.
+// OverlapCause says why two live claims both cover path, which the exact shared and generated lists
+// do not. Lean: Collab.Policy.refusal_without_drift_is_spelling.
+func OverlapCause(path string, shared, generated []string) string {
+	if scope.AllowedFold(path, shared, generated) {
+		return "a shared or generated entry matches it only in another letter case, so spell the path as that entry does"
+	}
+	return "the shared paths changed after the tasks started"
+}
+
+// heldByOther names a live task other than in.Task whose scope covers path in any letter case, unless
+// path is shared or generated. Lean: Collab.Policy.exclusive.
 func heldByOther(in check.Input, path string) (string, bool) {
 	if scope.Allowed(path, sharedPaths(in), generatedPaths(in)) {
 		return "", false
 	}
 	for _, c := range in.Others {
-		if scope.Allowed(path, c.Prefixes) {
+		if scope.AllowedFold(path, c.Prefixes) {
 			return c.Owner, true
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/leftover"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
@@ -84,10 +85,9 @@ func (p policy) judgeOwn(rel string) string {
 		return ""
 	}
 	if scope.Allowed(rel, p.own.Scope) {
-		// Claims overlap only when the shared paths changed after the tasks started. Lean: Collab.Policy.exclusive.
 		if holder := p.holderOf(rel, p.own.ID); holder != nil {
-			return fmt.Sprintf("task %q also holds it (scope: %s); the shared paths changed after the tasks started",
-				holder.ID, strings.Join(holder.Scope, ", "))
+			return fmt.Sprintf("task %q also holds it (scope: %s); %s",
+				holder.ID, strings.Join(holder.Scope, ", "), leftover.OverlapCause(rel, p.cfg.Shared, p.cfg.GeneratedPaths()))
 		}
 		return ""
 	}

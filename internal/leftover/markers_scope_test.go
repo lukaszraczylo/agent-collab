@@ -104,6 +104,9 @@ func TestScope(t *testing.T) {
 			wantPaths: []string{"y", "z"}},
 		{name: "bad own path that another live task also holds", change: map[string]string{"src/a/x.go": "x\n", "src/a/y.go": "y\n"},
 			others: []scope.Claim{{Owner: "b", Prefixes: []string{"src/a/x.go"}}}, wantPaths: []string{"src/a/x.go"}},
+		{name: "bad case variant of a path that another live task holds", scope: []string{"."},
+			change: map[string]string{"Docs/a.md": "x\n"},
+			others: []scope.Claim{{Owner: "b", Prefixes: []string{"docs"}}}, wantPaths: []string{"Docs/a.md"}},
 		{name: "good shared path that another live task also holds", change: map[string]string{"go.sum": "x\n"},
 			others: []scope.Claim{{Owner: "b", Prefixes: []string{"go.sum"}}}},
 		{name: "edge root scope covers everything", scope: []string{"."},
@@ -131,6 +134,22 @@ func TestScope(t *testing.T) {
 				paths = append(paths, g.Path)
 			}
 			assert.Equal(t, tt.wantPaths, nonNil(paths))
+		})
+	}
+	for _, tt := range []struct{ name, path, want, not string }{
+		{name: "bad case variant of a shared path names the spelling", path: "Go.sum", want: "letter case", not: "changed after"},
+		{name: "bad drifted claim names the drift", path: "Docs/a.md", want: "changed after", not: "letter case"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, nil)
+			head := f.commit(map[string]string{tt.path: "x\n"})
+			in := f.input(head, registry.Task{Scope: []string{"."}}, cfg)
+			in.Others = []scope.Claim{{Owner: "b", Prefixes: []string{"go.sum", "docs"}}}
+			got := run(t, leftover.Scope(f.repo.Git), in)
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0].Detail, tt.want)
+			assert.NotContains(t, got[0].Detail, tt.not)
 		})
 	}
 	t.Run("edge nil config", func(t *testing.T) {
