@@ -22,6 +22,7 @@ func TestProtectedPathsHoldTheTask(t *testing.T) {
 		paths string
 	}{
 		{"protect entry", map[string]string{"infra/x.txt": "x\n"}, "infra/x.txt"},
+		{"protect entry in another case", map[string]string{"Infra/x.txt": "x\n"}, "Infra/x.txt"},
 		{"config file", map[string]string{".collab.yaml": protectCfg + "gates: []\n"}, ".collab.yaml"},
 	}
 	for _, tc := range tests {

@@ -22,7 +22,7 @@ func (l *lander) holdProtected(ctx context.Context, wt string, t registry.Task, 
 	protected := cfg.ProtectedPaths()
 	var touched []string
 	for _, p := range names {
-		if scope.Allowed(p, protected) {
+		if scope.AllowedFold(p, protected) {
 			touched = append(touched, p)
 		}
 	}
