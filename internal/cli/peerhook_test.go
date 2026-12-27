@@ -195,6 +195,9 @@ func TestPeerHookReadsConfigFromBase(t *testing.T) {
 	}
 }
 
+const noPeers = "collab: no other session is active. The earlier peer list is void. " +
+	"Claims of a departed session can remain: check `collab status`."
+
 func TestPeerHookPromptOnlyOnChange(t *testing.T) {
 	h, a, b := twoSessions(t)
 	a.hook("session-start")
@@ -210,14 +213,34 @@ func TestPeerHookPromptOnlyOnChange(t *testing.T) {
 	assert.NotContains(t, a.prompt(), "t1", "an abandoned task claims nothing")
 
 	b.hook("session-end")
-	assert.Equal(t, "collab: no other session is active. The earlier peer list is void.", a.prompt())
+	assert.Equal(t, noPeers, a.prompt())
 	assert.Empty(t, a.hook("prompt").out, "the list is voided once")
 	b.hook("session-start")
 	assert.Contains(t, a.prompt(), b.socket, "a peer that returns is announced again")
 
+	assert.Contains(t, a.start(), b.socket, "session-start prints unchanged context too")
+
 	b.hook("session-end")
-	assert.Empty(t, a.hook("session-start").out, "a resumed session with no peers gets nothing")
+	assert.Equal(t, noPeers, a.start(), "a compacted session still holds the old list")
 	assert.Empty(t, a.hook("prompt").out)
+	assert.Empty(t, a.hook("session-start").out, "the list is voided once")
+
+	b.hook("session-start")
+	a.hook("prompt")
+	a.hook("session-end")
+	b.hook("session-end")
+	assert.Empty(t, a.hook("session-start").out, "a session without a record has no list to void")
+}
+
+func TestPeerHookSessionStartRepairsRecord(t *testing.T) {
+	_, a, b := twoSessions(t)
+	b.hook("session-start")
+	require.NoError(t, os.WriteFile(a.record(), []byte("{"), fileMode))
+
+	r := a.hook("session-start")
+	assert.Contains(t, r.out, b.socket)
+	assert.Regexp(t, `^collab: warning: [^\n]+\n$`, r.err)
+	assert.Empty(t, a.hook("prompt").err, "the record is valid again")
 }
 
 func TestPeerHookStopFailureMarks(t *testing.T) {

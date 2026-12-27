@@ -197,7 +197,7 @@ A session that is already open learns of a new session only at its next prompt.
 
 The session hooks always exit 0. On an error, such as a `.collab.yaml` that does not parse, they print a warning.
 
-A session that ends without `SessionEnd` leaves a record. The next `session-start` or `prompt` of a peer removes it, if the process or the socket is gone. When the last peer leaves, the next prompt says one time that no other session is active and that the earlier peer list is void. A resumed session with no peers gets nothing.
+A session that ends without `SessionEnd` leaves a record. The next `session-start` or `prompt` of a peer removes it, if the process or the socket is gone. When the last peer leaves, the next `prompt` or `session-start` says one time that the earlier peer list is void. The text also says that claims of a departed session can remain, and to check `collab status`. A session with no record and no peers gets nothing, for example a session that resumes after `SessionEnd`.
 
 ### Force claims
 

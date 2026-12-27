@@ -29,7 +29,8 @@ const (
 
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 
-	noPeersText = "collab: no other session is active. The earlier peer list is void."
+	noPeersText = "collab: no other session is active. The earlier peer list is void. " +
+		"Claims of a departed session can remain: check `collab status`."
 )
 
 // peerHookInput is the part of the Claude Code session hook input that collab reads.
@@ -139,27 +140,32 @@ func (a *app) markPeer(s peerSession, failure string) error {
 }
 
 // announcePeers records the session and prints the context about the others.
-// prompt prints it only when it differs from what the session got last, and voids a list that no longer holds.
+// prompt prints it only when it differs from what the session got last.
+// Both events void an earlier list that no longer holds: after compaction the session still has it.
 func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) error {
 	socket := a.env.Getenv(messagingSocketEnv)
 	if socket == "" {
 		return nil
 	}
 	self := peers.Peer{SessionID: s.in.SessionID}
-	if event == subPrompt {
-		p, ok, err := s.store.Get(s.in.SessionID)
-		if err != nil {
-			return err
-		}
-		if ok {
-			self = p
-		}
+	p, ok, readErr := s.store.Get(s.in.SessionID)
+	switch {
+	case readErr != nil && event == subPrompt:
+		return readErr
+	case ok && event == subPrompt:
+		self = p
+	case ok:
+		self.Shown = p.Shown
 	}
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
 	self.Socket, self.UpdatedAt = socket, a.env.Now()
 	// Put first: it drops an earlier record of this socket, which must not show as a peer.
 	if err := s.store.Put(self); err != nil {
 		return err
+	}
+	// session-start replaced a broken record; warn only now, so a failed Put gives one warning.
+	if readErr != nil {
+		a.warn(readErr)
 	}
 	live, err := s.store.Live()
 	if err != nil {
@@ -180,14 +186,10 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) 
 			return err
 		}
 	}
-	if event == subPrompt && unchanged {
+	if unchanged && (event == subPrompt || text == "") {
 		return nil
 	}
 	if text == "" {
-		// session-start starts from an empty record, so only prompt can have a list to void.
-		if event != subPrompt {
-			return nil
-		}
 		text = noPeersText
 	}
 	name := hookEventPrompt
