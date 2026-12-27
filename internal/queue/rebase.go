@@ -26,8 +26,8 @@ type stop struct {
 }
 
 func (l *lander) rebaseCmd(ctx context.Context, wt string, args ...string) (string, error) {
-	// rerere must not decide a merge on its own.
-	full := append([]string{"-c", "rerere.enabled=false"}, args...)
+	// rerere must not decide a merge on its own; updateRefs would move branches the task does not own.
+	full := append([]string{"-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false"}, args...)
 	return l.git(ctx, wt, full...)
 }
 
