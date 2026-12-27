@@ -95,7 +95,7 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	}
 	deps := a.taskDeps(repo.CommonDir)
 	if pos[0] != subDecline {
-		if deps.Offload, err = a.allowedList(repo, peers.ConfigDir(a.env.Getenv)); err != nil {
+		if deps.Offload, err = a.allowedSession(repo, self); err != nil {
 			return a.fail(err)
 		}
 	}

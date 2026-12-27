@@ -153,3 +153,42 @@ func TestOffloadHandoffNeverSpawnsABannedAccount(t *testing.T) {
 	assert.Contains(t, f.launches[0], "CLAUDE_CONFIG_DIR="+a.config)
 	assert.NotContains(t, f.launches[0], "CLAUDE_CONFIG_DIR="+b.config, r.out)
 }
+
+// The environment of a command cannot replace the account that the session recorded.
+func TestOffloadIgnoresAnotherConfigDirOfABannedSession(t *testing.T) {
+	t.Run("accept", func(t *testing.T) {
+		h, a, b, c := handoffSessions(t)
+		h.mustOK(a.offer("one"))
+		h.ban(b)
+		b.config = c.config
+
+		r := b.run("", "handoff", "accept", "one")
+
+		assert.Equal(t, cli.ExitError, r.code)
+		assert.Contains(t, r.err, "not allowed")
+		assert.NotContains(t, r.out+r.err, "xylophone")
+	})
+	t.Run("offer", func(t *testing.T) {
+		h, a, _, c := handoffSessions(t)
+		h.ban(a)
+		a.config = c.config
+
+		r := a.offer("one")
+
+		assert.Equal(t, cli.ExitError, r.code)
+		assert.Contains(t, r.err, "not allowed")
+		h.noOffer("one")
+	})
+	t.Run("spawn", func(t *testing.T) {
+		h, f, a, b := spawnSetup(t)
+		h.ban(a)
+		banned := a.config
+		a.config = b.config
+
+		r := a.run("", "spawn", b.config)
+
+		assert.Equal(t, cli.ExitError, r.code, banned)
+		assert.Contains(t, r.err, "not allowed")
+		assert.Empty(t, f.launches)
+	})
+}

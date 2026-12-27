@@ -122,6 +122,8 @@ func TestLoadFailsClosed(t *testing.T) {
 		{name: "unknown name", list: "rules:\n- path: ~/src\n  accounts: [default, nobody]\n"},
 		{name: "unknown unconfined name", list: "unconfined: [nobody]\n"},
 		{name: "bad switcher config", switcher: "accounts: [\n"},
+		{name: "blank switcher config", switcher: "\n"},
+		{name: "comment only switcher config", switcher: "# accounts\n"},
 		{name: "renamed switcher key", switcher: "accounts:\n  alpha:\n    folders: [~/src]\n"},
 		{name: "relative switcher path", switcher: "accounts:\n  alpha:\n    paths: [src]\n"},
 		{name: "relative switcher dir", switcher: "accounts:\n  alpha:\n    dir: x\n    paths: [~/nowhere]\n"},
@@ -170,6 +172,25 @@ func TestLoadSwitcherConfigOverride(t *testing.T) {
 	list, err := offload.Load(e.getenv, e.path("src/other"))
 	require.NoError(t, err)
 	assert.False(t, list.Allows(e.dirs()["alpha"]))
+}
+
+func TestLoadMissingSwitcherOverride(t *testing.T) {
+	e := newEnv(t)
+	e.vars["CLAUDE_SWITCHER_CONFIG"] = e.path("gone.yaml")
+	_, err := offload.Load(e.getenv, e.path("src/other"))
+	assert.ErrorIs(t, err, offload.ErrList)
+}
+
+// A restricted list cannot tell which account an unknown directory is.
+func TestRestrictedListRefusesAnUnknownAccount(t *testing.T) {
+	e := newEnv(t)
+	e.write(t, e.switcherPath(), switcher)
+	list, err := offload.Load(e.getenv, e.path("src/other"))
+	require.NoError(t, err)
+	for _, dir := range []string{"", "relative"} {
+		assert.False(t, list.Allows(dir), "%q", dir)
+	}
+	assert.True(t, offload.List{}.Allows(""))
 }
 
 // A restriction must hold for every spelling of a directory.

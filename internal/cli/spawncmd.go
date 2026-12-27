@@ -40,11 +40,11 @@ func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer, f
 	if self.Spawned {
 		return spawner{}, task.ErrSpawned
 	}
-	return a.spawnerFor(ctx, repo, from)
+	return a.spawnerFor(ctx, repo, self, from)
 }
 
 // spawnerFor is newSpawner without the refusal of a spawned session, for a takeover.
-func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spawner, error) {
+func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, self peers.Peer, from caller) (spawner, error) {
 	accounts, err := peers.SpawnAccounts(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
 		return spawner{}, err
@@ -53,7 +53,7 @@ func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spaw
 	if !slices.Contains(accounts, s.caller) {
 		return spawner{}, errNoSpawnOptIn
 	}
-	list, err := a.allowedList(repo, s.caller)
+	list, err := a.allowedSession(repo, self)
 	if err != nil {
 		return spawner{}, err
 	}
@@ -84,6 +84,16 @@ func (a *app) allowedList(repo gitx.Repo, configDir string) (offload.List, error
 	list, err := a.offloadList(repo)
 	if err == nil && !list.Allows(configDir) {
 		err = fmt.Errorf("%q: %w", configDir, offload.ErrNotAllowed)
+	}
+	return list, err
+}
+
+// allowedSession is allowedList for the account of this command and for the one that the session
+// recorded, which the command cannot replace.
+func (a *app) allowedSession(repo gitx.Repo, self peers.Peer) (offload.List, error) {
+	list, err := a.allowedList(repo, peers.ConfigDir(a.env.Getenv))
+	if err == nil && self.Account != "" && !list.Allows(self.Account) {
+		err = fmt.Errorf("%q: %w", self.Account, offload.ErrNotAllowed)
 	}
 	return list, err
 }

@@ -41,6 +41,10 @@ type List struct {
 
 // Allows reports whether the account of configDir can take work.
 func (l List) Allows(configDir string) bool {
+	// A restricted list cannot tell which account an unknown directory is.
+	if (l.restricted || len(l.banned) > 0) && !filepath.IsAbs(configDir) {
+		return false
+	}
 	if holds(l.banned, configDir) {
 		return false
 	}
@@ -118,7 +122,11 @@ func Load(getenv func(string) string, repo string) (List, error) {
 		switcher = filepath.Join(home, ".config", "claude-switcher", "config.yaml")
 	}
 	var accounts switcherFile
-	if _, err := read(switcher, &accounts); err != nil {
+	haveSwitcher, err := read(switcher, &accounts)
+	if err == nil && !haveSwitcher && getenv(switcherConfigEnv) != "" {
+		err = fs.ErrNotExist
+	}
+	if err != nil {
 		return List{}, fmt.Errorf("%w: %s: %w", ErrList, switcher, err)
 	}
 	var user userFile
@@ -274,7 +282,8 @@ func absolute(home, path string) (string, error) {
 	return filepath.Clean(path), nil
 }
 
-// read parses one YAML document with only known keys. A missing file is not an error.
+// read parses one YAML document with only known keys. A missing file is not an error, but a
+// file without a document is one, because a truncated file must not lift a restriction.
 func read(path string, out any) (bool, error) {
 	// Lstat tells a missing file from a dangling link, which must not read as "no file".
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
@@ -286,7 +295,10 @@ func read(path string, out any) (bool, error) {
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(out); err != nil && !errors.Is(err, io.EOF) {
+	switch err := dec.Decode(out); {
+	case errors.Is(err, io.EOF):
+		return false, errors.New("the file is empty")
+	case err != nil:
 		return false, err
 	}
 	var extra any

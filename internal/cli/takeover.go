@@ -60,7 +60,7 @@ func (a *app) takeover(ctx context.Context, s peerSession) (launch func(context.
 	if err != nil {
 		return launch, err
 	}
-	sp, err := a.spawnerFor(ctx, s.repo, from)
+	sp, err := a.spawnerFor(ctx, s.repo, self, from)
 	if err != nil {
 		return launch, err
 	}
