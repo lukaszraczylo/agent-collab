@@ -354,22 +354,90 @@ func TestReapExpiredAndLost(t *testing.T) {
 	assert.Empty(t, h.reap(t, slow))
 }
 
-func TestReapKeepsQueued(t *testing.T) {
+func TestDeclineRefusesQueuedAndDeadTasks(t *testing.T) {
+	for _, state := range []registry.State{registry.StateQueued, registry.StateLanded, registry.StateAbandoned} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHandoffFixture(t)
+			sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+			h.offer(t, sender, "a", receiver)
+			tk := h.get(t, "a")
+			tk.State = state
+			h.put(t, tk)
+
+			_, err := task.Decline(context.Background(), h.Deps, "a", receiver)
+
+			require.ErrorIs(t, err, task.ErrState)
+			assert.Equal(t, task.OfferOffered, h.offers(t)["a"].State)
+			assert.Equal(t, state, h.get(t, "a").State)
+		})
+	}
+}
+
+func TestAcceptCanRetryAfterJournalFailure(t *testing.T) {
 	h := newHandoffFixture(t)
+	ctx := context.Background()
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
-	h.offer(t, sender, "a", receiver)
-	_, _, err := task.Accept(context.Background(), h.Deps, "a", receiver)
+	offered := h.offer(t, sender, "a", receiver)
+	journal := filepath.Join(h.Common, "collab", "journal.jsonl")
+	require.NoError(t, os.Chmod(journal, 0o400))
+
+	_, _, err := task.Accept(ctx, h.Deps, "a", receiver)
+	require.Error(t, err)
+	assert.Equal(t, offered, h.offers(t)["a"])
+
+	require.NoError(t, os.Chmod(journal, fileMode))
+	o, _, err := task.Accept(ctx, h.Deps, "a", receiver)
 	require.NoError(t, err)
-	tk := h.get(t, "a")
-	tk.State = registry.StateQueued
-	h.put(t, tk)
+	assert.Equal(t, task.OfferAccepted, o.State)
+}
 
-	assert.Empty(t, h.reap(t, receiver))
-	closed := h.reap(t)
+func TestReapReleasesBouncedTasksOfLostReceivers(t *testing.T) {
+	for _, state := range []registry.State{registry.StateConflict, registry.StateRejected} {
+		t.Run(string(state), func(t *testing.T) {
+			h := newHandoffFixture(t)
+			sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+			h.offer(t, sender, "a", receiver)
+			tk := h.get(t, "a")
+			tk.State = state
+			h.put(t, tk)
 
-	require.Len(t, closed, 1)
-	assert.Equal(t, task.OfferDone, closed[0].State)
-	assert.Equal(t, registry.StateQueued, h.get(t, "a").State)
+			closed := h.reap(t)
+
+			require.Len(t, closed, 1)
+			assert.Equal(t, task.OfferLost, closed[0].State)
+			assert.Equal(t, registry.StateAbandoned, h.get(t, "a").State)
+		})
+	}
+}
+
+func TestReapKeepsQueued(t *testing.T) {
+	for name, accept := range map[string]bool{"accepted": true, "offered": false} {
+		t.Run(name, func(t *testing.T) {
+			h := newHandoffFixture(t)
+			sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+			h.offer(t, sender, "a", receiver)
+			if accept {
+				_, _, err := task.Accept(context.Background(), h.Deps, "a", receiver)
+				require.NoError(t, err)
+			}
+			tk := h.get(t, "a")
+			tk.State = registry.StateQueued
+			h.put(t, tk)
+			h.now = h.now.Add(5*time.Minute + time.Second)
+
+			assert.Empty(t, h.reap(t, receiver))
+			assert.Empty(t, h.reap(t), "a gone receiver keeps the offer open")
+			assert.Equal(t, registry.StateQueued, h.get(t, "a").State)
+
+			tk.State = registry.StateRejected
+			h.put(t, tk)
+			closed := h.reap(t)
+
+			require.Len(t, closed, 1)
+			assert.NotEqual(t, task.OfferDone, closed[0].State, "the sender must learn of the return")
+			assert.Equal(t, registry.StateAbandoned, h.get(t, "a").State)
+		})
+	}
 }
 
 func TestReapClosesDoneOffers(t *testing.T) {

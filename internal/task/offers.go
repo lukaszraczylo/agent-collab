@@ -56,7 +56,8 @@ type Offer struct {
 	State      OfferState `json:"state"`
 }
 
-func (o Offer) open() bool { return o.State == OfferOffered || o.State == OfferAccepted }
+// Open reports whether the offer still reserves its task for the receiver.
+func (o Offer) Open() bool { return o.State == OfferOffered || o.State == OfferAccepted }
 
 // valid applies the peer record character sets, because offer fields reach other sessions.
 // The error never quotes the file content.

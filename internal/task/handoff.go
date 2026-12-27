@@ -117,7 +117,7 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 	}
 	busy := map[string]bool{}
 	for _, o := range offers {
-		if o.open() {
+		if o.Open() {
 			busy[o.To] = true
 		}
 	}
@@ -186,12 +186,17 @@ func Accept(ctx context.Context, d Deps, id string, self peers.Peer) (Offer, reg
 		if !t.State.Live() || t.Owner != o.ToLabel {
 			return fmt.Errorf("%w: task %q is no longer reserved for this offer", ErrState, id)
 		}
-		o.State, o.AcceptedAt = OfferAccepted, d.now()
-		if err := d.writeOffer(o); err != nil {
+		accepted := o
+		accepted.State, accepted.AcceptedAt = OfferAccepted, d.now()
+		if err := d.writeOffer(accepted); err != nil {
 			return err
 		}
-		offer, out = o, t
-		return d.journalOffer(EventHandoffAccepted, o, t.Scope)
+		if err := d.journalOffer(EventHandoffAccepted, accepted, t.Scope); err != nil {
+			// The offer goes back to offered, so the receiver can accept again.
+			return errors.Join(err, d.writeOffer(o))
+		}
+		offer, out = accepted, t
+		return nil
 	})
 	if err != nil {
 		return Offer{}, registry.Task{}, err
@@ -207,8 +212,16 @@ func Decline(ctx context.Context, d Deps, id string, self peers.Peer) (Offer, er
 		if err != nil {
 			return err
 		}
-		if !o.open() {
+		if !o.Open() {
 			return fmt.Errorf("%w: the offer for task %q is %s", ErrState, id, o.State)
+		}
+		t, err := d.Reg.Get(id)
+		if err != nil {
+			return err
+		}
+		// A queued task stays queued, so a decline cannot release it.
+		if !t.State.Live() || t.State == registry.StateQueued {
+			return fmt.Errorf("%w: task %q is %s", ErrState, id, t.State)
 		}
 		offer, err = d.closeOffer(o, OfferDeclined)
 		return err
@@ -261,7 +274,7 @@ func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
 	}
 	var failed []error
 	for _, o := range offers {
-		if !o.open() {
+		if !o.Open() {
 			continue
 		}
 		state, err := d.verdict(o, !usable[o.To])
@@ -287,8 +300,11 @@ func (d Deps) verdict(o Offer, gone bool) (OfferState, error) {
 	case err != nil:
 		return "", err
 	// Another owner means the id was started or adopted again, so the offer no longer covers it.
-	case !t.State.Live() || t.Owner != o.ToLabel || t.State == registry.StateQueued && gone:
+	case !t.State.Live() || t.Owner != o.ToLabel:
 		return OfferDone, nil
+	// A queued task can bounce, so its offer stays open to release it then and tell the sender.
+	case t.State == registry.StateQueued:
+		return "", nil
 	case o.State == OfferOffered && d.now().Sub(o.CreatedAt) > acceptWindow:
 		return OfferExpired, nil
 	case gone:
