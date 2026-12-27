@@ -130,6 +130,26 @@ func loadBaseConfig(ctx context.Context, git gitx.Runner, dir string, t registry
 	return cfg, nil
 }
 
+// limits reads the handoff caps from the base branch; a repository without collab has none.
+func (d Deps) limits(ctx context.Context, dir string) (config.HandoffLimits, error) {
+	repo, err := gitx.Discover(ctx, d.Git, dir)
+	if err != nil {
+		return config.HandoffLimits{}, fmt.Errorf("locate clone: %w", err)
+	}
+	tasks, err := d.Reg.List()
+	if err != nil {
+		return config.HandoffLimits{}, fmt.Errorf("list tasks: %w", err)
+	}
+	_, cfg, err := d.resolveBase(ctx, dir, repo, tasks)
+	if errors.Is(err, config.ErrNotEnabled) {
+		return config.HandoffLimits{}, nil
+	}
+	if err != nil {
+		return config.HandoffLimits{}, err
+	}
+	return cfg.Handoff, nil
+}
+
 // Locate resolves the task id, inferring it from the checked out branch or the branch being rebased.
 func Locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
 	repo, err := gitx.Discover(ctx, git, dir)

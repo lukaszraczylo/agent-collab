@@ -31,7 +31,6 @@ const (
 	fieldToSession   = "to_session"
 
 	acceptWindow  = 5 * time.Minute
-	offerRate     = 6
 	offerRateSpan = time.Hour
 )
 
@@ -85,7 +84,11 @@ func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peer
 		if _, _, err := d.reapLocked(live); err != nil {
 			return err
 		}
-		to, err := d.pickReceiver(self, live)
+		limits, err := d.limits(ctx, dir)
+		if err != nil {
+			return err
+		}
+		to, err := d.pickReceiver(self, live, limits.MaxOffersPerHour)
 		if err != nil {
 			return err
 		}
@@ -129,7 +132,7 @@ func (d Deps) publish(o Offer, scope []string) error {
 }
 
 // checkSender applies the limits on the session that offers work.
-func (d Deps) checkSender(self peers.Peer, offers []Offer) error {
+func (d Deps) checkSender(self peers.Peer, offers []Offer, maxOffers int) error {
 	if self.Spawned {
 		return ErrSpawned
 	}
@@ -138,7 +141,7 @@ func (d Deps) checkSender(self peers.Peer, offers []Offer) error {
 			return ErrOnward
 		}
 	}
-	return d.checkRate(self.SessionID)
+	return d.checkRate(self.SessionID, maxOffers)
 }
 
 func checkHandoff(in HandoffInput, self peers.Peer) ([]string, error) {
@@ -158,7 +161,7 @@ func checkHandoff(in HandoffInput, self peers.Peer) ([]string, error) {
 }
 
 // pickReceiver applies the sender limits and returns the longest idle peer without an open offer.
-func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, error) {
+func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer, maxOffers int) (peers.Peer, error) {
 	offers, _, err := d.scanOffers()
 	if err != nil {
 		return peers.Peer{}, err
@@ -166,7 +169,7 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 	busy := func(p peers.Peer) bool {
 		return slices.ContainsFunc(offers, func(o Offer) bool { return o.Open() && o.ReceivedBy(p.SessionID, p.Socket) })
 	}
-	if err := d.checkSender(self, offers); err != nil {
+	if err := d.checkSender(self, offers, maxOffers); err != nil {
 		return peers.Peer{}, err
 	}
 	var best peers.Peer
@@ -186,7 +189,10 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 }
 
 // checkRate counts in the journal, because a reused task id overwrites its offer file.
-func (d Deps) checkRate(session string) error {
+func (d Deps) checkRate(session string, limit int) error {
+	if limit == 0 {
+		return nil
+	}
 	entries, err := d.Reg.Entries()
 	if err != nil {
 		return fmt.Errorf("read journal: %w", err)
@@ -198,7 +204,7 @@ func (d Deps) checkRate(session string) error {
 			n++
 		}
 	}
-	if n >= offerRate {
+	if n >= limit {
 		return fmt.Errorf("%w: %d offers in the last %s", ErrRateLimited, n, offerRateSpan)
 	}
 	return nil

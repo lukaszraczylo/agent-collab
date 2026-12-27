@@ -96,6 +96,12 @@ func (r IntakeRule) Matches(branch string) bool {
 	return err == nil && ok
 }
 
+// HandoffLimits caps the sessions that handoff and spawn use. Zero means no limit.
+type HandoffLimits struct {
+	MaxSpawned       int `yaml:"max_spawned"` // live sessions that collab started
+	MaxOffersPerHour int `yaml:"max_offers_per_hour"`
+}
+
 // Config is the parsed .collab.yaml.
 type Config struct {
 	Base        string       `yaml:"base"`
@@ -113,6 +119,7 @@ type Config struct {
 	Artifacts    []string          `yaml:"artifacts"` // paths kept from the landing tree of a rejected task
 	Protect      []string          `yaml:"protect"`   // paths a task changes only with --allow-protected
 	Warnings     []string          `yaml:"-"`         // unknown keys; the rest of the file still applies
+	Handoff      HandoffLimits     `yaml:"handoff"`   // optional caps; the zero value caps nothing
 	GateTimeout  time.Duration     `yaml:"gate_timeout"`
 	AheadMaxLoad float64           `yaml:"verify_ahead_max_load"` // 0: the number of CPUs
 	LogRetention int               `yaml:"log_retention"`         // newest gate logs and rejected dirs kept; 0 keeps all
@@ -170,6 +177,12 @@ func parse(data []byte) (*Config, error) {
 	}
 	if c.LogRetention < 0 {
 		return nil, fmt.Errorf("parse %s: log_retention: want 0 or more, got %d", FileName, c.LogRetention)
+	}
+	if c.Handoff.MaxSpawned < 0 {
+		return nil, fmt.Errorf("parse %s: handoff.max_spawned: want 0 or more, got %d", FileName, c.Handoff.MaxSpawned)
+	}
+	if c.Handoff.MaxOffersPerHour < 0 {
+		return nil, fmt.Errorf("parse %s: handoff.max_offers_per_hour: want 0 or more, got %d", FileName, c.Handoff.MaxOffersPerHour)
 	}
 	switch c.ReuseGreen {
 	case "":
@@ -232,6 +245,7 @@ var (
 	knownGeneratedKeys = yamlKeys(reflect.TypeFor[Generated]())
 	knownIntakeKeys    = yamlKeys(reflect.TypeFor[IntakeRule]())
 	knownGatePathKeys  = yamlKeys(reflect.TypeFor[GatePath]())
+	knownHandoffKeys   = yamlKeys(reflect.TypeFor[HandoffLimits]())
 )
 
 // nestedKeys maps a list key to the keys of its items.
@@ -249,6 +263,8 @@ func yamlKeys(t reflect.Type) map[string]bool {
 	return keys
 }
 
+const handoffKey = "handoff"
+
 // unknownKeys names each key that Config does not define, such as a typo of gates.
 func unknownKeys(data []byte) []string {
 	var doc yaml.Node
@@ -261,6 +277,14 @@ func unknownKeys(data []byte) []string {
 		key, val := top[i], top[i+1]
 		if !knownKeys[key.Value] {
 			out = append(out, fmt.Sprintf("%s: line %d: unknown key %q is ignored", FileName, key.Line, key.Value))
+			continue
+		}
+		if key.Value == handoffKey && val.Kind == yaml.MappingNode {
+			for k := 0; k+1 < len(val.Content); k += 2 {
+				if hk := val.Content[k]; !knownHandoffKeys[hk.Value] {
+					out = append(out, fmt.Sprintf("%s: line %d: unknown key %s.%s is ignored", FileName, hk.Line, key.Value, hk.Value))
+				}
+			}
 			continue
 		}
 		nested, ok := nestedKeys()[key.Value]

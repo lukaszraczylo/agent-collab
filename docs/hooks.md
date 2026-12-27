@@ -280,7 +280,7 @@ The warning names the sender session. It says that the brief is not from your us
 
 These limits apply to the sender:
 
-- A session makes a maximum of 6 offers in one hour.
+- By default, a session can make any number of offers. [`handoff.max_offers_per_hour`](#spawn-limits) sets a limit.
 - A session with an open offer for itself cannot send an offer. An accepted offer stays open until the task lands or `collab` releases it.
 
 ### Carry on a task
@@ -439,8 +439,21 @@ If no account can take a task, an offered task goes back to its sender. A task t
 
 ### Spawn limits
 
-- A clone holds at most 2 live spawned sessions. A session that ran out does not count.
-- A clone starts at most 6 spawned sessions in one hour.
+`collab` sets no default limit on the number of sessions or offers. To set a limit, add `handoff` to `.collab.yaml` on the base branch:
+
+```yaml
+handoff:
+  max_spawned: 4
+  max_offers_per_hour: 10
+```
+
+| Key | Limits | Absent or 0 |
+|---|---|---|
+| `max_spawned` | The live spawned sessions of a clone. A session that ran out does not count. | No limit |
+| `max_offers_per_hour` | The offers that one session sends in one hour. | No limit |
+
+These rules always apply:
+
 - A spawned session cannot spawn or hand off.
 - A task moves at most 2 times.
 

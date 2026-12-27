@@ -120,7 +120,11 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 		if old.From != "" && old.From != self.SessionID {
 			next.From, next.FromLabel, next.Socket, sender = old.From, old.FromLabel, old.Socket, old.From
 		}
-		pending, err := d.checkSpawnLimit()
+		cfg, err := loadBaseConfig(ctx, d.Git, t.Worktree, t)
+		if err != nil {
+			return err
+		}
+		pending, err := d.checkSpawnLimit(cfg.Handoff.MaxSpawned)
 		if err != nil {
 			return err
 		}

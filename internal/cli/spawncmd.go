@@ -185,7 +185,7 @@ func (a *app) spawnSession(ctx context.Context, account string) error {
 		return fmt.Errorf("%q cannot be spawned: %w", account, errNoSpawnOptIn)
 	}
 	deps := a.taskDeps(repo.CommonDir)
-	sp, err := task.ReserveSpawn(ctx, deps, self, account)
+	sp, err := task.ReserveSpawn(ctx, deps, a.env.Dir, self, account)
 	if err != nil {
 		return err
 	}

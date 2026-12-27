@@ -119,29 +119,29 @@ func TestSpawnBoundOfferSurvivesAStaleList(t *testing.T) {
 }
 
 func TestSpawnLimit(t *testing.T) {
-	h := newHandoffFixture(t)
+	h := limitedFixture(t, "{max_spawned: 2}")
 	sender, child := h.peer(1, 0), h.child(2)
 	_, first, err := h.spawn(sender, "a")
 	require.NoError(t, err)
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 	require.NoError(t, err)
 
 	_, _, err = h.spawn(sender, "b")
 	require.ErrorIs(t, err, task.ErrSpawnLimit)
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 	require.ErrorIs(t, err, task.ErrSpawnLimit)
 	assert.False(t, exists(h.offerPath("b")))
 
 	h.running(child.Socket)
 	require.True(t, h.bind(t, first.Token, child))
 	h.now = h.now.Add(6 * time.Minute)
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 	require.NoError(t, err, "the unbound record stops counting, the live session still counts")
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 	require.ErrorIs(t, err, task.ErrSpawnLimit)
 
 	h.running()
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 	require.NoError(t, err, "a session that ended frees its place")
 }
 
@@ -154,7 +154,7 @@ func TestSpawnedSessionCannotSpawnOrHandOff(t *testing.T) {
 	require.ErrorIs(t, err, task.ErrSpawned)
 	_, _, err = h.spawn(self, "a")
 	require.ErrorIs(t, err, task.ErrSpawned)
-	_, err = task.ReserveSpawn(context.Background(), h.Deps, self, workAccount)
+	_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, self, workAccount)
 	require.ErrorIs(t, err, task.ErrSpawned)
 	assert.False(t, exists(h.offerPath("a")))
 }
@@ -171,7 +171,7 @@ func TestCancelSpawnReleasesTheTask(t *testing.T) {
 	state, _ := h.owner(t, "a")
 	assert.Equal(t, registry.StateAbandoned, state)
 	for range 2 {
-		_, err = task.ReserveSpawn(context.Background(), h.Deps, sender, workAccount)
+		_, err = task.ReserveSpawn(context.Background(), h.Deps, h.Dir, sender, workAccount)
 		require.NoError(t, err, "a cancelled spawn does not count")
 	}
 }
@@ -199,36 +199,11 @@ func TestAbandonClosesAnUnboundOffer(t *testing.T) {
 }
 
 func (h *handoffFixture) reserve(self peers.Peer) (task.Spawn, error) {
-	return task.ReserveSpawn(context.Background(), h.Deps, self, workAccount)
-}
-
-func TestSpawnHourlyCap(t *testing.T) {
-	h := newHandoffFixture(t)
-	h.running()
-	sender := h.peer(1, 0)
-	_, _, err := h.spawn(sender, "a")
-	require.NoError(t, err)
-	for i := range 5 {
-		h.now = h.now.Add(6 * time.Minute)
-		s, err := h.reserve(sender)
-		require.NoError(t, err, i)
-		require.NoError(t, task.CancelSpawn(context.Background(), h.Deps, s.Token))
-	}
-
-	h.now = h.now.Add(6 * time.Minute)
-	_, err = h.reserve(h.peer(2, 0))
-	require.ErrorIs(t, err, task.ErrRateLimited, "the cap is per clone and counts cancelled spawns")
-	_, _, err = h.spawn(h.peer(2, 0), "b")
-	require.ErrorIs(t, err, task.ErrRateLimited)
-	assert.False(t, exists(h.offerPath("b")))
-
-	h.now = h.now.Add(time.Hour)
-	_, err = h.reserve(sender)
-	require.NoError(t, err)
+	return task.ReserveSpawn(context.Background(), h.Deps, h.Dir, self, workAccount)
 }
 
 func TestSpawnLateBindPastTheLimit(t *testing.T) {
-	h := newHandoffFixture(t)
+	h := limitedFixture(t, "{max_spawned: 2}")
 	sender := h.peer(1, 0)
 	var spawns []task.Spawn
 	for range 2 {
@@ -277,7 +252,7 @@ func TestSpawnedProcess(t *testing.T) {
 }
 
 func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {
-	h := newHandoffFixture(t)
+	h := limitedFixture(t, "{max_spawned: 2}")
 	sender := h.peer(1, 0)
 	dir := filepath.Join(h.Common, "collab", "spawns")
 	require.NoError(t, os.MkdirAll(dir, 0o700))

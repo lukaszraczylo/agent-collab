@@ -30,10 +30,6 @@ const (
 	spawnsDir     = "spawns"
 	maxSpawnSize  = 4 << 10
 	spawnTokenLen = 16
-	maxSpawned    = 2
-	// spawnRate bounds the sessions of a clone that are started in spawnRateSpan.
-	spawnRate     = 6
-	spawnRateSpan = time.Hour
 	// spawnKept is how long an unbound record can still mark a late session as spawned.
 	spawnKept = 24 * time.Hour
 	// spawnLabel names the owner of a task until its new session records itself.
@@ -98,7 +94,11 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 		if err != nil {
 			return err
 		}
-		if err := d.checkSender(self, offers); err != nil {
+		limits, err := d.limits(ctx, dir)
+		if err != nil {
+			return err
+		}
+		if err := d.checkSender(self, offers, limits.MaxOffersPerHour); err != nil {
 			return err
 		}
 		var held registry.Task
@@ -107,7 +107,7 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 				return err
 			}
 		}
-		pending, err := d.checkSpawnLimit()
+		pending, err := d.checkSpawnLimit(limits.MaxSpawned)
 		if err != nil {
 			return err
 		}
@@ -162,13 +162,17 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 }
 
 // ReserveSpawn records a session without a task, which the caller starts on account.
-func ReserveSpawn(ctx context.Context, d Deps, self peers.Peer, account string) (Spawn, error) {
+func ReserveSpawn(ctx context.Context, d Deps, dir string, self peers.Peer, account string) (Spawn, error) {
 	var spawn Spawn
 	err := withLock(ctx, d.Reg, func() error {
 		if self.Spawned {
 			return ErrSpawned
 		}
-		if _, err := d.checkSpawnLimit(); err != nil {
+		limits, err := d.limits(ctx, dir)
+		if err != nil {
+			return err
+		}
+		if _, err := d.checkSpawnLimit(limits.MaxSpawned); err != nil {
 			return err
 		}
 		rec, err := d.newSpawn(account, "")
@@ -349,12 +353,9 @@ func (d Deps) running(socket string) bool {
 	return d.Running(socket)
 }
 
-// checkSpawnLimit applies the hourly cap, counts the spawned sessions that run or can still
-// start, drops the records that are over, and returns the accounts of those not yet bound.
-func (d Deps) checkSpawnLimit() (pending []string, err error) {
-	if err := d.checkSpawnRate(); err != nil {
-		return nil, err
-	}
+// checkSpawnLimit counts the spawned sessions that run or can still start, drops the records
+// that are over, and returns the accounts of those not yet bound. A limit of 0 refuses nothing.
+func (d Deps) checkSpawnLimit(limit int) (pending []string, err error) {
 	tokens, err := d.spawnTokens()
 	if err != nil {
 		return nil, err
@@ -391,32 +392,13 @@ func (d Deps) checkSpawnLimit() (pending []string, err error) {
 			}
 		}
 	}
-	if live >= maxSpawned {
+	if limit > 0 && live >= limit {
 		return nil, fmt.Errorf("%w: %d spawned sessions", ErrSpawnLimit, live)
 	}
 	return pending, nil
 }
 
-// checkSpawnRate counts in the journal, which keeps the spawns that already ended.
-func (d Deps) checkSpawnRate() error {
-	entries, err := d.Reg.Entries()
-	if err != nil {
-		return fmt.Errorf("read journal: %w", err)
-	}
-	since := d.now().Add(-spawnRateSpan)
-	n := 0
-	for _, e := range entries {
-		if e.Event == EventSpawned && e.Time.After(since) {
-			n++
-		}
-	}
-	if n >= spawnRate {
-		return fmt.Errorf("%w: %d spawns in the last %s", ErrRateLimited, n, spawnRateSpan)
-	}
-	return nil
-}
-
-// journalSpawn stamps the entry with d.now, the clock that the spawn cap reads.
+// journalSpawn stamps the entry with d.now.
 func (d Deps) journalSpawn(id string) error {
 	if err := d.Reg.Journal(registry.Entry{Time: d.now(), Event: EventSpawned, Task: id}); err != nil {
 		return fmt.Errorf("journal %s: %w", EventSpawned, err)

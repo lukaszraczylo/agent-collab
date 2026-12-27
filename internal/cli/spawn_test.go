@@ -225,6 +225,7 @@ func TestHandoffSpawnLaunchFailureReleases(t *testing.T) {
 
 func TestSpawnCommand(t *testing.T) {
 	h, f, a, b := spawnSetup(t)
+	h.limit("{max_spawned: 2}")
 
 	h.mustOK(a.run("", "spawn", b.config))
 

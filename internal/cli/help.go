@@ -244,7 +244,7 @@ func commandDocs() map[string]commandDoc {
 				"--permission-mode, --model, --effort, --settings and --add-dir. " +
 				"It refuses a caller that restricts its session, for example with --disallowedTools or --safe-mode, " +
 				"and a command that does not run under the claude process of its session. " +
-				"A spawned session cannot spawn or hand off. A clone holds at most 2 of them and starts at most 6 in an hour. " +
+				"A spawned session cannot spawn or hand off. handoff.max_spawned in .collab.yaml limits the live ones; by default there is no limit. " +
 				"It needs a recorded session and never answers a prompt of the new one.",
 			exits: []exitText{exitOKText, {text: "error, for example no Rex or tmux terminal", code: ExitError}},
 		},
@@ -254,7 +254,7 @@ func commandDocs() map[string]commandDoc {
 				"It keeps the session unless all of these hold: the session still waits since the same moment, it has " +
 				"no open offer and no unfinished or queued task, and the process of its socket is the claude process that started. " +
 				"It also keeps a session without a task that got a prompt. " +
-				"A session that ran out of usage takes no place in the spawn limit. " +
+				"A session that ran out of usage takes no place in handoff.max_spawned. " +
 				"It ends unless an offer to it is open or it still owns a task. " +
 				"A session that a user opened is never ended.",
 			exits: []exitText{exitOKText, {text: "error, for example an unknown session id", code: ExitError}},

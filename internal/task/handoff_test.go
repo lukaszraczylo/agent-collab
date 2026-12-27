@@ -202,7 +202,7 @@ func TestHandoffRefusesOnward(t *testing.T) {
 }
 
 func TestHandoffRateLimit(t *testing.T) {
-	h := newHandoffFixture(t)
+	h := limitedFixture(t, "{max_offers_per_hour: 6}")
 	self, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	for i := range 6 {
 		id := fmt.Sprintf("t%d", i)

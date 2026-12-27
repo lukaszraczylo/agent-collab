@@ -131,6 +131,7 @@ func TestTakeoverKeepsTodaysRelease(t *testing.T) {
 			h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.spawn")
 		}, "rate_limit"},
 		{"spawn limit", func(h *harness, _ *fakeExec, a, _, c session) {
+			h.limit("{max_spawned: 2}")
 			h.mustOK(a.run("", "spawn", c.config))
 			h.mustOK(a.run("", "spawn", c.config))
 		}, "rate_limit"},
@@ -216,6 +217,7 @@ func TestTakeoverKeepsTheOriginalBriefForAccept(t *testing.T) {
 
 func TestASpawnedSessionThatRanOutEndsAndFreesItsPlace(t *testing.T) {
 	h, f, a, b, c := takeoverSetup(t)
+	h.limit("{max_spawned: 2}")
 	b.failWith("billing_error")
 	require.Len(t, f.launches, 1)
 	next := newSessionAt(t, h, "dddd4444", ".claude-one", os.Getppid())
