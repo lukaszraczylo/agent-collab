@@ -76,6 +76,15 @@ Shared exemptions stay exact, which only adds clashes. -/
 def NoClashBy (f : String → String) (shared : List Path) (w hp : Path) : Prop :=
   Allowed w shared ∨ Allowed hp shared ∨ ¬ (CoversBy f w hp ∨ CoversBy f hp w)
 
+/-- `scope.AllowedFold(p, list)` for the fold `f` (lower case). -/
+def AllowedBy (f : String → String) (p : Path) (l : List Path) : Prop := ∃ s ∈ l, CoversBy f s p
+
+/-- `AllowedFold` refuses every path that `Allowed` covers. -/
+theorem allowed_implies_by (f : String → String) {p : Path} {l : List Path} (h : Allowed p l) :
+    AllowedBy f p l :=
+  let ⟨s, hs, hp⟩ := h
+  ⟨s, hs, List.IsPrefix.map f hp⟩
+
 /-- Soundness of the folded clash test: when it reports no clash, every path that both claims
 cover under the fold is shared under the fold. With `f = id` this is `no_clash_disjoint`. -/
 theorem no_clash_disjoint_by (f : String → String) {shared : List Path} {w hp p : Path}

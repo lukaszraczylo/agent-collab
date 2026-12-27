@@ -10,6 +10,17 @@ All results are proved about the models, not about the Go code. Each model names
 - Found: the theorem needs "one path, one spelling". A case-insensitive file system (the macOS default) breaks that hypothesis. `case_fold_breaks_disjointness` shows that `Pkg` and `pkg/x.go` did not clash, but both claims cover `pkg/x.go` on such a file system.
 - Fix: `scope.Clashes` compares lower-cased prefixes. `no_clash_disjoint_by` proves the folded test sound for any per-component fold. `overlap_implies_folded` shows that the fold only adds clashes.
 
+## Open findings (the Go code does not meet these)
+
+Each has a theorem that holds for the current code. A fix must change the theorem and the pin in `lean4/conformance`.
+
+1. The queue hold for protected paths compares bytes (`internal/queue/protected.go`, `holdProtected`). The hook and the amend guard ignore letter case. With `protect: [infra]`, a task that commits `Infra/x.txt` lands without approval (`Policy.queue_hold_misses_case_variant`). Reproduced with a temporary test of `collab land`.
+2. The queue holder test compares bytes (`internal/leftover/leftover.go`, `heldByOther`); the hook does not (`Policy.queue_passes_case_variant`).
+3. The hook refuses a case variant of a shared path that another task's claim covers, with no drift of `shared`, and reports that the shared paths changed (`Policy.fold_refuses_without_drift`). The theorem `allowed_eq_old_without_drift` now needs the hypothesis `spelled`.
+4. The comment rule of the lexer (`internal/hook/shell.go`) hides a command that bash runs: ``echo `true # note`; git worktree add ../x`` and `echo ${v:- #}; git worktree add ../x` (`Shell.backquote_comment_missed`, `Shell.parameter_hash_missed`). Both ran the second command in bash and zsh.
+5. `WorktreeAddDirs` looks for `worktree` in the raw text, so a continuation inside that word passes (`Shell.split_word_missed`).
+6. The lexer keeps no operator (`Shell.operators_are_lost`), so `shellVars.assign` (`internal/hook/shellvars.go`) takes `false && D=/nonrepo` or `(D=/nonrepo)` as an assignment that ran. `git -C "$D" worktree add ../x` is then judged in `/nonrepo`, but bash runs it in the current directory when `D` is unset. `WorktreeAddDirs` returns `["/nonrepo"]` for both.
+
 ## Revert guard (`Collab/Guard.lean`)
 
 - `window_up_closed` and `blame_hit_complete`: a line introduced by a window commit is blamed to a window commit, so the guard flags every removal of such a line.
@@ -28,6 +39,8 @@ Found four commands that bash runs as `git worktree add` but the detector passed
 | ``echo `git worktree add ../x` `` | The backquote stuck to the first word. |
 
 Fix: the lexer drops a backslash-newline and splits at a backquote. After `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` or `xargs`, the command starts at the first `git` word. The theorems `*_detected` prove that the model now detects each command, and `detach_allowed` and `wrapped_other_program_allowed` prove two allowed cases.
+
+Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wrapper) are in the model, with one theorem each. They do not cover findings 4 to 6.
 
 ## Ratchet (`Collab/Ratchet.lean`)
 
@@ -87,8 +100,9 @@ No new model and no new claim. `collab adopt` ends in the same task record that 
 
 - Submit and abandon cannot change a task while `collab land` lands it: `submit` refuses a queued task, and `abandon` refuses a queued task while the land lock is held. So `markLanded` never overrides another submission in practice.
 - The queue fast-forward (`queue.fastForward`): `merge --ff-only` can only move the base to the tested head, and the gates fail a run that leaves tracked files changed. No model was needed beyond reading the code.
+- `prepare` gained `checkMerges` (a rejection) and `holdBlocked` (the task stays queued), both before the gates. `Queue.hold` models a hold, and `hold_keeps_queued` and `step_inv` cover it. The green model omits the checks, so it did not change. The merge tests (`checkMerges`, `requireReplayable`) have no model and no claim.
 - The guard reads the config from the base tip, so a task cannot add its own paths to `generated` to skip the guard.
-- Tree locks (`internal/treelock`) are outside every model. They change only which throwaway trees `collab doctor` reports. The cited functions (`prepare`, `land`, `landOne`, `runGate`, `gatesOrReuse`, `newLines`) did not change, so the models stay accurate.
+- Tree locks (`internal/treelock`) are outside every model. They change only which throwaway trees `collab doctor` reports.
 
 ## Known limits that remain
 

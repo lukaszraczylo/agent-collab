@@ -1,0 +1,45 @@
+// Package conformance pins the Go behaviour that the Lean model in lean4/Collab states.
+package conformance
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/lukaszraczylo/agent-collab/internal/hook"
+	"github.com/lukaszraczylo/agent-collab/internal/scope"
+)
+
+// Lean: Collab.Shell. The cases that pass a command bash runs are open findings in lean4/FINDINGS.md.
+func TestWorktreeAddDetection(t *testing.T) {
+	t.Parallel()
+	for command, detected := range map[string]bool{
+		"git worktree add ../x":                     true,
+		"git worktree \\\nadd ../x":                 true,
+		"env GIT_TRACE=1 git worktree add ../x":     true,
+		"nohup git worktree add ../x":               true,
+		"echo `git worktree add ../x`":              true,
+		"nice -n 5 git worktree add ../x":           true,
+		"if git worktree add ../x; then :; fi":      true,
+		"/usr/bin/git worktree add ../x":            true,
+		"/usr/bin/env git worktree add ../x":        true,
+		"echo a#; git worktree add ../x":            true,
+		"git worktree add --detach ../x":            false,
+		"env git status; nohup echo worktree":       false,
+		"git status # git worktree add ../x":        false,
+		"echo `true # note`; git worktree add ../x": false,
+		"echo ${v:- #}; git worktree add ../x":      false,
+		"git work\\\ntree add ../x":                 false,
+	} {
+		assert.Equal(t, detected, len(hook.WorktreeAddDirs(command, "/repo")) > 0, "%q", command)
+	}
+}
+
+// Lean: Collab.Policy.queue_hold_misses_case_variant, Collab.Scope.allowed_implies_by.
+func TestAllowedLetterCase(t *testing.T) {
+	t.Parallel()
+	protected := []string{"infra"}
+	assert.False(t, scope.Allowed("Infra/x.txt", protected))
+	assert.True(t, scope.AllowedFold("Infra/x.txt", protected))
+	assert.True(t, scope.AllowedFold("infra/x.txt", protected))
+}

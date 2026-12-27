@@ -119,8 +119,8 @@ theorem cleanup_after_moved_branch :
 namespace Queue
 
 /-- The phases of one task in a land run. `landing` is the phase that `collab/landing.json` records
-(`marker.phase` in `internal/queue/current.go`); `rejected` stands for every settlement that does not
-land (rejected, conflict). -/
+(`marker.phase` in `internal/queue/current.go`); `rejected` stands for every settlement that rejects the
+task (rejected, conflict, including `checkMerges` in `internal/queue/rebase.go`). A hold keeps it `queued`. -/
 inductive Phase | active | queued | landing | landed | rejected
   deriving DecidableEq, Repr
 
@@ -133,9 +133,10 @@ structure Sys where
 
 /-- The actions: `submit` and `unsubmit` (`internal/task/unsubmit.go`, `internal/task/submit.go`) come from
 workers, the others from `landOne` in `internal/queue/queue.go`. `timeout` is a gate that ran past
-`gate_timeout` (`runGate` in `internal/queue/verify.go`). -/
+`gate_timeout` (`runGate` in `internal/queue/verify.go`). `hold` is a landing that leaves the task queued
+(`holdBlocked` in `internal/queue/finish.go`, `holdProtected` in `internal/queue/protected.go`). -/
 inductive Act
-  | submit (i : ℕ) | unsubmit (i : ℕ) | begin (i : ℕ) | ff (i : ℕ) | reject (i : ℕ) | timeout (i : ℕ)
+  | submit (i : ℕ) | unsubmit (i : ℕ) | begin (i : ℕ) | ff (i : ℕ) | reject (i : ℕ) | timeout (i : ℕ) | hold (i : ℕ)
 
 /-- Set the phase of one task. -/
 def setPhase (s : Sys) (i : ℕ) (p : Phase) : ℕ → Phase := Function.update s.phase i p
@@ -161,6 +162,9 @@ def step (s : Sys) : Act → Sys
         { phase := setPhase s i .landed, cur := none, base := s.base ++ [i] } else s
   | .reject i => settleRejected s i
   | .timeout i => settleRejected s i
+  | .hold i =>
+      if s.phase i = .landing ∧ s.cur = some i then
+        { s with phase := setPhase s i .queued, cur := none } else s
 
 /-- A run of actions. -/
 def run (s : Sys) (l : List Act) : Sys := l.foldl step s
@@ -217,6 +221,10 @@ theorem step_inv {s : Sys} (h : Inv s) (a : Act) : Inv (step s a) := by
     · exact h
   | timeout i =>
     simp only [step, settleRejected]; split_ifs with hc
+    · exact inv_retag h (by simp [hc.1]) (by simp) _
+    · exact h
+  | hold i =>
+    simp only [step]; split_ifs with hc
     · exact inv_retag h (by simp [hc.1]) (by simp) _
     · exact h
 
@@ -282,6 +290,12 @@ theorem timeout_is_reject (s : Sys) (i : ℕ) : step s (.timeout i) = step s (.r
 theorem timeout_keeps_base (s : Sys) (i : ℕ) : (step s (.timeout i)).base = s.base := by
   simp only [step, settleRejected]
   split_ifs <;> rfl
+
+/-- A hold keeps the task queued, never moves the base and frees the lock, so the run goes on. -/
+theorem hold_keeps_queued (s : Sys) (i : ℕ) (h : s.phase i = .landing ∧ s.cur = some i) :
+    (step s (.hold i)).base = s.base ∧ (step s (.hold i)).phase i = .queued ∧
+      (step s (.hold i)).cur = none := by
+  simp [step, h, setPhase]
 
 /-- Landing one task: `begin` then `ff`. -/
 def landOne (s : Sys) (i : ℕ) : Sys := step (step s (.begin i)) (.ff i)
