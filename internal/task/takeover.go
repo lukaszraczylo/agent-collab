@@ -31,6 +31,13 @@ const (
 // ErrMoved means a task was moved as often as it can be.
 var ErrMoved = errors.New("the task moved too often")
 
+// move is what a task and its offer held before MoveTask.
+type move struct {
+	prev   Offer
+	before registry.Task
+	stored bool // the task had an offer
+}
+
 // Held returns the ids of the unfinished tasks that the session of self holds.
 func Held(d Deps, self peers.Peer) ([]string, error) {
 	tasks, err := d.Reg.List()
@@ -149,13 +156,24 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 		if err != nil {
 			return errors.Join(err, d.restoreOffer(id, prev, stored), d.Reg.Put(before), d.removeSpawn(rec.Token))
 		}
-		offer, spawn = next, Spawn{Token: rec.Token, Account: account}
+		offer, spawn = next, Spawn{Token: rec.Token, Account: account, moved: &move{before: before, prev: prev, stored: stored}}
 		return nil
 	})
 	if err != nil {
 		return Offer{}, Spawn{}, err
 	}
 	return offer, spawn, nil
+}
+
+// HoldsByOffer reports whether self holds task id as the receiver of an open offer, so that
+// the offer closes and the task goes back when the session cannot continue.
+func HoldsByOffer(d Deps, id string, self peers.Peer) (bool, error) {
+	t, err := d.Reg.Get(id)
+	if err != nil {
+		return false, err
+	}
+	o, held, err := d.holding(t, self)
+	return held && o.Open(), err
 }
 
 // restoreOffer puts back the offer file of task id as it was before a move that failed.

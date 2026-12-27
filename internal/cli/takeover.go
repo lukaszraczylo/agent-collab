@@ -81,17 +81,27 @@ func (a *app) takeover(ctx context.Context, s peerSession) (launch func(context.
 		task    string
 		spawn   task.Spawn
 	}
+	const (
+		stays    = "stays with this session"
+		goesBack = "goes back to its sender"
+	)
 	var moves []move
 	failed := []error{heldErr}
 	for _, id := range held {
-		offer, next, err := task.MoveTask(ctx, deps, id, self, brief, pick)
+		// Read before the move, which replaces the offer.
+		offered, err := task.HoldsByOffer(deps, id, self)
 		if err != nil {
-			failed = append(failed, fmt.Errorf("task %q stays with this session: %w", id, err))
+			failed = append(failed, fmt.Errorf("task %q: %w", id, err))
 			continue
 		}
-		outcome := "was released"
-		if offer.Previous != "" {
-			outcome = "went back to its sender"
+		outcome := stays
+		if offered {
+			outcome = goesBack
+		}
+		offer, next, err := task.MoveTask(ctx, deps, id, self, brief, pick)
+		if err != nil {
+			failed = append(failed, fmt.Errorf("task %q %s: %w", id, outcome, err))
+			continue
 		}
 		moves = append(moves, move{task: offer.Task, spawn: next, outcome: outcome})
 	}
@@ -99,7 +109,13 @@ func (a *app) takeover(ctx context.Context, s peerSession) (launch func(context.
 		var failed []error
 		for _, m := range moves {
 			if err := sp.open(ctx, deps, m.spawn, fmt.Sprintf(spawnPrompt, m.task)); err != nil {
-				failed = append(failed, fmt.Errorf("task %q %s and its worktree kept: %w", m.task, m.outcome, err))
+				failed = append(failed, fmt.Errorf("task %q %s and its worktree is kept: %w", m.task, m.outcome, err))
+			}
+		}
+		if len(failed) > 0 {
+			// The offers that came back to this session close now.
+			if _, err := a.reapOffers(ctx, s.repo.CommonDir); err != nil {
+				failed = append(failed, err)
 			}
 		}
 		return errors.Join(failed...)

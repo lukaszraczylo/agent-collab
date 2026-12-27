@@ -1,6 +1,9 @@
 package cli_test
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -8,6 +11,44 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/cli"
 )
+
+func TestTakeoverLaunchFailureKeepsAnOwnedTask(t *testing.T) {
+	h, f, _, b, _ := takeoverSetup(t)
+	h.mustOK(h.base("abandon", "one"))
+	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
+	f.err = errors.New("pane boom")
+
+	r := b.failWith("rate_limit")
+
+	assert.Contains(t, r.err, "pane boom")
+	assert.Contains(t, r.err, "stays with this session")
+	status := h.base("status").out
+	assert.Contains(t, status, "two")
+	assert.Contains(t, status, b.peer().Label)
+	assert.NoFileExists(t, h.offerFile("two"))
+	assert.NotContains(t, b.write(filepath.Join(h.worktree("two"), "pkg", "two", "f.txt")), "deny")
+}
+
+// The move limit refuses the move, and the receiver cannot keep the task.
+func TestFailedMoveDoesNotSayThatAReceiverKeepsTheTask(t *testing.T) {
+	h, f, a, b, c := takeoverSetup(t)
+	b.failWith("rate_limit")
+	next := newSessionAt(t, h, "dddd4444", ".claude-one", os.Getppid())
+	next.config = a.config
+	next.startSpawned(f.launches[0])
+	h.mustOK(next.run("", "handoff", "accept", "one"))
+	next.failWith("account_on_hold")
+	third := newSessionAt(t, h, "eeee5555", ".claude-three", os.Getpid())
+	third.config = c.config
+	third.startSpawned(f.launches[1])
+	h.mustOK(third.run("", "handoff", "accept", "one"))
+
+	r := third.failWith("rate_limit")
+
+	assert.Contains(t, r.err, "moved too often")
+	assert.NotContains(t, r.err, "stays with this session")
+	assert.Contains(t, r.err, "goes back to its sender")
+}
 
 func TestASpawnedSessionStaysWhileItsTaskIsQueued(t *testing.T) {
 	h, f, _, b := spawnedReceiver(t)

@@ -52,6 +52,7 @@ var spawnTokenRe = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // Spawn is a session that the caller must start now.
 type Spawn struct {
+	moved   *move // set by MoveTask
 	Token   string
 	Account string
 }
@@ -270,6 +271,39 @@ func CancelSpawn(ctx context.Context, d Deps, token string) error {
 			}
 		}
 		return d.removeSpawn(token)
+	})
+}
+
+// AbortSpawn is CancelSpawn for a session that did not start. A moved task goes back to
+// where it was, with the session that held it.
+func AbortSpawn(ctx context.Context, d Deps, sp Spawn) error {
+	if sp.moved == nil {
+		return CancelSpawn(ctx, d, sp.Token)
+	}
+	return withLock(ctx, d.Reg, func() error {
+		m := sp.moved
+		o, err := d.readOffer(m.before.ID)
+		if err != nil {
+			return err
+		}
+		// A session that bound the offer did start.
+		if o.Spawn != sp.Token || o.To != "" || !o.Open() {
+			return d.removeSpawn(sp.Token)
+		}
+		t, err := d.Reg.Get(o.Task)
+		if err != nil {
+			return err
+		}
+		if t.State.Live() && t.Owner == o.ToLabel {
+			t.Owner, t.Socket = m.before.Owner, m.before.Socket
+			if err := d.Reg.Put(t); err != nil {
+				return fmt.Errorf("store task %q: %w", t.ID, err)
+			}
+			if err := d.restoreOffer(t.ID, m.prev, m.stored); err != nil {
+				return err
+			}
+		}
+		return d.removeSpawn(sp.Token)
 	})
 }
 

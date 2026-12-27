@@ -63,7 +63,8 @@ func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spaw
 	return s, err
 }
 
-// open starts the session of sp. A failure drops the spawn and releases its task.
+// open starts the session of sp. A failure drops the spawn; a new offer releases its task, a
+// moved task goes back.
 func (s spawner) open(ctx context.Context, deps task.Deps, sp task.Spawn, prompt string) error {
 	argv, err := spawn.Command(spawn.Session{
 		ConfigDir: sp.Account, Home: s.home, Token: sp.Token, Flags: s.flags, Prompt: prompt,
@@ -72,7 +73,7 @@ func (s spawner) open(ctx context.Context, deps task.Deps, sp task.Spawn, prompt
 		err = s.launcher.Launch(ctx, s.dir, argv)
 	}
 	if err != nil {
-		return errors.Join(err, task.CancelSpawn(context.WithoutCancel(ctx), deps, sp.Token))
+		return errors.Join(err, task.AbortSpawn(context.WithoutCancel(ctx), deps, sp))
 	}
 	return nil
 }
