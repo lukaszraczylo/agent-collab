@@ -187,10 +187,10 @@ The [`PreToolUse` install locations](#install) also apply to the session hooks. 
 
 | Event | Command | Effect |
 |---|---|---|
-| `SessionStart` | `collab hook session-start` | Records the session as idle, clears its `unavailable` mark, and prints the peer text. |
+| `SessionStart` | `collab hook session-start` | Records the session as idle, clears its `unavailable` mark, and prints the peer text. Binds a [spawned session](#session-spawn) to its offer. |
 | `UserPromptSubmit` | `collab hook prompt` | Records the session as busy. Prints the peer text only when it changed. |
-| `Stop` | `collab hook stop` | Clears the `unavailable` mark. Marks the session idle when no background task runs. |
-| `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed`, `account_on_hold` and `oauth_org_not_allowed`. |
+| `Stop` | `collab hook stop` | Clears the `unavailable` mark. Marks the session idle when no background task runs. Starts the [retire](#when-does-a-spawned-session-close) of a finished spawned session. |
+| `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed`, `account_on_hold` and `oauth_org_not_allowed`. With the spawn opt-in, [moves unfinished tasks](#what-happens-when-an-account-runs-out) to another account. |
 | `SessionEnd` | `collab hook session-end` | Removes the record. |
 
 `session-start` and `prompt` record only a session that has a messaging socket, in `CLAUDE_CODE_MESSAGING_SOCKET`.
@@ -249,7 +249,7 @@ The brief holds 1 to 8000 bytes of UTF-8. `--scope` can occur more than one time
 
 The sender must start its own task before it edits files. The guard hooks deny edits in the base checkout while a task is live.
 
-`handoff` chooses the eligible session that is idle longest. If no session is eligible, it exits 1. Then do the work in your own session.
+`handoff` chooses the eligible session that is idle longest. If no session is eligible, it can [open a new session](#session-spawn). Without the spawn opt-in, it exits 1. Then do the work in your own session.
 
 `accept` works only for the receiver, and only in the 5 minutes after the offer. `decline` also works after `accept`. It fails when the task is queued or not live. `decline` needs no opt-in, only a recorded session.
 
@@ -303,7 +303,7 @@ A release sets the task to `abandoned`. It never removes the worktree, the branc
 
 `collab handoff`, `collab status` and the hooks `session-start`, `prompt` and `stop` release expired and lost offers. There is no timer, so the task stays claimed until one of these runs. If `collab` cannot read the session list, it releases nothing.
 
-The states `busy` and `away` do not release a task. A usage limit never starts a handoff, and lost work never goes to a third session.
+The states `busy` and `away` do not release a task. Without the [spawn opt-in](#opt-in-to-spawn), a usage limit never starts a handoff. With it, `collab` can [move the task](#what-happens-when-an-account-runs-out).
 
 A queued task stays queued, and its offer stays open. If the task later returns from the queue, `collab` can release it. An offer closes as `done` with no release when its task lands or gets another owner. It also closes as `done` when the receiver abandons its own task.
 
@@ -333,6 +333,79 @@ The branch `agent/<id>` and the worktree stay, so a new offer or a new task need
 - **Records and offers are not a security boundary.** A process that runs as you can forge a session record or an offer file.
 - **The brief crosses accounts.** The receiver can use a different account.
 - **Only Claude Code takes part.** Other tools have no session record.
+
+## Session spawn
+
+`collab` can open a new session for another account when no peer is idle. The new session closes when its work ends. Spawn is a third opt-in, and it is off by default.
+
+**Caution:** `collab` copies `--dangerously-skip-permissions` to the new session, so that session then runs tools without permission prompts.
+
+### Opt in to spawn
+
+1. Complete the [handoff opt-in](#opt-in-to-handoff) for each account.
+2. In the clone, add the configuration directory of each account to `collab.spawn`:
+
+   ```sh
+   git config --add collab.spawn "$HOME/.claude"
+   git config --add collab.spawn "$HOME/.claude-two"
+   ```
+
+The calling account and the new account must both be in `collab.peers`, `collab.handoff` and `collab.spawn`. The calling session must run in tmux or in a Rex terminal.
+
+### How does a session start?
+
+`collab handoff` opens a new session when no peer is eligible. It prefers an account with no live session that is not the account of the caller. `collab spawn <config dir>` opens one session of an account without a task.
+
+The new session starts in the main checkout, in a new pane that does not take the focus. Its first prompt is `Run: collab handoff accept <id>`. The brief is not on the command line. If the session does not accept in 5 minutes, the offer expires.
+
+`collab` never answers a trust dialog or a permission prompt. Accept the trust dialog for the folder in each account before you use spawn.
+
+### What does the new session get?
+
+The new session gets these flags of the calling session:
+
+- `--dangerously-skip-permissions`
+- `--allow-dangerously-skip-permissions`
+- `--permission-mode`
+- `--model`
+- `--effort`
+- `--settings`
+- `--add-dir`
+
+It gets no prompt, `--resume`, `--continue`, `-p` or `--session-id`. It does not get the messaging variables or the credential variables of the calling session.
+
+`collab` reads the flags from `ps`, which splits them at spaces. It refuses to spawn when it cannot copy them safely, for example a path with a space. It also refuses a caller that restricts its session, for example with `--disallowedTools` or `--safe-mode`.
+
+### When does a spawned session close?
+
+After a turn with no background task and no scheduled wakeup, `collab` waits 120 seconds. Then it sends one `SIGTERM` to the session. It does this only if all these conditions are true:
+
+- `collab` started the session.
+- The session still waits since the same moment. A prompt or a peer message cancels the close.
+- No offer to it or from it is open, and it owns no unfinished task. A queued task is finished for this rule.
+- A session that had no task got no prompt after its first turn.
+- The process is still the `claude` process that started.
+
+`collab` never ends a session that you opened.
+
+### What happens when an account runs out?
+
+The stop failures `rate_limit`, `billing_error`, `authentication_failed` and `account_on_hold` move the unfinished tasks of a session. The task keeps its worktree, its branch and its uncommitted files. A new session on another account continues it.
+
+The tasks that move are the offers that the session accepted and the tasks that it owns. A task from `collab start` without `--owner` and without `$COLLAB_OWNER` is owned by its session.
+
+`collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`.
+
+The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
+
+If no account can take a task, an offered task goes back to its sender. A task that the session started itself stays with it.
+
+### Spawn limits
+
+- A clone holds at most 2 live spawned sessions. A session that ran out does not count.
+- A clone starts at most 6 spawned sessions in one hour.
+- A spawned session cannot spawn or hand off.
+- A task moves at most 2 times.
 
 ## Git hooks
 
@@ -509,6 +582,8 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 | Claude Code hook entries | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
 | `collab.peers` | Git config of the clone | You |
 | `collab.handoff` | Git config of the clone | You |
+| `collab.spawn` | Git config of the clone | You |
+| Spawn records | `<git common dir>/collab/spawns/` | `collab handoff`, `collab spawn` and the session hooks |
 | Session records | `<git common dir>/collab/peers/` | The session hooks and `collab peers away\|back`. `collab peers`, `collab handoff` and `collab status` delete the records of ended sessions. |
 | Handoff offers | `<git common dir>/collab/offers/` | `collab handoff`, and each command or hook that releases an offer |
 | `pre-commit`, `pre-merge-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
@@ -526,7 +601,7 @@ Reverse each line of the table, in this order:
 
 1. Finish or release every task. For each live task run `collab abandon <id>`.
 2. Remove each task worktree and branch. `collab doctor` prints the exact command for each one.
-3. Remove the Claude Code entries from `settings.json`. If you set `collab.peers`, run `git config --unset-all collab.peers`. If you set `collab.handoff`, run `git config --unset-all collab.handoff`.
+3. Remove the Claude Code entries from `settings.json`. If you set `collab.peers`, run `git config --unset-all collab.peers`. If you set `collab.handoff`, run `git config --unset-all collab.handoff`. If you set `collab.spawn`, run `git config --unset-all collab.spawn`.
 4. Delete `pre-commit`, `pre-merge-commit` and `post-commit` from the hooks directory.
 5. For a global install, run `git config --global --unset core.hooksPath`.
 6. Delete the state of a repository:

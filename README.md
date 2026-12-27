@@ -189,6 +189,7 @@ Claude Code sessions in one clone can work together, also when each session uses
 | Messages | Sessions send messages with `SendMessage`, a Claude Code tool. `collab` stores and sends no message. |
 | Claims | Each session sees the paths that live tasks hold. |
 | Handoff | A session offers an independent part of its work to an idle session. This part needs a second opt-in. |
+| Spawn | `collab` opens a session when no peer is idle, and moves work when an account runs out. This part needs a third opt-in. |
 
 The session hooks put a handoff rule into the context of the session. The model then decides whether to run `collab handoff`.
 
@@ -259,6 +260,17 @@ Then run `collab land` from the base checkout.
 If you run `collab abandon` on a handed-off task, send the printed stop message to the receiver.
 
 Run `away`, `back` and `handoff` inside a session. [Session handoff](docs/hooks.md#session-handoff) describes the time limits, the states and the release of a task.
+
+### Open sessions automatically
+
+Add each account to `collab.spawn` to let `collab` open sessions in tmux or Rex:
+
+```sh
+git config --add collab.spawn "$HOME/.claude"
+git config --add collab.spawn "$HOME/.claude-two"
+```
+
+A new session copies `--dangerously-skip-permissions` from its caller, so it then runs tools without permission prompts. A spawned session closes 120 seconds after its work ends. [Session spawn](docs/hooks.md#session-spawn) lists what is copied, the close rules and the limits.
 
 ### Turn it off
 
@@ -697,7 +709,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 
 | Command | Purpose |
 |---|---|
-| `start <id> --scope <prefix>... [--owner <name>] [--allow-protected]` | Claim a scope and create the worktree. The owner defaults to `$COLLAB_OWNER`, then `$USER`. `--allow-protected` approves changes to [protected paths](#protected-paths). |
+| `start <id> --scope <prefix>... [--owner <name>] [--allow-protected]` | Claim a scope and create the worktree. The owner defaults to `$COLLAB_OWNER`, then the label of a recorded session, then `$USER`. `--allow-protected` approves changes to [protected paths](#protected-paths). |
 | `adopt <id> --branch <ref> --scope <prefix>... [--owner <name>] [--fetch <remote>] [--propose]` | Register a branch made outside `start` as a task. It prints the worktree path. `--fetch` fetches `--branch` from a remote first. `--propose`, or `--scope propose`, prints a candidate scope and adopts nothing. See [Adopt a branch](#adopt-a-branch) and [Separate clones](#separate-clones). |
 | `intake [--remote <name>] [--pattern <glob>] [--adopt] [--owner <name>]` | List remote branches with a proposed scope and clashes. `--adopt` adopts the branches that an `intake` rule covers. The default remote is `origin`. See [Separate clones](#separate-clones). |
 | `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. With `require_green`, it needs a green record. A path outside the scope is refused with the command that fixes it, `collab scope add <id> <prefix>`, or a revert of the path. |
@@ -716,6 +728,8 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
 | `peers [away\|back]` | List the sessions of the repository and their states. `away` and `back` stop and allow handoffs to the calling session. See [Session states](docs/hooks.md#session-states). |
 | `handoff <id> --scope <prefix> --brief <file\|->` | Create a task and offer it to an idle session. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](docs/hooks.md#session-handoff). |
+| `spawn <config dir>` | Open a session of another account in a new pane. See [Session spawn](docs/hooks.md#session-spawn). |
+| `retire --session <id>` | End a finished spawned session. The stop hook starts it. |
 | `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
 | `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [docs/hooks.md](docs/hooks.md). |
 | `hook session-start\|prompt\|stop\|session-end\|stop-failure` | Claude Code session hooks. They keep the session record and list the other sessions. They never deny. See [Session peers](docs/hooks.md#session-peers). |
@@ -983,6 +997,7 @@ State lives under `<git common dir>/collab/`. Every worktree of the clone shares
 
 - `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
 - `peers/<session id>.json` holds one record per Claude Code session that uses [session peers](docs/hooks.md#session-peers).
+- `spawns/<token>.json` follows one [spawned session](docs/hooks.md#session-spawn).
 - `offers/<task id>.json` holds one [handoff](docs/hooks.md#session-handoff) offer, with its brief. The file mode is 0600.
 - `journal.jsonl` holds one JSON line per event. Each line has the keys `time`, `event`, `task`, `v` (the format version) and `fields`. See [Journal events and fields](#journal-events-and-fields).
 - `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
@@ -1047,6 +1062,10 @@ Every value in `fields` is a string. Durations are seconds with one decimal plac
 | `abandoned` | `abandon`, and a handoff release | none |
 | `handoff-withdrawn` | `abandon` of a handed-off task by another caller | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `handoff-offered`, `handoff-accepted` | `handoff`, `handoff accept` | `from`, `from_session`, `to`, `to_session`, `scope` |
+| `spawned` | `handoff` and `spawn` when they open a session, and each takeover | none |
+| `spawn-bound` | The `session-start` hook of a spawned session | `from`, `from_session`, `to`, `to_session`, `scope` |
+| `task-moved` | The `stop-failure` hook | `from`, `from_session`, `to`, `to_session`, `scope` |
+| `account-failed` | The `stop-failure` hook | `account` |
 | `handoff-declined`, `handoff-expired`, `handoff-lost` | `handoff decline`, and each command or hook that releases an offer | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `verified` | `verify` | `head`, `base_tip`, `phase` |
 | `landing-started` | `land` | `sha` |

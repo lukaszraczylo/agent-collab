@@ -25,6 +25,7 @@ This page is for people who change `collab`. For the commands and the config, re
 | `radar` | Finds conflicts between live task branches and the base before landing. |
 | `registry` | Stores task records and the journal that all worktrees of a clone share. |
 | `scope` | Holds the path-prefix arithmetic behind task scopes. |
+| `spawn` | Copies the caller flags and opens a new session in a terminal pane. |
 | `task` | Runs the worker side of a task: start, submit, abandon, sync, adopt, intake, retry and handoff. |
 | `testrepo` | Builds hermetic git fixture repositories for tests. |
 | `treelock` | Marks a throwaway worktree as in use by a running `collab` process. |
@@ -100,6 +101,12 @@ All offer operations run under the registry lock (`internal/task/handoff.go`). N
 `Reap` treats a session that is not in the live list as gone. Thus a caller that cannot read the list must not call it.
 
 `peers` cannot import `task`, so `internal/cli` passes the offer state to `peers.Render` as ids and states. [Session handoff](hooks.md#session-handoff) has the rules for users.
+
+## Session spawn
+
+A spawn record (`spawns/<token>.json`) follows one session that `collab` starts (`internal/task/spawns.go`). The token reaches the session in `COLLAB_SPAWN`. The `session-start` hook binds the record and its offer to the first matching session.
+
+`internal/spawn` copies the caller flags, picks the account and opens the pane with an argv, without a shell. `internal/task/retire.go` decides when a spawned session is finished, and `collab retire` ends it. `internal/task/takeover.go` moves the tasks of a failed session. [Session spawn](hooks.md#session-spawn) has the rules for users.
 
 ## Glossary
 
