@@ -1,0 +1,200 @@
+package task
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+const (
+	offersDir     = "offers"
+	offerSuffix   = ".json"
+	offerTmp      = ".tmp-*"
+	offerDirMode  = 0o700
+	offerFileMode = 0o600
+	maxBrief      = 8000
+	// maxOfferSize leaves room for a brief in which JSON escapes every byte.
+	maxOfferSize = 64 << 10
+)
+
+// ErrBadOffer means an offer file does not hold a valid offer for the task it is named after.
+var ErrBadOffer = errors.New("invalid offer file")
+
+// OfferState is the lifecycle stage of an offer.
+type OfferState string
+
+// Offer states. An offered or accepted offer is open.
+const (
+	OfferOffered  OfferState = "offered"
+	OfferAccepted OfferState = "accepted"
+	OfferDeclined OfferState = "declined"
+	OfferExpired  OfferState = "expired"
+	OfferLost     OfferState = "lost"
+	OfferDone     OfferState = "done"
+)
+
+// Offer hands one task from a session to another.
+type Offer struct {
+	CreatedAt  time.Time  `json:"created_at"`
+	AcceptedAt time.Time  `json:"accepted_at,omitzero"`
+	ClosedAt   time.Time  `json:"closed_at,omitzero"` // zero while the offer is open
+	Task       string     `json:"task"`
+	From       string     `json:"from"` // sender session id
+	FromLabel  string     `json:"from_label"`
+	To         string     `json:"to"` // receiver session id
+	ToLabel    string     `json:"to_label"`
+	Brief      string     `json:"brief"`
+	Socket     string     `json:"socket"` // sender socket, where the receiver reports back
+	State      OfferState `json:"state"`
+}
+
+func (o Offer) open() bool { return o.State == OfferOffered || o.State == OfferAccepted }
+
+// valid applies the peer record character sets, because offer fields reach other sessions.
+// The error never quotes the file content.
+func (o Offer) valid() error {
+	switch o.State {
+	case OfferOffered, OfferAccepted, OfferDeclined, OfferExpired, OfferLost, OfferDone:
+	default:
+		return errors.New("unknown state")
+	}
+	for _, p := range []peers.Peer{
+		{SessionID: o.From, Label: o.FromLabel, Socket: o.Socket},
+		{SessionID: o.To, Label: o.ToLabel, Socket: o.Socket},
+	} {
+		if p.Valid() != nil {
+			return errors.New("invalid session, label or socket")
+		}
+	}
+	if len(o.Brief) == 0 || len(o.Brief) > maxBrief {
+		return errors.New("invalid brief length")
+	}
+	return nil
+}
+
+// Offers returns every valid offer sorted by task id. It skips invalid files and returns
+// them as an ErrBadOffer error beside the valid offers.
+func Offers(d Deps) ([]Offer, error) {
+	offers, bad, err := d.scanOffers()
+	if err != nil {
+		return nil, err
+	}
+	return offers, bad
+}
+
+func (d Deps) offersPath() (string, error) {
+	if d.CommonDir == "" {
+		return "", errors.New("offers need the git common directory")
+	}
+	return filepath.Join(d.CommonDir, collabDirName, offersDir), nil
+}
+
+// scanOffers returns the valid offers, the joined errors of the skipped files, and a listing error.
+func (d Deps) scanOffers() (offers []Offer, bad, err error) {
+	dir, err := d.offersPath()
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("list %s: %w", dir, err)
+	}
+	var skipped []error
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), offerSuffix)
+		if !ok || strings.HasPrefix(id, ".") {
+			continue
+		}
+		o, err := d.readOffer(id)
+		if err != nil {
+			skipped = append(skipped, err)
+			continue
+		}
+		offers = append(offers, o)
+	}
+	return offers, errors.Join(skipped...), nil
+}
+
+// readOffer returns the offer of a task, or registry.ErrNotFound when the task has none.
+func (d Deps) readOffer(id string) (Offer, error) {
+	dir, err := d.offersPath()
+	if err != nil {
+		return Offer{}, err
+	}
+	path := filepath.Join(dir, id+offerSuffix)
+	bad := func(why string) (Offer, error) {
+		return Offer{}, fmt.Errorf("%w: %q: %s", ErrBadOffer, path, why)
+	}
+	if registry.ValidID(id) != nil {
+		return bad("the name is not a task id")
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Offer{}, fmt.Errorf("offer for task %q: %w", id, registry.ErrNotFound)
+	}
+	if err != nil {
+		return Offer{}, fmt.Errorf("read offer: %w", err)
+	}
+	// Opening a FIFO blocks, and a symlink can point anywhere.
+	if !info.Mode().IsRegular() || info.Size() > maxOfferSize {
+		return bad("not a regular file of a valid size")
+	}
+	data, err := os.ReadFile(path) // #nosec G304 -- ValidID admits no path separator
+	if err != nil {
+		return bad("cannot be read")
+	}
+	var o Offer
+	if json.Unmarshal(data, &o) != nil {
+		return bad("does not parse")
+	}
+	if o.Task != id {
+		return bad("names another task")
+	}
+	if err := o.valid(); err != nil {
+		return bad(err.Error())
+	}
+	return o, nil
+}
+
+// writeOffer replaces the offer file of o.Task atomically.
+func (d Deps) writeOffer(o Offer) (err error) {
+	dir, err := d.offersPath()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(o)
+	if err != nil {
+		return fmt.Errorf("encode offer %q: %w", o.Task, err)
+	}
+	if err = os.MkdirAll(dir, offerDirMode); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, offerTmp)
+	if err != nil {
+		return fmt.Errorf("create temp in %s: %w", dir, err)
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmp.Name()))
+		}
+	}()
+	_, werr := tmp.Write(data)
+	if cerr := errors.Join(werr, tmp.Chmod(offerFileMode), tmp.Sync(), tmp.Close()); cerr != nil {
+		return fmt.Errorf("write %s: %w", tmp.Name(), cerr)
+	}
+	if err = os.Rename(tmp.Name(), filepath.Join(dir, o.Task+offerSuffix)); err != nil {
+		return fmt.Errorf("publish offer %q: %w", o.Task, err)
+	}
+	return nil
+}

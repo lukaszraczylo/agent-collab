@@ -69,6 +69,8 @@ type Deps struct {
 	Reg registry.Registry
 	// Now supplies QueuedAt; nil means time.Now.
 	Now func() time.Time
+	// CommonDir is the git common directory; only the offer operations need it.
+	CommonDir string
 }
 
 func (d Deps) now() time.Time {

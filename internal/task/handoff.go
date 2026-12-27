@@ -1,0 +1,359 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+// Journal events of an offer.
+const (
+	EventHandoffOffered  = "handoff-offered"
+	EventHandoffAccepted = "handoff-accepted"
+	EventHandoffDeclined = "handoff-declined"
+	EventHandoffExpired  = "handoff-expired"
+	EventHandoffLost     = "handoff-lost"
+)
+
+const (
+	fieldFrom        = "from"
+	fieldFromSession = "from_session"
+	fieldTo          = "to"
+	fieldToSession   = "to_session"
+
+	acceptWindow  = 5 * time.Minute
+	offerRate     = 6
+	offerRateSpan = time.Hour
+)
+
+// Handoff errors; callers match them with errors.Is.
+var (
+	ErrNoPeer      = errors.New("no peer can take a handoff")
+	ErrNotYours    = errors.New("the offer is for another session")
+	ErrExpired     = errors.New("the offer expired")
+	ErrOnward      = errors.New("this session works on a handoff and cannot hand work on")
+	ErrRateLimited = errors.New("handoff limit reached")
+)
+
+// HandoffInput is the task that a session offers to a peer.
+type HandoffInput struct {
+	ID    string
+	Brief string
+	Scope []string
+}
+
+// Handoff creates a task for the longest idle eligible peer and offers it. The task
+// reserves its scope until the receiver declines or the offer is reaped.
+func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peers.Peer, live []peers.Peer) (Offer, registry.Task, error) {
+	want, err := checkHandoff(in, self)
+	if err != nil {
+		return Offer{}, registry.Task{}, err
+	}
+	repo, err := gitx.Discover(ctx, d.Git, dir)
+	if err != nil {
+		return Offer{}, registry.Task{}, fmt.Errorf("locate clone: %w", err)
+	}
+	var (
+		offer Offer
+		out   registry.Task
+	)
+	err = withLock(ctx, d.Reg, func() error {
+		// Reap reports invalid offer files; they do not block a handoff.
+		if _, _, err := d.reapLocked(live); err != nil {
+			return err
+		}
+		to, err := d.pickReceiver(self, live)
+		if err != nil {
+			return err
+		}
+		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: to.Label, Scope: want}, want)
+		if err != nil {
+			return err
+		}
+		offer = Offer{
+			CreatedAt: d.now(), Task: in.ID, From: self.SessionID, FromLabel: self.Label,
+			To: to.SessionID, ToLabel: to.Label, Brief: in.Brief, Socket: self.Socket, State: OfferOffered,
+		}
+		err = d.writeOffer(offer)
+		if err == nil {
+			err = d.journalOffer(EventHandoffOffered, offer, out.Scope)
+		}
+		if err != nil {
+			return errors.Join(err, d.release(offer))
+		}
+		return nil
+	})
+	if err != nil {
+		return Offer{}, registry.Task{}, err
+	}
+	return offer, out, nil
+}
+
+func checkHandoff(in HandoffInput, self peers.Peer) ([]string, error) {
+	if err := registry.ValidID(in.ID); err != nil {
+		return nil, err
+	}
+	if len(in.Brief) == 0 || len(in.Brief) > maxBrief || !utf8.ValidString(in.Brief) {
+		return nil, fmt.Errorf("a brief needs 1 to %d bytes of UTF-8, got %d bytes", maxBrief, len(in.Brief))
+	}
+	if err := self.Valid(); err != nil {
+		return nil, err
+	}
+	return normalizeScope(in.Scope)
+}
+
+// pickReceiver applies the sender limits and returns the longest idle peer without an open offer.
+func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, error) {
+	offers, _, err := d.scanOffers()
+	if err != nil {
+		return peers.Peer{}, err
+	}
+	busy := map[string]bool{}
+	for _, o := range offers {
+		if o.open() {
+			busy[o.To] = true
+		}
+	}
+	if busy[self.SessionID] {
+		return peers.Peer{}, ErrOnward
+	}
+	if err := d.checkRate(self.SessionID); err != nil {
+		return peers.Peer{}, err
+	}
+	var best peers.Peer
+	now := d.now()
+	for _, p := range live {
+		if p.SessionID == self.SessionID || busy[p.SessionID] || !p.Eligible(now) || p.Valid() != nil {
+			continue
+		}
+		if best.SessionID == "" || p.IdleSince.Before(best.IdleSince) {
+			best = p
+		}
+	}
+	if best.SessionID == "" {
+		return peers.Peer{}, ErrNoPeer
+	}
+	return best, nil
+}
+
+// checkRate counts in the journal, because a reused task id overwrites its offer file.
+func (d Deps) checkRate(session string) error {
+	entries, err := d.Reg.Entries()
+	if err != nil {
+		return fmt.Errorf("read journal: %w", err)
+	}
+	since := d.now().Add(-offerRateSpan)
+	n := 0
+	for _, e := range entries {
+		if e.Event == EventHandoffOffered && e.Fields[fieldFromSession] == session && e.Time.After(since) {
+			n++
+		}
+	}
+	if n >= offerRate {
+		return fmt.Errorf("%w: %d offers in the last %s", ErrRateLimited, n, offerRateSpan)
+	}
+	return nil
+}
+
+// Accept takes an offer. Only its receiver can, within the accept window.
+func Accept(ctx context.Context, d Deps, id string, self peers.Peer) (Offer, registry.Task, error) {
+	var (
+		offer Offer
+		out   registry.Task
+	)
+	err := withLock(ctx, d.Reg, func() error {
+		o, err := d.received(id, self)
+		if err != nil {
+			return err
+		}
+		switch {
+		case o.State == OfferExpired, o.State == OfferOffered && d.now().Sub(o.CreatedAt) > acceptWindow:
+			return fmt.Errorf("%w: task %q", ErrExpired, id)
+		case o.State != OfferOffered:
+			return fmt.Errorf("%w: the offer for task %q is %s", ErrState, id, o.State)
+		}
+		t, err := d.Reg.Get(id)
+		if err != nil {
+			return err
+		}
+		if !t.State.Live() || t.Owner != o.ToLabel {
+			return fmt.Errorf("%w: task %q is no longer reserved for this offer", ErrState, id)
+		}
+		o.State, o.AcceptedAt = OfferAccepted, d.now()
+		if err := d.writeOffer(o); err != nil {
+			return err
+		}
+		offer, out = o, t
+		return d.journalOffer(EventHandoffAccepted, o, t.Scope)
+	})
+	if err != nil {
+		return Offer{}, registry.Task{}, err
+	}
+	return offer, out, nil
+}
+
+// Decline refuses or gives up an open offer and releases its task. Only its receiver can.
+func Decline(ctx context.Context, d Deps, id string, self peers.Peer) (Offer, error) {
+	var offer Offer
+	err := withLock(ctx, d.Reg, func() error {
+		o, err := d.received(id, self)
+		if err != nil {
+			return err
+		}
+		if !o.open() {
+			return fmt.Errorf("%w: the offer for task %q is %s", ErrState, id, o.State)
+		}
+		offer, err = d.closeOffer(o, OfferDeclined)
+		return err
+	})
+	if err != nil {
+		return Offer{}, err
+	}
+	return offer, nil
+}
+
+// received reads the offer of task id and checks that self is its receiver.
+func (d Deps) received(id string, self peers.Peer) (Offer, error) {
+	if err := registry.ValidID(id); err != nil {
+		return Offer{}, err
+	}
+	o, err := d.readOffer(id)
+	if err != nil {
+		return Offer{}, err
+	}
+	if o.To != self.SessionID {
+		return Offer{}, fmt.Errorf("%w: task %q", ErrNotYours, id)
+	}
+	return o, nil
+}
+
+// Reap closes the open offers that expired, lost their receiver or are finished, and returns
+// the offers this call closed. An error can come with closed offers.
+func Reap(ctx context.Context, d Deps, live []peers.Peer) ([]Offer, error) {
+	var (
+		closed []Offer
+		bad    error
+	)
+	err := withLock(ctx, d.Reg, func() error {
+		var err error
+		closed, bad, err = d.reapLocked(live)
+		return err
+	})
+	return closed, errors.Join(bad, err)
+}
+
+// reapLocked returns the closed offers, the invalid offer files, and the failures to close.
+func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
+	offers, bad, err := d.scanOffers()
+	if err != nil {
+		return nil, nil, err
+	}
+	usable := map[string]bool{}
+	for _, p := range live {
+		usable[p.SessionID] = p.Unavailable == ""
+	}
+	var failed []error
+	for _, o := range offers {
+		if !o.open() {
+			continue
+		}
+		state, err := d.verdict(o, !usable[o.To])
+		if err == nil && state != "" {
+			var c Offer
+			if c, err = d.closeOffer(o, state); err == nil {
+				closed = append(closed, c)
+			}
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("reap offer %q: %w", o.Task, err))
+		}
+	}
+	return closed, bad, errors.Join(failed...)
+}
+
+// verdict returns the state that closes an open offer, or "" when it stays open.
+func (d Deps) verdict(o Offer, gone bool) (OfferState, error) {
+	t, err := d.Reg.Get(o.Task)
+	switch {
+	case errors.Is(err, registry.ErrNotFound):
+		return OfferDone, nil
+	case err != nil:
+		return "", err
+	// Another owner means the id was started or adopted again, so the offer no longer covers it.
+	case !t.State.Live() || t.Owner != o.ToLabel || t.State == registry.StateQueued && gone:
+		return OfferDone, nil
+	case o.State == OfferOffered && d.now().Sub(o.CreatedAt) > acceptWindow:
+		return OfferExpired, nil
+	case gone:
+		return OfferLost, nil
+	}
+	return "", nil
+}
+
+// closeOffer releases the task unless the offer is done, then stores and journals the state.
+// The release comes first, so a failure leaves the offer open for the next reap.
+func (d Deps) closeOffer(o Offer, state OfferState) (Offer, error) {
+	event := map[OfferState]string{
+		OfferDeclined: EventHandoffDeclined,
+		OfferExpired:  EventHandoffExpired,
+		OfferLost:     EventHandoffLost,
+	}[state]
+	var scope []string
+	if event != "" {
+		if err := d.release(o); err != nil {
+			return Offer{}, err
+		}
+		t, err := d.Reg.Get(o.Task)
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
+			return Offer{}, err
+		}
+		scope = t.Scope
+	}
+	o.State, o.ClosedAt = state, d.now()
+	if err := d.writeOffer(o); err != nil {
+		return Offer{}, err
+	}
+	if event == "" {
+		return o, nil
+	}
+	return o, d.journalOffer(event, o, scope)
+}
+
+// release abandons the offered task. A queued task stays queued; its worktree and branch always stay.
+func (d Deps) release(o Offer) error {
+	t, err := d.Reg.Get(o.Task)
+	if errors.Is(err, registry.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !t.State.Live() || t.State == registry.StateQueued || t.Owner != o.ToLabel {
+		return nil
+	}
+	t.State = registry.StateAbandoned
+	if err := d.Reg.Put(t); err != nil {
+		return fmt.Errorf("store task %q: %w", t.ID, err)
+	}
+	return d.journal(EventAbandoned, t.ID, nil)
+}
+
+// journalOffer stamps the entry with d.now, the clock that the offer limit reads.
+func (d Deps) journalOffer(event string, o Offer, scope []string) error {
+	err := d.Reg.Journal(registry.Entry{Time: d.now(), Event: event, Task: o.Task, Fields: map[string]string{
+		fieldFrom: o.FromLabel, fieldFromSession: o.From,
+		fieldTo: o.ToLabel, fieldToSession: o.To,
+		FieldScope: strings.Join(scope, scopeSep),
+	}})
+	if err != nil {
+		return fmt.Errorf("journal %s: %w", event, err)
+	}
+	return nil
+}
