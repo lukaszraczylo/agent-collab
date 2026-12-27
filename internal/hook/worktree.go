@@ -109,13 +109,18 @@ func enabled(ctx context.Context, git gitx.Runner, open Opener, dir string) (boo
 
 // WorktreeAddDirs returns the directory of each `git worktree add` in a shell command that does not detach.
 // cwd is the directory the command starts in. Quoted text and heredoc bodies are not commands.
+// A directory variable expands only when the command shows its value; else it stays as written,
+// which resolves below the current directory and keeps the guard on.
 func WorktreeAddDirs(command, cwd string) []string {
 	if !strings.Contains(command, worktreeWord) {
 		return nil
 	}
 	var dirs []string
 	dir := cwd
-	for _, words := range shellCommands(command) {
+	commands := shellCommands(command)
+	vars := shellVars{values: literalVars(commands), set: map[string]bool{}}
+	for _, words := range commands {
+		vars.assign(words)
 		words = commandWords(words)
 		if len(words) == 0 {
 			continue
@@ -123,10 +128,10 @@ func WorktreeAddDirs(command, cwd string) []string {
 		switch {
 		case words[0] == cdBuiltin:
 			if len(words) > 1 {
-				dir = joinDir(dir, words[1])
+				dir = joinDir(dir, vars.expand(words[1]))
 			}
 		case isGit(words[0]):
-			if d, ok := worktreeAddDir(words[1:], dir); ok {
+			if d, ok := worktreeAddDir(words[1:], dir, vars); ok {
 				dirs = append(dirs, d)
 			}
 		}
@@ -167,13 +172,13 @@ func isAssignment(word string) bool {
 }
 
 // worktreeAddDir reads the words after `git`. ok is true for `worktree add` without a detach flag.
-func worktreeAddDir(words []string, dir string) (string, bool) {
+func worktreeAddDir(words []string, dir string, vars shellVars) (string, bool) {
 	valued := []string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", flagConfig}
 	i := 0
 	for i < len(words) && strings.HasPrefix(words[i], "-") {
 		switch {
 		case words[i] == flagDir && i+1 < len(words):
-			dir = joinDir(dir, words[i+1])
+			dir = joinDir(dir, vars.expand(words[i+1]))
 			i++
 		case slices.Contains(valued, words[i]):
 			i++
