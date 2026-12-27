@@ -32,6 +32,9 @@ func Sync(ctx context.Context, d Deps, dir, id string) (SyncResult, error) {
 	if err := requireNoRebase(ctx, d.Git, t.Worktree); err != nil {
 		return SyncResult{}, err
 	}
+	if err := d.requireOnBranch(ctx, t); err != nil {
+		return SyncResult{}, err
+	}
 	if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
 		return SyncResult{}, err
 	}

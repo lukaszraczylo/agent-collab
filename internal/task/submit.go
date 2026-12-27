@@ -82,6 +82,9 @@ func (d Deps) verifyReady(ctx context.Context, t registry.Task, cfg *config.Conf
 	if err := requireNoRebase(ctx, d.Git, t.Worktree); err != nil {
 		return "", err
 	}
+	if err := d.requireOnBranch(ctx, t); err != nil {
+		return "", err
+	}
 	if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
 		return "", err
 	}
@@ -96,6 +99,20 @@ func (d Deps) verifyReady(ctx context.Context, t registry.Task, cfg *config.Conf
 		return "", fmt.Errorf("resolve %s: %w", t.Branch, err)
 	}
 	return sha, nil
+}
+
+// requireOnBranch refuses a worktree with another HEAD: its commits are not on the task branch,
+// and the landing removes the worktree.
+func (d Deps) requireOnBranch(ctx context.Context, t registry.Task) error {
+	head, err := d.Git.Run(ctx, t.Worktree, "rev-parse", "--symbolic-full-name", "HEAD")
+	if err != nil {
+		return fmt.Errorf("resolve HEAD of %s: %w", t.Worktree, err)
+	}
+	if head != branchPrefix+t.Branch {
+		return fmt.Errorf("%w: %s does not have %s checked out; keep any commits of HEAD on that branch, then check it out",
+			ErrState, t.Worktree, t.Branch)
+	}
+	return nil
 }
 
 // requireGreen refuses a head that has no green record for the current base tip and gate list.
