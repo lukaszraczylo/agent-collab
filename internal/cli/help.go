@@ -63,13 +63,14 @@ func commandDocs() map[string]commandDoc {
 		},
 		"submit": {
 			synopsis: "[<id>] [--supersedes <sha>:<path> ... --reason <text>]", flagged: true,
-			about: "Checks that the task worktree is clean and that its commits stay inside the scope; a path outside it is refused with the command that fixes it. " +
+			about: "Checks that the task worktree has the task branch checked out, is clean and that its commits stay inside the scope; a path outside it is refused with the command that fixes it. " +
 				"It then marks the task queued in the registry and records the submitted commit and the waivers.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"sync": {
 			synopsis: "[<id>]", flagged: true,
 			about: "Rebases the task branch onto the base branch. It rewrites the task branch in its worktree. " +
+				"It refuses a worktree without the task branch checked out, and a merge commit that holds changes of its own. " +
 				"On a conflict it stops inside the rebase and lists the base commits that touch each conflicted file. " +
 				"After a clean rebase the gate result is stale: run `collab verify` before `collab submit`.",
 			exits: []exitText{exitOKText, exitErrorText, {text: "the rebase stopped with conflicts", code: ExitIncomplete}},
@@ -241,7 +242,7 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "--session <id> [--after <duration>]", flagged: true,
 			about: "Ends a session that collab started, after the wait, with one SIGTERM. The stop hook starts it. " +
 				"It keeps the session unless all of these hold: the session still waits since the same moment, it has " +
-				"no open offer and no unfinished task, and the process of its socket is the claude process that started. " +
+				"no open offer and no unfinished or queued task, and the process of its socket is the claude process that started. " +
 				"It also keeps a session without a task that got a prompt. " +
 				"A session that ran out of usage takes no place in the spawn limit. " +
 				"It ends unless an offer to it is open or it still owns a task. " +

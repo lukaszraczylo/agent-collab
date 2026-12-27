@@ -7,11 +7,11 @@ Hooks connect `collab` to your editor tool and to git. All of them are optional.
 | Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope, and in the worktree of a [withdrawn handoff](#stop-a-receiver). |
 | Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
 | Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths, and releases handoff offers. See [Session peers](#session-peers) and [Session handoff](#session-handoff). |
-| git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
+| git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. A resolved merge of the base on a task branch can commit the paths that the base brings in unchanged. |
 | git `pre-merge-commit` | [`examples/hooks/pre-merge-commit`](../examples/hooks/pre-merge-commit) | Before git creates a merge commit | Denies a merge commit on the base branch while a task is live, or always in strict mode. |
 | git `post-commit` | [`examples/hooks/post-commit`](../examples/hooks/post-commit) | After each commit | Prints conflicts between live tasks. |
 
-Each guard hook acts only in a repository with a `.collab.yaml` file. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
+Each guard hook acts only in a repository with a `.collab.yaml` file. The git `pre-commit` and `pre-merge-commit` hooks also act in a clone that uses `collab` when only `HEAD` holds the file, so a `git rm` of the file does not switch them off. By default it also needs at least one live task; the worktree hook is the exception and acts with no live task too. With `strict: true` in `.collab.yaml` on the base branch, the hooks deny writes and commits in the base checkout when no task is live. Everywhere else the hooks allow the action. The hooks read `strict` from the base branch, never from the edited `.collab.yaml` in the working tree.
 
 On an internal error, such as a git failure, the hooks fail open. They print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
 
@@ -76,7 +76,7 @@ If the path is outside the scope, the command exits 0 and prints one JSON line:
 
 If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has no `file_path`.
 
-The hook covers the Edit and Write tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
+The hook reads an input of up to 64 MiB and denies a larger one. The hook covers the Edit and Write tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
 
 ### Worktree hook
 
@@ -92,7 +92,7 @@ It denies three tool calls:
 
 The hook acts when `.collab.yaml` is committed on the base branch of the live tasks, or on the checked-out branch when no task is live. It needs no live task: the first agent of a new batch is denied too.
 
-For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. It sees `git` after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
+For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. It sees `git` with a full path, after `if`, `elif`, `while` and `until`, after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. It skips comments. It expands a variable when the command line shows its value. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
 
 The deny response, one JSON line:
 
@@ -189,9 +189,9 @@ The [`PreToolUse` install locations](#install) also apply to the session hooks. 
 |---|---|---|
 | `SessionStart` | `collab hook session-start` | Records the session as idle, clears its `unavailable` mark, and prints the peer text. Binds a [spawned session](#session-spawn) to its offer. |
 | `UserPromptSubmit` | `collab hook prompt` | Records the session as busy. Prints the peer text only when it changed. |
-| `Stop` | `collab hook stop` | Clears the `unavailable` mark. Marks the session idle when no background task runs. Starts the [retire](#when-does-a-spawned-session-close) of a finished spawned session. |
+| `Stop` | `collab hook stop` | Clears the `unavailable` mark. Marks the session idle when no background task runs. Another `Stop` hook can block the stop, so a later `collab hook pre-write` or `pre-worktree` call marks the session busy again. Starts the [retire](#when-does-a-spawned-session-close) of a finished spawned session. |
 | `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed`, `account_on_hold` and `oauth_org_not_allowed`. With the spawn opt-in, [moves unfinished tasks](#what-happens-when-an-account-runs-out) to another account. |
-| `SessionEnd` | `collab hook session-end` | Removes the record. |
+| `SessionEnd` | `collab hook session-end` | Removes the record. After `/clear` or `/resume` the process still runs, so the next session start replaces the record and keeps the `away` mark. |
 
 `session-start` and `prompt` record only a session that has a messaging socket, in `CLAUDE_CODE_MESSAGING_SOCKET`.
 
@@ -267,7 +267,9 @@ These limits apply to the sender:
 
 The task keeps its worktree, its branch, its commits and its uncommitted files. The receiver becomes the owner, and `collab hook pre-write` denies your edits in that worktree. `accept` tells the receiver to run `git status` and `git log <base>..HEAD` first.
 
-A session that received a task cannot offer it again. While another session carries the task, `collab submit` and `collab retry` refuse your session. A `/clear` in the receiver does not release a carried task.
+A session that received a task cannot offer it again. While another session carries the task, `collab sync`, `collab submit` and `collab retry` refuse your session. The same applies to a task that a takeover moved away from your session.
+
+A `/clear` in the receiver does not release an offer, for a new task or a carried one. The receiver can still accept or decline it.
 
 If the offer closes as `declined`, `expired` or `lost`, the task goes back to you and stays active. You can edit it again, and the receiver cannot.
 
@@ -395,7 +397,7 @@ After a turn with no background task and no scheduled wakeup, `collab` waits 120
 
 - `collab` started the session.
 - The session still waits since the same moment. A prompt or a peer message cancels the close.
-- No offer to it or from it is open, and it owns no unfinished task. A queued task is finished for this rule.
+- No offer to it or from it is open, and it owns no unfinished task. A queued task is unfinished, because it can come back. `collab land` starts the close of a session whose work a landing ended. A queued task does not keep a session that ran out.
 - A session that had no task got no prompt.
 - The process is still the `claude` process that started.
 
@@ -411,7 +413,7 @@ The tasks that move are the offers that the session accepted and the tasks that 
 
 The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
 
-If no account can take a task, an offered task goes back to its sender. A task that the session started itself stays with it.
+If no account can take a task, an offered task goes back to its sender. A task that the session started itself stays with it. The same applies when the new pane does not open.
 
 ### Spawn limits
 

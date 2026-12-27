@@ -64,6 +64,7 @@ stateDiagram-v2
     Landing --> rejected: check, gate or timeout failed
     Landing --> active: bounced
     Landing --> queued: held, protected path without approval
+    Landing --> queued: held, untracked file in the base checkout
     landed --> [*]
     abandoned --> [*]
 ```
@@ -72,7 +73,8 @@ Notes on the diagram:
 
 - `land` checks that the branch did not move since `submit` before it rebases. A moved branch or a dirty worktree bounces the task. A bounce happens inside the `rebase` phase, before any rebase work.
 - The hold for protected paths happens after the rebase and the regeneration, before the checks. See `holdProtected` in `internal/queue/protected.go`.
-- A conflict comes from the rebase. A rejection comes from the regeneration, the checks or the gates.
+- The hold for untracked files happens before the hold for protected paths. See `holdBlocked` in `internal/queue/finish.go`.
+- A conflict comes from the rebase. A rejection comes from the regeneration, the merge commit check (`checkMerges` in `internal/queue/rebase.go`), the checks or the gates.
 - `abandon` refuses a queued task while a `land` run works (`internal/task/abandon.go`).
 - A task that is no longer the queued submission that the run listed is skipped. It keeps its state.
 

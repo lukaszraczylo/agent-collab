@@ -128,7 +128,7 @@ collab start rework-login --scope internal/login/oauth
 collab: scope clashes with a live task: "internal/login/oauth" overlaps "internal/login" held by task "fix-login"
 ```
 
-Edit and commit in each worktree, then queue it. `submit` needs a clean worktree.
+Edit and commit in each worktree, then queue it. `submit` needs a clean worktree with the task branch checked out.
 
 ```sh
 (cd .worktrees/fix-login \
@@ -317,14 +317,14 @@ Each row is a path that an agent can take. "Blocked at" names the first point th
 |---|---|---|---|
 | Edit with an editor tool that calls the hook | The editor hook denies a write outside the scope, and any write in the base checkout while tasks are live or in strict mode. | `submit` and the `scope` check. | An editor tool without the hook. |
 | Edit through a shell command | Nothing. | `submit` refuses a task with out-of-scope paths. The `scope` check repeats it. | An edit inside your own scope is always allowed. |
-| Commit | The `pre-commit` hook denies staged paths outside the scope, and every commit on the base branch while tasks are live or in strict mode. | `submit` and the `scope` check. | A repository without the hook installed. |
+| Commit | The `pre-commit` hook denies staged paths outside the scope, and every commit on the base branch while tasks are live or in strict mode. A resolved merge of the base on a task branch can commit the paths that the base brings in unchanged. | `submit` and the `scope` check. | A repository without the hook installed. |
 | Commit with `--no-verify` | Nothing. | In a task branch, `submit` and the `scope` check. | On the base branch, nothing prevents it. `status`, `land` and `doctor` report it. See [Reported, not prevented](#reported-not-prevented). A later task that removes its lines fails the `revert-guard`. |
 | Direct commit on the base while a task is live | The `pre-commit` hook. | Nothing. | Without the hook, nothing prevents it. `status`, `land` and `doctor` report it. |
 | `git add -A` or `git commit -a` in a shared checkout | In the base checkout, the `pre-commit` hook denies the commit. A task worktree stages only its own files. | The `scope` check, for a task branch. | Without the hook, the commit on the base branch holds every uncommitted file in that checkout. `doctor` reports the commit. |
 | `git stash` | Nothing. | Nothing. | The stash list is shared by all worktrees of the clone. One agent can pop the stash of another. |
 | Manual `git merge` that makes a merge commit on the base | The `pre-merge-commit` hook, on the base branch while a task is live or in strict mode. | Nothing. | Without the hook, `status`, `land` and `doctor` report it. `doctor` marks it `(merge commit)`. |
 | Manual fast-forward onto the base | Nothing. git runs no hook for a fast-forward. | Nothing. | `status`, `land` and `doctor` report the commits. The task stays `active`, and `submit` fails with "task branch has no commits of its own". Run `collab abandon <id>`. |
-| A worktree made outside `collab start` (agent with worktree isolation, `git worktree add`) | The Claude Code worktree hook denies it in an enabled repository, with or without live tasks. | Nothing, until you run `collab adopt <id> --branch <ref> --scope <prefix>`. Then the branch gets the scope check, the checks and the queue. See [Adopt a branch](#adopt-a-branch). | A session without the hook, a detached worktree, and a command hidden in `bash -c`, a script or a variable. A manual merge of that branch is the "Manual `git merge`" row. |
+| A worktree made outside `collab start` (agent with worktree isolation, `git worktree add`) | The Claude Code worktree hook denies it in an enabled repository, with or without live tasks. | Nothing, until you run `collab adopt <id> --branch <ref> --scope <prefix>`. Then the branch gets the scope check, the checks and the queue. See [Adopt a branch](#adopt-a-branch). | A session without the hook, a detached worktree, and a command hidden in `bash -c`, a script, or a variable whose value the command line does not show. A manual merge of that branch is the "Manual `git merge`" row. |
 | A task that never submits | Nothing. | Nothing. | The claim has no timeout. The scope stays held until you run `collab abandon <id>`. `collab status` shows the age. `doctor` reports `idle-task` after 24 hours with no commits. |
 | A second clone (CI, a pod, another machine) | Nothing. | Nothing. | The clone shares no state with the first one. |
 
@@ -714,7 +714,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `adopt <id> --branch <ref> --scope <prefix>... [--owner <name>] [--fetch <remote>] [--propose]` | Register a branch made outside `start` as a task. It prints the worktree path. `--fetch` fetches `--branch` from a remote first. `--propose`, or `--scope propose`, prints a candidate scope and adopts nothing. See [Adopt a branch](#adopt-a-branch) and [Separate clones](#separate-clones). |
 | `intake [--remote <name>] [--pattern <glob>] [--adopt] [--owner <name>]` | List remote branches with a proposed scope and clashes. `--adopt` adopts the branches that an `intake` rule covers. The default remote is `origin`. See [Separate clones](#separate-clones). |
 | `submit [<id>] [--supersedes <sha>:<path>... --reason <text>]` | Queue the task. `--reason` is required with `--supersedes`. With `require_green`, it needs a green record. A path outside the scope is refused with the command that fixes it, `collab scope add <id> <prefix>`, or a revert of the path. |
-| `sync [<id>]` | Rebase onto the base branch. It refuses a queued task. Run `unsubmit` first. After a clean rebase it prints `gate result is stale: run collab verify (or your gate) before collab submit`. |
+| `sync [<id>]` | Rebase onto the base branch. It refuses a queued task. Run `unsubmit` first. It also refuses a worktree that does not have the task branch checked out, and a merge commit that holds changes of its own, because a rebase drops them. After a clean rebase it prints `gate result is stale: run collab verify (or your gate) before collab submit`. |
 | `retry [<id>]` | Run `sync`, `verify` and `submit` in order for a task that came back `rejected` or in `conflict`. It stops at the first step that fails, and never submits a head that failed `verify`. |
 | `scope add\|rm <id> <prefix>... [--allow-protected]` | Widen or narrow the scope of a task that is not queued. `scope add <id> --allow-protected` alone approves protected paths, also for a queued task. See [Run a task](#run-a-task) and [Protected paths](#protected-paths). |
 | `queue move <id> first\|last\|after <other-id>` | Change the place of a queued task by rewriting its queue time. It takes effect during a `land` run. It refuses the task that is landing and a task that is not queued. |
@@ -785,6 +785,10 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 `land` rebases each task onto the base tip in a temporary worktree. It then runs these checks in order. A failed check sets the task to `rejected` and leaves the base unchanged.
 
 Before it runs the gates, `land` refuses a base checkout that has tracked changes. It stops with exit 1 and moves nothing. See [The base checkout is dirty](#the-base-checkout-is-dirty).
+
+An untracked file in the base checkout can be in the way of a task. `land` then holds that task before the gates. The task stays queued, the run continues with the next task, and `land` exits 3. It journals `base-blocked` with the `paths` field. Move or remove the file, then run `collab land` again.
+
+The rebase does not replay merge commits. `land` rejects a task when a change that only a merge commit holds is lost. Replace the branch commits with plain ones and submit again.
 
 `land` prints each outcome as the task settles, not at the end of the run. It lists the queue again after each task. A task that you submit, move with `collab queue move` or take out with `collab unsubmit` while `land` runs takes effect in the same run. For each gate it prints one line on stderr with the gate command and the log file:
 
@@ -863,7 +867,7 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 - With `reuse_green: on`, `land` skips the gates of a task that has a green record with the same tree, base tip and gate list. The checks still run.
 - A check that cannot run rejects that one task. `land` continues with the next task. A cancelled run stops `land`.
 - A gate that exceeds `gate_timeout` rejects that one task with the detail `gate timed out after <limit>: <gate>`. `land` continues with the next task.
-- If a land run stops with an error, or an interrupt (SIGINT or SIGTERM) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
+- If a land run stops with an error, or an interrupt (SIGINT, SIGTERM or SIGHUP) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
 - If the task branch moves after `submit`, `land` bounces the task. The task returns to `active`. For a moved tip, the detail reads `branch tip moved <old>..<new> after submit; run collab sync, re-run the gate, then collab submit`. The `bounced` journal entry holds the `old_tip`, the `new_tip` and a `cause`, and the new tip again in `tip`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
 - After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
@@ -1077,6 +1081,7 @@ Every value in `fields` is a string. Durations are seconds with one decimal plac
 | `bounced` | `land` | `reason`, `tip`, `old_tip`, `new_tip`, `cause` |
 | `waived` | `land` | `check`, `path`, `commit`, `reason` |
 | `protected-held` | `land` | `paths` |
+| `base-blocked` | `land` | `paths` |
 | `protected-landed` | `land` | `paths` |
 | `land-failed` | `land` | `detail` |
 | `recovery-warning` | `land` | `detail` |
