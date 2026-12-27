@@ -45,6 +45,8 @@ func (l *lander) holdBlocked(ctx context.Context, t registry.Task, baseTip, head
 	if err != nil || !found {
 		return nil, err
 	}
+	// read-tree takes a stat-dirty file as changed, and status does not always write the index.
+	_, stale := l.git(ctx, wt, "update-index", "-q", "--refresh")
 	// A dry run of the fast-forward checkout, so git decides what blocks it.
 	_, refused := l.git(ctx, wt, "read-tree", "-n", "-u", "-m", baseTip, head)
 	// git overwrites ignored files without a word, so look for them even when the dry run passes.
@@ -56,7 +58,7 @@ func (l *lander) holdBlocked(ctx context.Context, t registry.Task, baseTip, head
 		untracked, err := l.untrackedIn(ctx, wt, baseTip, head)
 		blocking = append(blocking, untracked...)
 		if err != nil || len(blocking) == 0 {
-			return nil, errors.Join(fmt.Errorf("check base checkout %s: %w", wt, refused), err)
+			return nil, errors.Join(fmt.Errorf("check base checkout %s: %w", wt, refused), stale, err)
 		}
 	}
 	if len(blocking) == 0 {
