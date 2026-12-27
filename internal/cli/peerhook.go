@@ -34,6 +34,8 @@ const (
 	sourceCompact = "compact"
 	// sourceClear is that of /clear, which only a user types.
 	sourceClear = "clear"
+	// sourceResume is that of /resume. It and /clear are also SessionEnd reasons.
+	sourceResume = "resume"
 
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 )
@@ -44,6 +46,8 @@ type peerHookInput struct {
 	Cwd       string `json:"cwd"`
 	Error     string `json:"error"`
 	Source    string `json:"source"`
+	// Reason says why a session ended.
+	Reason string `json:"reason"`
 	// TranscriptPath goes to a session that takes work over.
 	TranscriptPath string `json:"transcript_path"`
 	// BackgroundTasks is the work that still runs when the Stop hook fires.
@@ -100,7 +104,7 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 	// An entry can always leave, so these two skip the opt-in check.
 	switch event {
 	case subSessionEnd:
-		return s.store.Remove(s.in.SessionID)
+		return a.endPeer(s)
 	case subStop:
 		return a.stopPeer(ctx, s)
 	}
@@ -116,6 +120,30 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 		return a.stopFailure(ctx, s, handoff)
 	}
 	return a.announcePeers(ctx, event, s, handoff)
+}
+
+// endPeer removes the record. /clear and /resume keep the process, so the record stays,
+// not idle, for the next session start to read and replace.
+func (a *app) endPeer(s peerSession) error {
+	if s.in.Reason != sourceClear && s.in.Reason != sourceResume {
+		return s.store.Remove(s.in.SessionID)
+	}
+	p, ok, err := s.store.Get(s.in.SessionID)
+	if err != nil || !ok {
+		return err
+	}
+	p.IdleSince, p.UpdatedAt = time.Time{}, a.env.Now()
+	return s.store.Put(p)
+}
+
+// sameProcess returns the record that an earlier session of this socket left behind.
+func sameProcess(store *peers.Store, socket string) (peers.Peer, bool, error) {
+	live, err := store.Live()
+	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.Socket == socket })
+	if err != nil || i < 0 {
+		return peers.Peer{}, false, err
+	}
+	return live[i], true, nil
 }
 
 // stopFailure marks the session unavailable. A takeover moves its tasks first, because a reap
@@ -302,6 +330,16 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	if event == subSessionStart {
 		self.Spawned, bindErr = a.bindSpawn(ctx, s, self)
 		self.Spawned = self.Spawned || ok && p.Spawned
+		if !ok {
+			// What the user set stays with the process.
+			old, found, err := sameProcess(s.store, socket)
+			if err != nil {
+				return err
+			}
+			if found {
+				self.Away, self.Used, self.Spawned = old.Away, self.Used || old.Used, self.Spawned || old.Spawned
+			}
+		}
 	}
 	// Put first: it drops an earlier record of this socket, which must not show as a peer.
 	if err := s.store.Put(self); err != nil {

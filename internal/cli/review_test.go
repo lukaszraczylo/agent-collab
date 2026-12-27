@@ -97,6 +97,29 @@ func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
 	assert.Contains(t, r.out, `"deny"`)
 }
 
+func TestClearKeepsAway(t *testing.T) {
+	_, a, b := twoSessions(t)
+	a.hook("session-start")
+	b.hook("session-start")
+	a.h.mustOK(a.run("", "peers", "away"))
+	require.True(t, a.peer().Away)
+
+	a.hookWith("session-end", map[string]any{"reason": "clear"})
+	a.id = "ffff6666"
+	a.hookWith("session-start", map[string]any{"source": "clear"})
+
+	assert.True(t, a.peer().Away)
+}
+
+func TestSessionEndStillRemovesTheRecord(t *testing.T) {
+	_, a, _ := twoSessions(t)
+	a.hook("session-start")
+
+	a.hookWith("session-end", map[string]any{"reason": "prompt_input_exit"})
+
+	assert.NoFileExists(t, a.record())
+}
+
 // Another Stop hook can block a stop, and the session then goes on without a new prompt.
 func TestAToolCallAfterAStopMarksTheSessionBusy(t *testing.T) {
 	for _, event := range []string{"pre-write", "pre-worktree"} {
