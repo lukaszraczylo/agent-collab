@@ -30,8 +30,8 @@ var (
 type fixture struct {
 	*testrepo.Repo
 	Reg    *registry.FS
-	Deps   task.Deps
 	Common string
+	Deps   task.Deps
 	ticks  atomic.Int64
 }
 

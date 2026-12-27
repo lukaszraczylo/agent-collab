@@ -358,6 +358,12 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 		return err
 	}
 	others := slices.DeleteFunc(live, func(p peers.Peer) bool { return p.SessionID == self.SessionID })
+	// Peers that the list cannot vouch for are not shown.
+	list, listErr := a.offloadList(s.repo)
+	if listErr != nil {
+		others, rerr = nil, errors.Join(rerr, listErr)
+	}
+	others = peers.Visible(self, others, list)
 	claims := slices.DeleteFunc(tasks, func(t registry.Task) bool { return !t.State.Live() })
 	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, self.Socket, a.env.Now()))
 	var shown string

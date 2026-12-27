@@ -171,7 +171,7 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 	}
 	var best peers.Peer
 	now := d.now()
-	for _, p := range live {
+	for _, p := range peers.Visible(self, live, d.Offload) {
 		if p.SessionID == self.SessionID || busy(p) || !p.Eligible(now) || p.Valid() != nil {
 			continue
 		}

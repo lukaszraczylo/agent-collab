@@ -92,6 +92,11 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 		}
 	}
 	deps := a.taskDeps(repo.CommonDir)
+	if pos[0] != subDecline {
+		if deps.Offload, err = a.allowedList(repo, peers.ConfigDir(a.env.Getenv)); err != nil {
+			return a.fail(err)
+		}
+	}
 	switch pos[0] {
 	case subAccept:
 		return a.acceptOffer(ctx, deps, pos[1], self)

@@ -89,7 +89,7 @@ func newHarness(t *testing.T, cfg string, files map[string]string) *harness {
 		installHook(t, repo)
 	}
 	env := append(slices.Clone(repo.Env), "GIT_EDITOR=true")
-	vars := map[string]string{"USER": testUser}
+	vars := map[string]string{"USER": testUser, "HOME": t.TempDir()}
 	return &harness{
 		t: t, repo: repo, git: gitx.Exec{Env: env}, sh: cmdx.Sh{Env: repo.Env},
 		clock: &stepClock{}, env: vars, exec: &fakeExec{env: vars},

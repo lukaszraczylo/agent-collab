@@ -45,7 +45,12 @@ func (a *app) peersCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	if len(pos) == 0 {
-		return a.listPeers(live)
+		list, err := a.offloadList(repo)
+		if err != nil {
+			return a.fail(err)
+		}
+		self := peers.Peer{Account: peers.ConfigDir(a.env.Getenv)}
+		return a.listPeers(peers.Visible(self, live, list))
 	}
 	if err := a.setAway(store, live, pos[0] == subAway); err != nil {
 		return a.fail(err)

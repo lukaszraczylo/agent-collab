@@ -12,6 +12,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/offload"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -79,6 +80,8 @@ type Deps struct {
 	Caller string
 	// CallerSocket is the messaging socket of the calling session; it counts when Caller is empty.
 	CallerSocket string
+	// Offload limits the peers that can receive an offer; the zero value allows all.
+	Offload offload.List
 }
 
 func (d Deps) now() time.Time {

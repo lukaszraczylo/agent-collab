@@ -237,6 +237,28 @@ Session handoff lets one session give a task to another session that is idle. Th
 
 Do these steps for each account that sends or receives a task. `collab handoff` and `collab handoff accept` read both keys at each call. The session hooks apply a change to the context and the session record at the next session start, prompt or stop.
 
+### Limit the accounts that can take work
+
+Two files limit the accounts that can take work from a repository. Both are outside every repository, so a task branch cannot widen them.
+
+An account with `paths` in the claude-switcher config can work only in those directories. To lift this limit, name the account in `unconfined` in `~/.config/collab/offload.yaml`.
+
+A rule in the same file names the accounts for a directory. The rule that is nearest to the main checkout applies:
+
+```yaml
+rules:
+  - path: ~/work
+    accounts: [default, work]
+unconfined: [personal]
+```
+
+The limit applies as follows:
+
+- `collab handoff` does not offer a task to an excluded account, and `collab spawn` does not start it.
+- An excluded account cannot send, carry on or accept a task. It can decline one.
+- `collab peers` and the session hooks do not show an excluded account. An excluded account sees no peers.
+- If `collab` cannot read a file, it shows no peers and refuses the offload.
+
 ### Commands
 
 | Command | Who runs it | Effect |

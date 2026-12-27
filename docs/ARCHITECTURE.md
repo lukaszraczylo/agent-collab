@@ -20,6 +20,7 @@ This page is for people who change `collab`. For the commands and the config, re
 | `guard` | Rejects a task that removes work that other tasks landed after it started. |
 | `hook` | Decides whether the editor hook or the git `pre-commit` hook lets a change through. |
 | `leftover` | Holds the post-rebase checks for conflict markers, scope and the ratchet. |
+| `offload` | Decides which accounts can take work from a repository. |
 | `peers` | Stores one record for each live session and renders the context text about the others. |
 | `queue` | Lands queued tasks on the base branch, one at a time. |
 | `radar` | Finds conflicts between live task branches and the base before landing. |

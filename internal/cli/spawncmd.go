@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/offload"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
@@ -48,10 +49,15 @@ func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spaw
 	if err != nil {
 		return spawner{}, err
 	}
-	s := spawner{accounts: accounts, caller: peers.ConfigDir(a.env.Getenv), home: a.env.Getenv(homeEnv), dir: a.env.Dir}
+	s := spawner{caller: peers.ConfigDir(a.env.Getenv), home: a.env.Getenv(homeEnv), dir: a.env.Dir}
 	if !slices.Contains(accounts, s.caller) {
 		return spawner{}, errNoSpawnOptIn
 	}
+	list, err := a.allowedList(repo, s.caller)
+	if err != nil {
+		return spawner{}, err
+	}
+	s.accounts = list.Filter(accounts)
 	// The main checkout is the folder that the accounts are most likely to trust already.
 	if filepath.Base(repo.CommonDir) == gitDirName {
 		s.dir = filepath.Dir(repo.CommonDir)
@@ -61,6 +67,25 @@ func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spaw
 	}
 	s.flags, err = spawn.Flags(from.args)
 	return s, err
+}
+
+// offloadList returns the accounts that can take work from the repository of repo.
+func (a *app) offloadList(repo gitx.Repo) (offload.List, error) {
+	dir := repo.CommonDir
+	// The rules name the main checkout; a bare repository has none.
+	if filepath.Base(dir) == gitDirName {
+		dir = filepath.Dir(dir)
+	}
+	return offload.Load(a.env.Getenv, dir)
+}
+
+// allowedList is offloadList for a command that the account configDir must be allowed to run.
+func (a *app) allowedList(repo gitx.Repo, configDir string) (offload.List, error) {
+	list, err := a.offloadList(repo)
+	if err == nil && !list.Allows(configDir) {
+		err = fmt.Errorf("%q: %w", configDir, offload.ErrNotAllowed)
+	}
+	return list, err
 }
 
 // open starts the session of sp. A failure drops the spawn; a new offer releases its task, a
@@ -151,6 +176,9 @@ func (a *app) spawnSession(ctx context.Context, account string) error {
 	}
 	s, err := a.newSpawner(ctx, repo, self, from)
 	if err != nil {
+		return err
+	}
+	if _, err := a.allowedList(repo, account); err != nil {
 		return err
 	}
 	if !slices.Contains(s.accounts, account) {

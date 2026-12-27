@@ -208,7 +208,6 @@ func Intake(ctx context.Context, d Deps, dir string, in IntakeInput) ([]IntakeBr
 }
 
 type intakeRun struct {
-	d       Deps
 	cfg     *config.Config
 	adopted map[string]bool
 	used    map[int]int
@@ -216,6 +215,7 @@ type intakeRun struct {
 	base    string
 	tasks   []registry.Task
 	in      IntakeInput
+	d       Deps
 }
 
 // wants reports whether the branch is in the run: the pattern filters, and adoption also needs a rule.
