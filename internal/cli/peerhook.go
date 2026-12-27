@@ -41,6 +41,8 @@ type peerHookInput struct {
 	Cwd       string `json:"cwd"`
 	Error     string `json:"error"`
 	Source    string `json:"source"`
+	// TranscriptPath goes to a session that takes work over.
+	TranscriptPath string `json:"transcript_path"`
 	// BackgroundTasks is the work that still runs when the Stop hook fires.
 	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 	SessionCrons    []json.RawMessage `json:"session_crons"`
@@ -108,13 +110,28 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 		return errors.Join(err, a.revokePeer(s))
 	}
 	if event == subStopFailure {
-		switch s.in.Error {
-		case "rate_limit", "billing_error", "authentication_failed", "account_on_hold", "oauth_org_not_allowed":
-			return a.markPeer(s, s.in.Error, handoff)
-		}
-		return nil
+		return a.stopFailure(ctx, s, handoff)
 	}
 	return a.announcePeers(ctx, event, s, handoff)
+}
+
+// stopFailure marks the session unavailable. A takeover moves its tasks first, because a reap
+// releases the tasks of an unavailable receiver.
+func (a *app) stopFailure(ctx context.Context, s peerSession, handoff bool) error {
+	if !takesOver(s.in.Error) {
+		if s.in.Error != "oauth_org_not_allowed" {
+			return nil
+		}
+		return a.markPeer(s, s.in.Error, handoff)
+	}
+	if !handoff {
+		return a.markPeer(s, s.in.Error, handoff)
+	}
+	ctx, cancel := context.WithTimeout(ctx, takeoverTimeout)
+	defer cancel()
+	launch, moveErr := a.takeover(ctx, s)
+	markErr := a.markPeer(s, s.in.Error, handoff)
+	return errors.Join(moveErr, markErr, launch(ctx))
 }
 
 // peersEnabled reports whether the account opted in and the base branch holds the config, and lists the tasks.

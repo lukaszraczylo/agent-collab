@@ -27,6 +27,7 @@ const (
 
 // preToolUseInput is the part of the Claude Code PreToolUse hook input that collab reads.
 type preToolUseInput struct {
+	SessionID string `json:"session_id"`
 	ToolName  string `json:"tool_name"`
 	Cwd       string `json:"cwd"`
 	ToolInput struct {
@@ -179,7 +180,7 @@ func (a *app) judgeWrite(ctx context.Context, in preToolUseInput) (hook.Decision
 	if in.ToolInput.FilePath == "" {
 		return hook.Decision{Allow: true}, nil
 	}
-	return hook.CheckWrite(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath))
+	return hook.CheckWriteBy(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath), in.SessionID)
 }
 
 // judgeWorktree denies the first worktree that the tool call would create outside collab.

@@ -62,6 +62,8 @@ type Offer struct {
 	// until that session records itself.
 	Spawn string     `json:"spawn,omitempty"`
 	State OfferState `json:"state"`
+	// Former lists the sessions that the task moved away from.
+	Former []string `json:"former,omitempty"`
 }
 
 // Open reports whether the offer still reserves its task for the receiver.
@@ -85,6 +87,11 @@ func (o Offer) valid() error {
 	} {
 		if p.Valid() != nil {
 			return errors.New("invalid session, label or socket")
+		}
+	}
+	for _, id := range o.Former {
+		if (peers.Peer{SessionID: id, Label: o.FromLabel, Socket: o.Socket}).Valid() != nil {
+			return errors.New("invalid former session")
 		}
 	}
 	if o.ToSocket != "" && (peers.Peer{SessionID: o.To, Label: o.ToLabel, Socket: o.ToSocket}).Valid() != nil {

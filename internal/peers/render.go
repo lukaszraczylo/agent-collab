@@ -24,6 +24,7 @@ const (
 		"offer each other part to a peer before you start work: collab handoff <id> --scope <path> --brief -. " +
 		"This also applies before you spawn a subagent. If it prints no peer, do the work yourself. " +
 		"Do not hand off work that another session handed to you.\n"
+	movedLine     = "Task %s moved to another session. Stop work on it and do not edit its worktree.\n"
 	pendingLine   = "Open handoff offer %[1]s: run collab handoff accept %[1]s or decline %[1]s.\n"
 	returnedLine  = "Handoff %s came back (%s). Its worktree is kept.\n"
 	withdrawnLine = "Task %s was withdrawn from you. Stop work on it and do not edit its worktree.\n"
@@ -43,6 +44,7 @@ type Handoffs struct {
 	Pending   []string   // ids of the offers that wait for this session
 	Withdrawn []string   // ids of the offers to this session that were released
 	Returned  []Returned // offers of this session that came back
+	Moved     []string   // ids of the tasks that moved from this session to another
 }
 
 // Returned is an offer that came back to its sender.
@@ -105,6 +107,11 @@ func handoffLines(self Peer, others []Peer, h Handoffs) []string {
 	for _, id := range h.Withdrawn {
 		if registry.ValidID(id) == nil {
 			out = append(out, fmt.Sprintf(withdrawnLine, id))
+		}
+	}
+	for _, id := range h.Moved {
+		if registry.ValidID(id) == nil {
+			out = append(out, fmt.Sprintf(movedLine, id))
 		}
 	}
 	for _, r := range h.Returned {

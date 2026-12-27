@@ -1,0 +1,193 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+)
+
+// Journal events of a takeover.
+const (
+	EventMoved         = "task-moved"
+	EventAccountFailed = "account-failed"
+)
+
+const (
+	fieldAccount = "account"
+	// maxMoves bounds how often one task goes to another session.
+	maxMoves = 2
+	// failureSpan is how long an account that ran out stays out of the pick.
+	failureSpan = time.Hour
+)
+
+// ErrMoved means a task was moved as often as it can be.
+var ErrMoved = errors.New("the task moved too often")
+
+// Held returns the ids of the unfinished tasks that the session of self holds.
+func Held(d Deps, self peers.Peer) ([]string, error) {
+	tasks, err := d.Reg.List()
+	if err != nil {
+		return nil, fmt.Errorf("list tasks: %w", err)
+	}
+	var (
+		ids    []string
+		failed []error
+	)
+	for _, t := range tasks {
+		_, held, err := d.holding(t, self)
+		if err != nil {
+			failed = append(failed, err)
+		}
+		if held {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids, errors.Join(failed...)
+}
+
+// holding returns the open offer that covers t, if any, and whether self holds t: by that
+// offer, or because self owns it.
+func (d Deps) holding(t registry.Task, self peers.Peer) (Offer, bool, error) {
+	if !unfinished(t) {
+		return Offer{}, false, nil
+	}
+	o, err := d.readOffer(t.ID)
+	if errors.Is(err, registry.ErrNotFound) {
+		return Offer{}, t.Owner == self.Label, nil
+	}
+	if err != nil {
+		return Offer{}, false, err
+	}
+	if !o.Open() || o.ToLabel != t.Owner {
+		return Offer{}, t.Owner == self.Label, nil
+	}
+	return o, t.Owner == self.Label || o.To == self.SessionID || o.ToSocket == self.Socket, nil
+}
+
+// MoveTask offers a task that self holds to a new session, which the caller starts on the
+// account that pick returns. The task keeps its worktree and branch. pick gets the session
+// that sent the task, empty when self did, and the accounts of the spawns not yet bound.
+func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief func(registry.Task) string,
+	pick func(sender string, pending []string) (string, bool),
+) (Offer, Spawn, error) {
+	var (
+		offer Offer
+		spawn Spawn
+	)
+	err := withLock(ctx, d.Reg, func() error {
+		t, err := d.Reg.Get(id)
+		if err != nil {
+			return err
+		}
+		old, held, err := d.holding(t, self)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return fmt.Errorf("%w: task %q is not held by this session", ErrState, id)
+		}
+		// The list stays after an offer closes, so the limit holds for the task.
+		former, err := d.formerHolders(id)
+		if err != nil {
+			return err
+		}
+		if len(former) >= maxMoves {
+			return fmt.Errorf("%w: task %q", ErrMoved, id)
+		}
+		next := Offer{From: self.SessionID, FromLabel: self.Label, Socket: self.Socket}
+		sender := ""
+		if old.From != "" && old.From != self.SessionID {
+			next.From, next.FromLabel, next.Socket, sender = old.From, old.FromLabel, old.Socket, old.From
+		}
+		pending, err := d.checkSpawnLimit()
+		if err != nil {
+			return err
+		}
+		account, ok := pick(sender, pending)
+		if !ok {
+			return ErrNoAccount
+		}
+		rec, err := d.newSpawn(account, id)
+		if err != nil {
+			return err
+		}
+		before := t
+		t.Owner = spawnLabel + rec.Token[:spawnLabelLen]
+		next.CreatedAt, next.Task, next.ToLabel, next.Brief = d.now(), id, t.Owner, brief(t)
+		next.State, next.Spawn, next.Former = OfferOffered, rec.Token, append(former, self.SessionID)
+		if err := d.Reg.Put(t); err != nil {
+			return errors.Join(fmt.Errorf("store task %q: %w", id, err), d.removeSpawn(rec.Token))
+		}
+		err = d.writeOffer(next)
+		if err == nil {
+			err = d.journalSpawn(id)
+		}
+		if err == nil {
+			err = d.journalOffer(EventMoved, next, t.Scope)
+		}
+		if err != nil {
+			return errors.Join(err, d.Reg.Put(before), d.removeSpawn(rec.Token))
+		}
+		offer, spawn = next, Spawn{Token: rec.Token, Account: account}
+		return nil
+	})
+	if err != nil {
+		return Offer{}, Spawn{}, err
+	}
+	return offer, spawn, nil
+}
+
+func (d Deps) formerHolders(id string) ([]string, error) {
+	o, err := d.readOffer(id)
+	if errors.Is(err, registry.ErrNotFound) {
+		return nil, nil
+	}
+	return o.Former, err
+}
+
+// MovedFrom reports whether task id moved away from session.
+func MovedFrom(d Deps, id, session string) (bool, error) {
+	o, err := d.readOffer(id)
+	if errors.Is(err, registry.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return o.MovedFrom(session), nil
+}
+
+// MovedFrom reports whether the task of o moved away from session.
+func (o Offer) MovedFrom(session string) bool {
+	return o.To != session && slices.Contains(o.Former, session)
+}
+
+// RecordFailure notes that account ran out, which its session record forgets when it ends.
+func RecordFailure(d Deps, account string) error {
+	err := d.Reg.Journal(registry.Entry{Time: d.now(), Event: EventAccountFailed, Fields: map[string]string{fieldAccount: account}})
+	if err != nil {
+		return fmt.Errorf("journal %s: %w", EventAccountFailed, err)
+	}
+	return nil
+}
+
+// FailedAccounts returns the accounts that ran out in the last hour.
+func FailedAccounts(d Deps) ([]string, error) {
+	entries, err := d.Reg.Entries()
+	if err != nil {
+		return nil, fmt.Errorf("read journal: %w", err)
+	}
+	since := d.now().Add(-failureSpan)
+	var out []string
+	for _, e := range entries {
+		if e.Event == EventAccountFailed && e.Time.After(since) {
+			out = append(out, e.Fields[fieldAccount])
+		}
+	}
+	return out, nil
+}

@@ -39,6 +39,11 @@ func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer, f
 	if self.Spawned {
 		return spawner{}, task.ErrSpawned
 	}
+	return a.spawnerFor(ctx, repo, from)
+}
+
+// spawnerFor is newSpawner without the refusal of a spawned session, for a takeover.
+func (a *app) spawnerFor(ctx context.Context, repo gitx.Repo, from caller) (spawner, error) {
 	accounts, err := peers.SpawnAccounts(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
 		return spawner{}, err
@@ -67,7 +72,7 @@ func (s spawner) open(ctx context.Context, deps task.Deps, sp task.Spawn, prompt
 		err = s.launcher.Launch(ctx, s.dir, argv)
 	}
 	if err != nil {
-		return errors.Join(err, task.CancelSpawn(ctx, deps, sp.Token))
+		return errors.Join(err, task.CancelSpawn(context.WithoutCancel(ctx), deps, sp.Token))
 	}
 	return nil
 }

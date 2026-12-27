@@ -248,6 +248,9 @@ func handoffNotes(offers []task.Offer, session string, now time.Time) peers.Hand
 		if o.To == session && o.State == task.OfferOffered {
 			h.Pending = append(h.Pending, o.Task)
 		}
+		if o.Open() && o.MovedFrom(session) {
+			h.Moved = append(h.Moved, o.Task)
+		}
 		recent := now.Sub(o.ClosedAt) <= closedNotice
 		taken := o.State == task.OfferExpired || o.State == task.OfferLost
 		if o.To == session && (taken || o.State == task.OfferWithdrawn) && recent {
