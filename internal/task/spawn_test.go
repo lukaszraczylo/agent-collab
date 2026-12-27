@@ -269,6 +269,11 @@ func TestSpawnedProcess(t *testing.T) {
 	got, err = task.SpawnedProcess(h.Deps, []int{77})
 	require.NoError(t, err)
 	assert.False(t, got)
+
+	h.running()
+	got, err = task.SpawnedProcess(h.Deps, []int{2})
+	require.NoError(t, err)
+	assert.False(t, got, "a later process can reuse the pid of a session that ended")
 }
 
 func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {

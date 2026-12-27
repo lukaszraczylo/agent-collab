@@ -254,7 +254,8 @@ func SpawnedProcess(d Deps, pids []int) (bool, error) {
 	for _, token := range tokens {
 		// A record that cannot be read names no process; it still counts against the limit.
 		rec, err := d.readSpawn(token)
-		if err != nil || rec.Session == "" {
+		// A later process can reuse the pid of a session that ended.
+		if err != nil || rec.Session == "" || !d.running(rec.Socket) {
 			continue
 		}
 		if pid, ok := peers.PID(rec.Socket); ok && slices.Contains(pids, pid) {
@@ -262,6 +263,13 @@ func SpawnedProcess(d Deps, pids []int) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+func (d Deps) running(socket string) bool {
+	if d.Running == nil {
+		return peers.Running(socket)
+	}
+	return d.Running(socket)
 }
 
 // checkSpawnLimit applies the hourly cap, counts the spawned sessions that run or can still
@@ -273,10 +281,6 @@ func (d Deps) checkSpawnLimit() (pending []string, err error) {
 	tokens, err := d.spawnTokens()
 	if err != nil {
 		return nil, err
-	}
-	running := d.Running
-	if running == nil {
-		running = peers.Running
 	}
 	live := 0
 	for _, token := range tokens {
@@ -292,7 +296,7 @@ func (d Deps) checkSpawnLimit() (pending []string, err error) {
 			over = age > spawnKept
 			counts = !over
 		case rec.Session != "":
-			counts = running(rec.Socket)
+			counts = d.running(rec.Socket)
 			over = !counts
 		default:
 			age := d.now().Sub(rec.CreatedAt)

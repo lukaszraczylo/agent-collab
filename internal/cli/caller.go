@@ -29,9 +29,9 @@ type caller struct {
 	args []string
 }
 
-// verifyCaller walks up from this process to the one that names the socket of self, because a
-// session can set the socket variable to that of a peer. It marks self as spawned when collab
-// started that process or one above it.
+// verifyCaller requires that the nearest claude above this process is the one that names the
+// socket of self: a session, or a claude that it starts, can set the socket variable to that of
+// another. It marks self as spawned when collab started any process above this one.
 func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Peer) (caller, error) {
 	want, ok := peers.PID(self.Socket)
 	if !ok {
@@ -39,25 +39,26 @@ func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Pe
 	}
 	var (
 		found   caller
+		nearest int // pid of the first claude above this process
 		lineage []int
 	)
 	for pid, depth := a.env.PID, 0; pid > 1 && depth < maxLineage; depth++ {
 		parent, args, err := a.process(ctx, pid)
 		if err != nil {
 			// The processes above the claude one can belong to another user.
-			if found.args != nil {
+			if nearest != 0 {
 				break
 			}
 			return caller{}, fmt.Errorf("%w: %w", errNotCaller, err)
 		}
-		if pid == want && depth > 0 && isClaude(args) {
-			found.args = args
+		if nearest == 0 && depth > 0 && isClaude(args) {
+			nearest, found.args = pid, args
 		}
 		lineage = append(lineage, pid)
 		pid = parent
 	}
-	if found.args == nil {
-		return caller{}, fmt.Errorf("%w: process %d is not a claude above this command", errNotCaller, want)
+	if nearest != want {
+		return caller{}, fmt.Errorf("%w: process %d is not the nearest claude above this command", errNotCaller, want)
 	}
 	spawned, err := task.SpawnedProcess(a.taskDeps(commonDir), lineage)
 	if err != nil {

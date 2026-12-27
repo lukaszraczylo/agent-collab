@@ -225,6 +225,13 @@ func TestSpawnAndHandoffNeedTheCallersClaudeProcess(t *testing.T) {
 		"socket of another session": {collabPID: "4000 zsh", 4000: "1 claude --dangerously-skip-permissions"},
 		"ancestor is not claude":    {socketPID: "1 /bin/zsh -c claude"},
 		"collab is the socket pid":  {collabPID: "1 collab"},
+		// The socket variable names the outer claude, which has fewer restrictions.
+		"claude inside the claude of the socket": {
+			collabPID: "4001 collab",
+			4001:      "4000 /bin/zsh -c x",
+			4000:      strconv.Itoa(socketPID) + " claude -p --disallowedTools Bash",
+			socketPID: "1 claude --dangerously-skip-permissions",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, f, a, b := spawnSetup(t)
