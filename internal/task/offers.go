@@ -117,6 +117,12 @@ func (o Offer) valid() error {
 	return nil
 }
 
+// ReceivedBy reports whether the session is the receiver. The socket finds it after /clear,
+// which gives it a new session id.
+func (o Offer) ReceivedBy(session, socket string) bool {
+	return session != "" && o.To == session || socket != "" && o.ToSocket == socket
+}
+
 // returned reports whether a carried task went back to its sender.
 func (o Offer) returned() bool {
 	switch o.State {

@@ -74,7 +74,7 @@ func (d Deps) holding(t registry.Task, self peers.Peer) (Offer, bool, error) {
 	if !o.Open() || o.ToLabel != t.Owner {
 		return Offer{}, owns(t, self), nil
 	}
-	return o, owns(t, self) || o.To == self.SessionID || o.ToSocket == self.Socket, nil
+	return o, owns(t, self) || o.ReceivedBy(self.SessionID, self.Socket), nil
 }
 
 // MoveTask offers a task that self holds to a new session, which the caller starts on the
@@ -188,7 +188,7 @@ func MovedFrom(d Deps, id, session, socket string) (bool, error) {
 // MovedFrom reports whether the task of o moved away from the session. socket can be empty.
 // The receiver of a carried task that went back counts too.
 func (o Offer) MovedFrom(session, socket string) bool {
-	if o.To == session || socket != "" && o.ToSocket == socket {
+	if o.ReceivedBy(session, socket) {
 		return o.returned()
 	}
 	return slices.Contains(o.Former, session) || socket != "" && slices.Contains(o.FormerSockets, socket)

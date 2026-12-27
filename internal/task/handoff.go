@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -133,7 +134,7 @@ func (d Deps) checkSender(self peers.Peer, offers []Offer) error {
 		return ErrSpawned
 	}
 	for _, o := range offers {
-		if o.Open() && o.To == self.SessionID {
+		if o.Open() && o.ReceivedBy(self.SessionID, self.Socket) {
 			return ErrOnward
 		}
 	}
@@ -162,11 +163,8 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 	if err != nil {
 		return peers.Peer{}, err
 	}
-	busy := map[string]bool{}
-	for _, o := range offers {
-		if o.Open() {
-			busy[o.To] = true
-		}
+	busy := func(p peers.Peer) bool {
+		return slices.ContainsFunc(offers, func(o Offer) bool { return o.Open() && o.ReceivedBy(p.SessionID, p.Socket) })
 	}
 	if err := d.checkSender(self, offers); err != nil {
 		return peers.Peer{}, err
@@ -174,7 +172,7 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 	var best peers.Peer
 	now := d.now()
 	for _, p := range live {
-		if p.SessionID == self.SessionID || busy[p.SessionID] || !p.Eligible(now) || p.Valid() != nil {
+		if p.SessionID == self.SessionID || busy(p) || !p.Eligible(now) || p.Valid() != nil {
 			continue
 		}
 		if best.SessionID == "" || p.IdleSince.Before(best.IdleSince) {
@@ -285,7 +283,7 @@ func (d Deps) received(id string, self peers.Peer) (Offer, error) {
 	if err != nil {
 		return Offer{}, err
 	}
-	if o.To != self.SessionID {
+	if !o.ReceivedBy(self.SessionID, self.Socket) {
 		return Offer{}, fmt.Errorf("%w: task %q", ErrNotYours, id)
 	}
 	return o, nil
@@ -324,8 +322,8 @@ func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
 		}
 		// The list of a spawned receiver can be older than its record, so only time closes its offer.
 		starting := o.Spawn != "" && o.State == OfferOffered && d.now().Sub(o.CreatedAt) <= acceptWindow
-		// /clear gives the receiver of a carried task a new session id on the same socket.
-		cleared := o.Previous != "" && sockets[o.ToSocket]
+		// /clear gives the receiver a new session id on the same socket.
+		cleared := sockets[o.ToSocket]
 		state, err := d.verdict(o, !starting && !cleared && !usable[o.To])
 		if err == nil && state != "" {
 			var c Offer

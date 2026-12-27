@@ -128,7 +128,7 @@ func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
 	}
 	hadTask := rec.Task != "" || slices.ContainsFunc(tasks, mine)
 	for _, o := range offers {
-		to := o.To == self.SessionID || o.ToSocket == self.Socket || o.Spawn == rec.Token
+		to := o.ReceivedBy(self.SessionID, self.Socket) || o.Spawn == rec.Token
 		hadTask = hadTask || to
 		if err := keptBy(o, to, rec, self, tasks); err != nil {
 			return err

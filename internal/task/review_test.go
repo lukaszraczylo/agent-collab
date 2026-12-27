@@ -107,6 +107,45 @@ func TestCarryRefusesSyncAndRetryOfFormerHolder(t *testing.T) {
 	assert.True(t, got.Rebased)
 }
 
+// /clear gives the receiver a new session id on the same socket.
+func TestClearedReceiverKeepsAndAnswersItsOffer(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	h.offer(t, sender, "a", receiver)
+	_, _, err := task.Accept(context.Background(), h.Deps, "a", receiver)
+	require.NoError(t, err)
+	cleared := receiver
+	cleared.SessionID, cleared.Label = "session-cleared", "peer-cleared"
+
+	assert.Empty(t, h.reap(t, sender, cleared))
+	assert.Equal(t, registry.StateActive, h.get(t, "a").State)
+
+	_, _, err = h.handoff(cleared, "b", cleared, h.peer(3, time.Hour))
+	require.ErrorIs(t, err, task.ErrOnward)
+	_, _, err = h.handoff(sender, "c", cleared)
+	require.ErrorIs(t, err, task.ErrNoPeer, "it still has an open offer")
+
+	_, err = task.Decline(context.Background(), h.Deps, "a", cleared)
+	require.NoError(t, err)
+}
+
+func TestClearedReceiverOfCarriedTaskCanDecline(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	_, wip := h.held(t, sender, "a")
+	_, _, err := h.carry(sender, "a", receiver)
+	require.NoError(t, err)
+	cleared := receiver
+	cleared.SessionID = "session-cleared"
+
+	_, err = task.Decline(context.Background(), h.Deps, "a", cleared)
+	require.NoError(t, err)
+
+	assert.Equal(t, sender.Label, h.get(t, "a").Owner)
+	assert.True(t, h.movedFrom(t, "a", cleared))
+	assert.FileExists(t, wip)
+}
+
 // A linear rebase does not replay a merge commit.
 func TestSyncRefusesToDropMergeCommitContent(t *testing.T) {
 	for name, tc := range map[string]struct {

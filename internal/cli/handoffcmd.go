@@ -246,7 +246,7 @@ func (a *app) printStopOrder(commonDir string, o task.Offer) {
 	if err != nil {
 		a.warn(err)
 	}
-	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.SessionID == o.To })
+	i := slices.IndexFunc(live, func(p peers.Peer) bool { return o.ReceivedBy(p.SessionID, p.Socket) })
 	if i < 0 {
 		a.printf(a.env.Stdout, "%s: was handed to session %s, which has no record. If that session is open, tell it now:\n",
 			o.Task, o.ToLabel)
@@ -261,7 +261,8 @@ func (a *app) printStopOrder(commonDir string, o task.Offer) {
 func handoffNotes(offers []task.Offer, session, socket string, now time.Time) peers.Handoffs {
 	var h peers.Handoffs
 	for _, o := range offers {
-		if o.To == session && o.State == task.OfferOffered {
+		to := o.ReceivedBy(session, socket)
+		if to && o.State == task.OfferOffered {
 			h.Pending = append(h.Pending, o.Task)
 		}
 		if o.Open() && o.MovedFrom(session, socket) {
@@ -269,7 +270,7 @@ func handoffNotes(offers []task.Offer, session, socket string, now time.Time) pe
 		}
 		recent := now.Sub(o.ClosedAt) <= closedNotice
 		taken := o.State == task.OfferExpired || o.State == task.OfferLost
-		if o.To == session && (taken || o.State == task.OfferWithdrawn) && recent {
+		if to && (taken || o.State == task.OfferWithdrawn) && recent {
 			h.Withdrawn = append(h.Withdrawn, o.Task)
 		}
 		if o.From == session && (taken || o.State == task.OfferDeclined) && recent {
