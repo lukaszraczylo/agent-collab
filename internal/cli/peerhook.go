@@ -28,6 +28,9 @@ const (
 	hookEventSessionStart = "SessionStart"
 	hookEventPrompt       = "UserPromptSubmit"
 
+	// sourceCompact is the SessionStart source of a compaction, which can happen mid-turn.
+	sourceCompact = "compact"
+
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 
 	noPeersText = "collab: no other session is active. The earlier peer list is void. " +
@@ -39,6 +42,7 @@ type peerHookInput struct {
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
 	Error     string `json:"error"`
+	Source    string `json:"source"`
 	// BackgroundTasks is the work that still runs when the Stop hook fires.
 	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 }
@@ -98,11 +102,11 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 	}
 	tasks, enabled, err := a.peersEnabled(ctx, s)
 	if err != nil || !enabled {
-		return err
+		return errors.Join(err, a.revokePeer(s))
 	}
 	handoff, err := peers.HandoffOptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
 	if err != nil {
-		return err
+		return errors.Join(err, a.revokePeer(s))
 	}
 	if event == subStopFailure {
 		switch s.in.Error {
@@ -143,6 +147,16 @@ func (a *app) baseEnabled(ctx context.Context, s peerSession, tasks []registry.T
 	}
 	_, _, err = hook.BaseConfig(ctx, a.env.Git, s.dir, cfg.Base, nil)
 	return err
+}
+
+// revokePeer makes an existing record ineligible: a hook that cannot confirm the opt-ins must not leave it idle with handoff on.
+func (a *app) revokePeer(s peerSession) error {
+	p, ok, err := s.store.Get(s.in.SessionID)
+	if err != nil || !ok {
+		return err
+	}
+	p.Handoff, p.IdleSince, p.UpdatedAt = false, time.Time{}, a.env.Now()
+	return s.store.Put(p)
 }
 
 // markPeer records the failure of a session that has a record.
@@ -201,9 +215,13 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task, 
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
 	now := a.env.Now()
 	self.Socket, self.UpdatedAt, self.Handoff = socket, now, handoff
-	// A new session waits for its user; a prompt makes it busy.
-	self.IdleSince = time.Time{}
-	if event == subSessionStart {
+	// A new session waits for its user; a prompt makes it busy. A compaction changes neither.
+	switch {
+	case event != subSessionStart:
+		self.IdleSince = time.Time{}
+	case s.in.Source == sourceCompact:
+		self.IdleSince = p.IdleSince
+	default:
 		self.IdleSince = now
 	}
 	// Put first: it drops an earlier record of this socket, which must not show as a peer.

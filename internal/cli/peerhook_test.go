@@ -3,9 +3,11 @@ package cli_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lukaszraczylo/agent-collab/internal/cli"
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
 )
 
@@ -462,4 +465,74 @@ func TestPeersCommand(t *testing.T) {
 	}
 	assert.Equal(t, cli.ExitError, h.base("peers", "gone").code)
 	assert.Equal(t, cli.ExitError, h.base("peers", "away", "back").code)
+}
+
+// failKeyGit fails every git command that names key.
+type failKeyGit struct {
+	gitx.Runner
+	key string
+}
+
+func (f failKeyGit) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if slices.Contains(args, f.key) {
+		return "", errors.New("git failed")
+	}
+	return f.Runner.Run(ctx, dir, args...)
+}
+
+func TestPeerHookRevokesWhenNotEnabled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		disable func(*harness)
+		warns   bool
+	}{
+		"collab.peers withdrawn": {disable: func(h *harness) { h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.peers") }},
+		"base config gone": {disable: func(h *harness) {
+			h.gitIn(h.repo.Dir, "rm", "-q", ".collab.yaml")
+			h.gitIn(h.repo.Dir, "commit", "-q", "-m", "drop config")
+		}},
+		"base check fails": {warns: true, disable: func(h *harness) {
+			h.gitIn(h.repo.Dir, "checkout", "-q", "-b", "feature")
+			h.commitIn(h.repo.Dir, "name a missing base", map[string]string{".collab.yaml": "base: nowhere\n"})
+		}},
+		"handoff check fails": {warns: true, disable: func(h *harness) { h.git = failKeyGit{Runner: h.git, key: "collab.handoff"} }},
+	} {
+		for _, event := range []string{"session-start", "prompt", "stop-failure"} {
+			t.Run(name+"/"+event, func(t *testing.T) {
+				h, a, _ := twoSessions(t)
+				a.handoff().hook("session-start")
+				require.True(t, a.peer().Handoff)
+				require.False(t, a.peer().IdleSince.IsZero())
+
+				tc.disable(h)
+				r := h.mustOK(a.hookIn(h.repo.Dir, event, a.input(h.repo.Dir, "rate_limit")))
+				assert.Empty(t, r.out)
+				assert.Equal(t, tc.warns, r.err != "", r.err)
+				assert.False(t, a.peer().Handoff)
+				assert.True(t, a.peer().IdleSince.IsZero())
+			})
+		}
+	}
+}
+
+func (s session) compact() {
+	s.h.t.Helper()
+	data, err := json.Marshal(map[string]string{"session_id": s.id, "cwd": s.h.repo.Dir, "source": "compact"})
+	require.NoError(s.h.t, err)
+	s.h.mustOK(s.hookIn(s.h.repo.Dir, "session-start", string(data)))
+}
+
+func TestPeerHookCompactKeepsIdleState(t *testing.T) {
+	_, a, _ := twoSessions(t)
+	a.compact()
+	assert.True(t, a.peer().IdleSince.IsZero(), "no record: the compaction can be mid-turn")
+
+	a.hook("stop")
+	idle := a.peer().IdleSince
+	require.False(t, idle.IsZero())
+	a.compact()
+	assert.Equal(t, idle, a.peer().IdleSince, "idle stays idle")
+
+	a.hook("prompt")
+	a.compact()
+	assert.True(t, a.peer().IdleSince.IsZero(), "busy stays busy")
 }
