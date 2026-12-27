@@ -43,15 +43,29 @@ var (
 	ErrRateLimited = errors.New("handoff limit reached")
 )
 
-// HandoffInput is the task that a session offers to a peer.
+// HandoffInput is the task that a session offers to a peer. Without a scope it names a task
+// that the session holds, which the receiver carries on.
 type HandoffInput struct {
 	ID    string
 	Brief string
 	Scope []string
+	// NoBrief tells the receiver to ask the sender instead of reading a brief.
+	NoBrief bool
 }
 
-// Handoff creates a task for the longest idle eligible peer and offers it. The task
-// reserves its scope until the receiver declines or the offer is reaped.
+const noBrief = "No brief. Ask the sender at uds:%s with SendMessage, " +
+	"and read git status and git log %s..HEAD in the worktree.\n"
+
+// brief returns the text of the offer of t.
+func (in HandoffInput) brief(t registry.Task, self peers.Peer) string {
+	if in.NoBrief {
+		return fmt.Sprintf(noBrief, self.Socket, t.Base)
+	}
+	return in.Brief
+}
+
+// Handoff offers a task to the longest idle eligible peer: a new one, or without a scope one
+// that self holds. A new task reserves its scope until the receiver declines or the offer is reaped.
 func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peers.Peer, live []peers.Peer) (Offer, registry.Task, error) {
 	want, err := checkHandoff(in, self)
 	if err != nil {
@@ -74,13 +88,24 @@ func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peer
 		if err != nil {
 			return err
 		}
+		if len(in.Scope) == 0 {
+			t, err := d.carryable(in.ID, self)
+			if err != nil {
+				return err
+			}
+			offer, out, err = d.carry(t, Offer{
+				From: self.SessionID, FromLabel: self.Label, Socket: self.Socket,
+				To: to.SessionID, ToLabel: to.Label, ToSocket: to.Socket, Brief: in.brief(t, self),
+			})
+			return err
+		}
 		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: to.Label, Scope: want}, want)
 		if err != nil {
 			return err
 		}
 		offer = Offer{
 			CreatedAt: d.now(), Task: in.ID, From: self.SessionID, FromLabel: self.Label,
-			To: to.SessionID, ToLabel: to.Label, Brief: in.Brief, Socket: self.Socket, ToSocket: to.Socket, State: OfferOffered,
+			To: to.SessionID, ToLabel: to.Label, Brief: in.brief(out, self), Socket: self.Socket, ToSocket: to.Socket, State: OfferOffered,
 		}
 		return d.publish(offer, out.Scope)
 	})
@@ -119,11 +144,14 @@ func checkHandoff(in HandoffInput, self peers.Peer) ([]string, error) {
 	if err := registry.ValidID(in.ID); err != nil {
 		return nil, err
 	}
-	if len(in.Brief) == 0 || len(in.Brief) > maxBrief || !utf8.ValidString(in.Brief) {
+	if !in.NoBrief && (len(in.Brief) == 0 || len(in.Brief) > maxBrief || !utf8.ValidString(in.Brief)) {
 		return nil, fmt.Errorf("a brief needs 1 to %d bytes of UTF-8, got %d bytes", maxBrief, len(in.Brief))
 	}
 	if err := self.Valid(); err != nil {
 		return nil, err
+	}
+	if len(in.Scope) == 0 {
+		return nil, nil
 	}
 	return normalizeScope(in.Scope)
 }
@@ -317,6 +345,9 @@ func (d Deps) verdict(o Offer, gone bool) (OfferState, error) {
 		return OfferDone, nil
 	case err != nil:
 		return "", err
+	// A carry or a return that stopped half way left the task with its sender.
+	case o.Previous != "" && t.Owner == o.Previous:
+		return OfferLost, nil
 	// Another owner means the id was started or adopted again, so the offer no longer covers it.
 	case !t.State.Live() || t.Owner != o.ToLabel:
 		return OfferDone, nil
@@ -331,7 +362,7 @@ func (d Deps) verdict(o Offer, gone bool) (OfferState, error) {
 	return "", nil
 }
 
-// closeOffer releases the task unless the offer is done, then stores and journals the state.
+// closeOffer releases or returns the task unless the offer is done, then stores and journals the state.
 // The release comes first, so a failure leaves the offer open for the next reap.
 func (d Deps) closeOffer(o Offer, state OfferState) (Offer, error) {
 	event := map[OfferState]string{
@@ -349,6 +380,9 @@ func (d Deps) closeOffer(o Offer, state OfferState) (Offer, error) {
 			return Offer{}, err
 		}
 		scope = t.Scope
+		if o.Previous != "" {
+			o.Former, o.FormerSockets = without(o.Former, o.From), without(o.FormerSockets, o.Socket)
+		}
 	}
 	o.State, o.ClosedAt = state, d.now()
 	if err := d.writeOffer(o); err != nil {
@@ -398,7 +432,8 @@ func (d Deps) notify(o Offer, err error) {
 	}
 }
 
-// release abandons the offered task. A queued task stays queued; its worktree and branch always stay.
+// release abandons the offered task, or returns a carried one to its sender. A queued task
+// stays queued; its worktree and branch always stay.
 func (d Deps) release(o Offer) error {
 	t, err := d.Reg.Get(o.Task)
 	if errors.Is(err, registry.ErrNotFound) {
@@ -410,9 +445,16 @@ func (d Deps) release(o Offer) error {
 	if !t.State.Live() || t.State == registry.StateQueued || t.Owner != o.ToLabel {
 		return nil
 	}
-	t.State = registry.StateAbandoned
+	if o.Previous != "" {
+		t.Owner, t.Socket = o.Previous, o.Socket
+	} else {
+		t.State = registry.StateAbandoned
+	}
 	if err := d.Reg.Put(t); err != nil {
 		return fmt.Errorf("store task %q: %w", t.ID, err)
+	}
+	if o.Previous != "" {
+		return nil
 	}
 	return d.journal(EventAbandoned, t.ID, nil)
 }

@@ -212,13 +212,16 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, {text: "error, for example away outside a recorded session", code: ExitError}},
 		},
 		"handoff": {
-			synopsis: "<id> --scope <prefix> [--scope ...] --brief <file|-> | accept <id> | decline <id>", flagged: true,
+			synopsis: "<id> [--scope <prefix> ...] [--brief <file|->] | accept <id> | decline <id>", flagged: true,
 			about: "Hands a task to another Claude Code session of this repository. " +
-				"The first form claims the scope, creates the task for the session that is idle longest and prints its address and the message to send it. " +
+				"With --scope, the first form claims the scope, creates the task for the session that is idle longest and prints its address and the message to send it. " +
+				"Without --scope, <id> is an active task that this session holds: the receiver carries it on in the same worktree and branch, " +
+				"and this session cannot edit there. " +
 				"When none is idle and the account is listed in `git config collab.spawn`, it opens a new session that accepts the offer itself (see `collab spawn`). " +
 				"--brief reads 1 to 8000 bytes of instructions from a file, or from stdin with `-`. " +
+				"Without it, the offer tells the receiver to ask the sender. " +
 				"`accept` prints the brief, the worktree and the address of the sender; only the receiver can run it, within 5 minutes. " +
-				"`decline` releases the task and keeps its worktree. " +
+				"`decline` releases the task and keeps its worktree. A carried task goes back to the sender and stays active. " +
 				"Every form needs a recorded session. All forms except `decline` also need its account in `git config collab.peers` and `collab.handoff`.",
 			exits: []exitText{exitOKText, {text: "error, for example no session can take the task", code: ExitError}},
 		},

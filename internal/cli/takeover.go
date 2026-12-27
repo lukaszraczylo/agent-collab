@@ -76,8 +76,10 @@ func (a *app) takeover(ctx context.Context, s peerSession) (launch func(context.
 		return text
 	}
 	type move struct {
-		task  string
-		spawn task.Spawn
+		// outcome says what happens to the task when its session does not start.
+		outcome string
+		task    string
+		spawn   task.Spawn
 	}
 	var moves []move
 	failed := []error{heldErr}
@@ -87,13 +89,17 @@ func (a *app) takeover(ctx context.Context, s peerSession) (launch func(context.
 			failed = append(failed, fmt.Errorf("task %q stays with this session: %w", id, err))
 			continue
 		}
-		moves = append(moves, move{task: offer.Task, spawn: next})
+		outcome := "was released"
+		if offer.Previous != "" {
+			outcome = "went back to its sender"
+		}
+		moves = append(moves, move{task: offer.Task, spawn: next, outcome: outcome})
 	}
 	launch = func(ctx context.Context) error {
 		var failed []error
 		for _, m := range moves {
 			if err := sp.open(ctx, deps, m.spawn, fmt.Sprintf(spawnPrompt, m.task)); err != nil {
-				failed = append(failed, fmt.Errorf("task %q was released and its worktree kept: %w", m.task, err))
+				failed = append(failed, fmt.Errorf("task %q %s and its worktree kept: %w", m.task, m.outcome, err))
 			}
 		}
 		return errors.Join(failed...)

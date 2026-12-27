@@ -25,6 +25,8 @@ const (
 	ownTaskNote  = "start your own task before you edit: the base checkout refuses edits while tasks are live"
 	stopOrder    = "collab handoff %s withdrawn: stop work on it now, do not edit or commit in its worktree, " +
 		"and reply when you stopped"
+	carriedNote  = "do not edit %s now: the receiver carries the task on. It comes back to you if the offer is not taken"
+	carriedFirst = "run git status and git log %s..HEAD first\n"
 	// closedNotice is how long the sender and the receiver are told about a released offer.
 	closedNotice = time.Hour
 
@@ -54,9 +56,9 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	answer := len(pos) > 0 && (pos[0] == subAccept || pos[0] == subDecline)
 	switch {
 	case answer && len(pos) == 2 && len(scopes) == 0 && *brief == "":
-	case !answer && len(pos) == 1 && len(scopes) > 0 && *brief != "":
+	case !answer && len(pos) == 1:
 	default:
-		return a.usageError("handoff takes <id> with --scope and --brief, or accept <id>, or decline <id>")
+		return a.usageError("handoff takes <id> [--scope <path>] [--brief <file|->], or accept <id>, or decline <id>")
 	}
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
@@ -64,7 +66,7 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	}
 	// Read the brief before the live list: stdin can take long, and a stale list releases offers.
 	var text string
-	if !answer {
+	if !answer && *brief != "" {
 		if text, err = a.readBrief(*brief); err != nil {
 			return a.fail(err)
 		}
@@ -96,7 +98,7 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	case subDecline:
 		return a.declineOffer(ctx, deps, pos[1], self)
 	}
-	return a.sendOffer(ctx, deps, task.HandoffInput{ID: pos[0], Brief: text, Scope: scopes}, self, live, from)
+	return a.sendOffer(ctx, deps, task.HandoffInput{ID: pos[0], Brief: text, Scope: scopes, NoBrief: *brief == ""}, self, live, from)
 }
 
 // requireHandoffOptIn reads both git config keys, because the flag in the record can be old.
@@ -143,6 +145,10 @@ func (a *app) sendOffer(ctx context.Context, deps task.Deps, in task.HandoffInpu
 	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.SessionID == offer.To })
 	a.printf(a.env.Stdout, "receiver: %s\naddress: uds:%s\nsend it this message:\n%s\n%s\n",
 		offer.ToLabel, live[i].Socket, fmt.Sprintf(offerMessage, offer.Task), ownTaskNote)
+	if offer.Previous != "" {
+		a.printf(a.env.Stdout, carriedNote+"\n", t.Worktree)
+		return ExitOK
+	}
 	a.warnLooseScope(ctx, t.BaseSHA, t.Scope)
 	return ExitOK
 }
@@ -156,8 +162,12 @@ func (a *app) acceptOffer(ctx context.Context, deps task.Deps, id string, self p
 	if offer.Original != "" {
 		brief += originalHeading + offer.Original
 	}
-	a.printf(a.env.Stdout, briefWarning+"\n"+briefBegin+"\n%s"+briefEnd+"\nworktree: %s\ncommit, run collab submit, then tell uds:%s\n",
-		offer.FromLabel, briefQuote, quoteBrief(brief), t.Worktree, offer.Socket)
+	var first string
+	if offer.Previous != "" {
+		first = fmt.Sprintf(carriedFirst, t.Base)
+	}
+	a.printf(a.env.Stdout, briefWarning+"\n"+briefBegin+"\n%s"+briefEnd+"\nworktree: %s\n%scommit, run collab submit, then tell uds:%s\n",
+		offer.FromLabel, briefQuote, quoteBrief(brief), t.Worktree, first, offer.Socket)
 	return ExitOK
 }
 

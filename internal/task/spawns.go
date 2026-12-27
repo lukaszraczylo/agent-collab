@@ -70,7 +70,7 @@ type spawnRecord struct {
 	Spent     bool      `json:"spent,omitempty"`   // ran out of usage, so it takes no place
 }
 
-// HandoffSpawn creates a task and an offer with no receiver, for a session that the caller
+// HandoffSpawn is Handoff with an offer with no receiver, for a session that the caller
 // starts on the account that pick returns. pick gets the accounts of the spawns not yet bound.
 func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self peers.Peer, live []peers.Peer,
 	pick func(pending []string) (string, bool),
@@ -100,6 +100,12 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 		if err := d.checkSender(self, offers); err != nil {
 			return err
 		}
+		var held registry.Task
+		if len(in.Scope) == 0 {
+			if held, err = d.carryable(in.ID, self); err != nil {
+				return err
+			}
+		}
 		pending, err := d.checkSpawnLimit()
 		if err != nil {
 			return err
@@ -113,13 +119,30 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 			return err
 		}
 		label := spawnLabel + rec.Token[:spawnLabelLen]
+		if len(in.Scope) == 0 {
+			offer, out, err = d.carry(held, Offer{
+				From: self.SessionID, FromLabel: self.Label, Socket: self.Socket,
+				ToLabel: label, Brief: in.brief(held, self), Spawn: rec.Token,
+			})
+			if err == nil {
+				if err = d.journalSpawn(in.ID); err != nil {
+					_, cerr := d.closeOffer(offer, OfferLost)
+					err = errors.Join(err, cerr)
+				}
+			}
+			if err != nil {
+				return errors.Join(err, d.removeSpawn(rec.Token))
+			}
+			spawn = Spawn{Token: rec.Token, Account: account}
+			return nil
+		}
 		out, err = d.startLocked(ctx, dir, repo, StartInput{ID: in.ID, Owner: label, Scope: want}, want)
 		if err != nil {
 			return errors.Join(err, d.removeSpawn(rec.Token))
 		}
 		offer = Offer{
 			CreatedAt: d.now(), Task: in.ID, From: self.SessionID, FromLabel: self.Label,
-			ToLabel: label, Brief: in.Brief, Socket: self.Socket, State: OfferOffered, Spawn: rec.Token,
+			ToLabel: label, Brief: in.brief(out, self), Socket: self.Socket, State: OfferOffered, Spawn: rec.Token,
 		}
 		if err := d.publish(offer, out.Scope); err != nil {
 			return errors.Join(err, d.removeSpawn(rec.Token))

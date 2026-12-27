@@ -148,8 +148,6 @@ func TestHandoffCommandUsage(t *testing.T) {
 	brief := []string{"--brief", "-"}
 	for name, args := range map[string][]string{
 		"nothing":           {},
-		"no brief":          {"one", "--scope", "pkg"},
-		"no scope":          append([]string{"one"}, brief...),
 		"accept without id": {"accept"},
 		"accept with flags": append([]string{"accept", "one"}, brief...),
 		"two ids":           append([]string{"one", "two", "--scope", "pkg"}, brief...),

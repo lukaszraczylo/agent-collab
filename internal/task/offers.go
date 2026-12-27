@@ -64,6 +64,8 @@ type Offer struct {
 	State OfferState `json:"state"`
 	// Original is the brief of the handoff, kept when a takeover replaces Brief.
 	Original string `json:"original,omitempty"`
+	// Previous is the owner of a carried task, which gets it back when the receiver does not take it.
+	Previous string `json:"previous,omitempty"`
 	// Former lists the sessions that the task moved away from.
 	Former []string `json:"former,omitempty"`
 	// FormerSockets finds a former holder again after /clear gave it a new session id.
@@ -93,6 +95,9 @@ func (o Offer) valid() error {
 			return errors.New("invalid session, label or socket")
 		}
 	}
+	if o.Previous != "" && (peers.Peer{SessionID: o.From, Label: o.Previous, Socket: o.Socket}).Valid() != nil {
+		return errors.New("invalid previous owner")
+	}
 	for _, id := range o.Former {
 		if (peers.Peer{SessionID: id, Label: o.FromLabel, Socket: o.Socket}).Valid() != nil {
 			return errors.New("invalid former session")
@@ -110,6 +115,15 @@ func (o Offer) valid() error {
 		return errors.New("invalid brief length")
 	}
 	return nil
+}
+
+// returned reports whether a carried task went back to its sender.
+func (o Offer) returned() bool {
+	switch o.State {
+	case OfferDeclined, OfferExpired, OfferLost:
+		return o.Previous != ""
+	}
+	return false
 }
 
 // Released reports whether the offer of t was taken from its receiver, who must not edit the worktree.

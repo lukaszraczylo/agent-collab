@@ -100,10 +100,18 @@ func (a *app) spawnOffer(ctx context.Context, deps task.Deps, in task.HandoffInp
 		return a.fail(fmt.Errorf("%w and no new session can start: %w; %s", noPeer, err, fallback))
 	}
 	if err := s.open(ctx, deps, sp, fmt.Sprintf(spawnPrompt, offer.Task)); err != nil {
-		return a.fail(fmt.Errorf("task %q was released and its worktree kept: %w", offer.Task, err))
+		outcome := "was released"
+		if offer.Previous != "" {
+			outcome = "is yours again"
+		}
+		return a.fail(fmt.Errorf("task %q %s and its worktree kept: %w", offer.Task, outcome, err))
 	}
 	a.printf(a.env.Stdout, "receiver: a new session of %s in a new pane; it accepts the offer itself and reports back to you\n%s\n",
 		sp.Account, ownTaskNote)
+	if offer.Previous != "" {
+		a.printf(a.env.Stdout, carriedNote+"\n", t.Worktree)
+		return ExitOK
+	}
 	a.warnLooseScope(ctx, t.BaseSHA, t.Scope)
 	return ExitOK
 }

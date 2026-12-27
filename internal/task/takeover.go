@@ -130,9 +130,10 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 		next.CreatedAt, next.Task, next.ToLabel, next.Brief = d.now(), id, t.Owner, brief(t)
 		next.State, next.Spawn, next.Former = OfferOffered, rec.Token, append(former, self.SessionID)
 		next.FormerSockets = append(prev.FormerSockets, self.Socket)
+		next.Previous = old.Previous
 		// The brief of a takeover is fixed text; only that of a handoff is original.
 		next.Original = old.Original
-		if len(old.Former) == 0 {
+		if len(old.Former) == 0 || old.Previous != "" && old.Original == "" {
 			next.Original = old.Brief
 		}
 		if err := d.Reg.Put(t); err != nil {
@@ -185,9 +186,10 @@ func MovedFrom(d Deps, id, session, socket string) (bool, error) {
 }
 
 // MovedFrom reports whether the task of o moved away from the session. socket can be empty.
+// The receiver of a carried task that went back counts too.
 func (o Offer) MovedFrom(session, socket string) bool {
 	if o.To == session || socket != "" && o.ToSocket == socket {
-		return false
+		return o.returned()
 	}
 	return slices.Contains(o.Former, session) || socket != "" && slices.Contains(o.FormerSockets, socket)
 }
