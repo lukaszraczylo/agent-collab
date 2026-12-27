@@ -36,7 +36,7 @@ const (
 	EventProtectedLanded = "protected-landed"
 	// EventRecoveryWarning is written with FieldDetail when landing recovery cannot trust the journal.
 	EventRecoveryWarning = "recovery-warning"
-	// EventBaseBlocked is written when untracked files in the base checkout keep a queued task from landing; FieldPaths lists them.
+	// EventBaseBlocked is written when untracked or ignored files in the base checkout keep a queued task from landing; FieldPaths lists them.
 	EventBaseBlocked = "base-blocked"
 )
 

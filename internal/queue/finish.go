@@ -38,8 +38,8 @@ func (l *lander) requireCleanCheckout(ctx context.Context, wt string) error {
 	return nil
 }
 
-// holdBlocked holds a task whose fast-forward git would refuse because of untracked files in
-// the base checkout. The task stays queued, no gate runs and the run goes on.
+// holdBlocked holds a task whose fast-forward untracked or ignored files of the base checkout
+// are in the way of. The task stays queued, no gate runs and the run goes on.
 func (l *lander) holdBlocked(ctx context.Context, t registry.Task, baseTip, head string) (*verdict, error) {
 	wt, found, err := l.baseWorktree(ctx)
 	if err != nil || !found {
@@ -47,12 +47,20 @@ func (l *lander) holdBlocked(ctx context.Context, t registry.Task, baseTip, head
 	}
 	// A dry run of the fast-forward checkout, so git decides what blocks it.
 	_, refused := l.git(ctx, wt, "read-tree", "-n", "-u", "-m", baseTip, head)
-	if refused == nil {
-		return nil, nil
+	// git overwrites ignored files without a word, so look for them even when the dry run passes.
+	blocking, err := l.ignoredIn(ctx, wt, baseTip, head)
+	if err != nil {
+		return nil, err
 	}
-	blocking, err := l.untrackedIn(ctx, wt, baseTip, head)
-	if err != nil || len(blocking) == 0 {
-		return nil, errors.Join(fmt.Errorf("check base checkout %s: %w", wt, refused), err)
+	if refused != nil {
+		untracked, err := l.untrackedIn(ctx, wt, baseTip, head)
+		blocking = append(blocking, untracked...)
+		if err != nil || len(blocking) == 0 {
+			return nil, errors.Join(fmt.Errorf("check base checkout %s: %w", wt, refused), err)
+		}
+	}
+	if len(blocking) == 0 {
+		return nil, nil
 	}
 	list := strings.Join(blocking, pathSep)
 	return &verdict{
@@ -73,8 +81,31 @@ func (l *lander) untrackedIn(ctx context.Context, wt, baseTip, head string) ([]s
 	if err != nil {
 		return nil, err
 	}
+	return inTheWay(splitNUL(out), names), nil
+}
+
+// ignoredIn lists the ignored files of the base checkout wt that are in the way of a path that
+// head adds.
+func (l *lander) ignoredIn(ctx context.Context, wt, baseTip, head string) ([]string, error) {
+	out, err := l.git(ctx, wt, "diff", "--name-only", "--no-renames", "--no-ext-diff", "--diff-filter=A", "-z", baseTip, head, "--")
+	if err != nil {
+		return nil, fmt.Errorf("list paths that %s adds: %w", head, err)
+	}
+	added := splitNUL(out)
+	if len(added) == 0 {
+		return nil, nil
+	}
+	out, err = l.git(ctx, wt, "ls-files", "--others", "--ignored", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list ignored files of %s: %w", wt, err)
+	}
+	return inTheWay(splitNUL(out), added), nil
+}
+
+// inTheWay lists the local paths that equal, contain or lie under one of names.
+func inTheWay(local, names []string) []string {
 	var blocking []string
-	for _, u := range splitNUL(out) {
+	for _, u := range local {
 		for _, n := range names {
 			// Case folded, because the checkout can sit on a case-insensitive file system.
 			a, b := strings.ToLower(u), strings.ToLower(n)
@@ -84,7 +115,7 @@ func (l *lander) untrackedIn(ctx context.Context, wt, baseTip, head string) ([]s
 			}
 		}
 	}
-	return blocking, nil
+	return blocking
 }
 
 // fastForward moves the base branch to head. It errors when the base checkout has tracked
@@ -111,7 +142,7 @@ func (l *lander) fastForward(ctx context.Context, baseTip, head string) error {
 	if tip != baseTip {
 		return fmt.Errorf("base %s moved from %s to %s during the run", l.base, baseTip, tip)
 	}
-	if _, err := l.git(ctx, wt, "merge", "--ff-only", head); err != nil {
+	if _, err := l.git(ctx, wt, "merge", "--ff-only", "--no-overwrite-ignore", head); err != nil {
 		return fmt.Errorf("fast-forward %s to %s (did the base move?): %w", l.base, head, err)
 	}
 	return nil

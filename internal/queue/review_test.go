@@ -116,7 +116,7 @@ func TestLandIgnoresUnrelatedAndIgnoredUntrackedBaseFiles(t *testing.T) {
 	out := e.mustLand()
 
 	require.Len(t, out, 1)
-	assert.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
+	assert.Equal(t, registry.StateQueued, out[0].State, out[0].Detail)
 }
 
 func TestLandDoesNotMoveOtherBranches(t *testing.T) {
