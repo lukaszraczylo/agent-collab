@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -97,10 +100,11 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 			return fmt.Errorf("%w: task %q is not held by this session", ErrState, id)
 		}
 		// The list stays after an offer closes, so the limit holds for the task.
-		former, err := d.formerHolders(id)
-		if err != nil {
+		prev, err := d.readOffer(id)
+		if err != nil && !errors.Is(err, registry.ErrNotFound) {
 			return err
 		}
+		stored, former := err == nil, prev.Former
 		if len(former) >= maxMoves {
 			return fmt.Errorf("%w: task %q", ErrMoved, id)
 		}
@@ -125,6 +129,7 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 		t.Owner, t.Socket = spawnLabel+rec.Token[:spawnLabelLen], ""
 		next.CreatedAt, next.Task, next.ToLabel, next.Brief = d.now(), id, t.Owner, brief(t)
 		next.State, next.Spawn, next.Former = OfferOffered, rec.Token, append(former, self.SessionID)
+		next.FormerSockets = append(prev.FormerSockets, self.Socket)
 		// The brief of a takeover is fixed text; only that of a handoff is original.
 		next.Original = old.Original
 		if len(old.Former) == 0 {
@@ -141,7 +146,7 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 			err = d.journalOffer(EventMoved, next, t.Scope)
 		}
 		if err != nil {
-			return errors.Join(err, d.Reg.Put(before), d.removeSpawn(rec.Token))
+			return errors.Join(err, d.restoreOffer(id, prev, stored), d.Reg.Put(before), d.removeSpawn(rec.Token))
 		}
 		offer, spawn = next, Spawn{Token: rec.Token, Account: account}
 		return nil
@@ -152,16 +157,23 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 	return offer, spawn, nil
 }
 
-func (d Deps) formerHolders(id string) ([]string, error) {
-	o, err := d.readOffer(id)
-	if errors.Is(err, registry.ErrNotFound) {
-		return nil, nil
+// restoreOffer puts back the offer file of task id as it was before a move that failed.
+func (d Deps) restoreOffer(id string, prev Offer, stored bool) error {
+	if stored {
+		return d.writeOffer(prev)
 	}
-	return o.Former, err
+	dir, err := d.offersPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, id+offerSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove offer %q: %w", id, err)
+	}
+	return nil
 }
 
-// MovedFrom reports whether task id moved away from session.
-func MovedFrom(d Deps, id, session string) (bool, error) {
+// MovedFrom reports whether task id moved away from the session of session and socket.
+func MovedFrom(d Deps, id, session, socket string) (bool, error) {
 	o, err := d.readOffer(id)
 	if errors.Is(err, registry.ErrNotFound) {
 		return false, nil
@@ -169,12 +181,15 @@ func MovedFrom(d Deps, id, session string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return o.MovedFrom(session), nil
+	return o.MovedFrom(session, socket), nil
 }
 
-// MovedFrom reports whether the task of o moved away from session.
-func (o Offer) MovedFrom(session string) bool {
-	return o.To != session && slices.Contains(o.Former, session)
+// MovedFrom reports whether the task of o moved away from the session. socket can be empty.
+func (o Offer) MovedFrom(session, socket string) bool {
+	if o.To == session || socket != "" && o.ToSocket == socket {
+		return false
+	}
+	return slices.Contains(o.Former, session) || socket != "" && slices.Contains(o.FormerSockets, socket)
 }
 
 // RecordFailure notes that account ran out, which its session record forgets when it ends.

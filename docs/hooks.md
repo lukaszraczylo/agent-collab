@@ -383,10 +383,10 @@ After a turn with no background task and no scheduled wakeup, `collab` waits 120
 - `collab` started the session.
 - The session still waits since the same moment. A prompt or a peer message cancels the close.
 - No offer to it or from it is open, and it owns no unfinished task. A queued task is finished for this rule.
-- A session that had no task got no prompt after its first turn.
+- A session that had no task got no prompt.
 - The process is still the `claude` process that started.
 
-`collab` never ends a session that you opened.
+A spawned session that had a task closes after its work ends, also if you typed in it before. `collab` never ends a session that you opened.
 
 ### What happens when an account runs out?
 

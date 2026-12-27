@@ -21,11 +21,11 @@ const gitEntry = ".git"
 // CheckWrite decides whether the file at absolute path may be written.
 // It starts no git process unless the nearest checkout opted in with .collab.yaml.
 func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) (Decision, error) {
-	return CheckWriteBy(ctx, git, open, path, "")
+	return CheckWriteBy(ctx, git, open, path, "", "")
 }
 
 // CheckWriteBy is CheckWrite for a known session, which may not write in a worktree that moved away from it.
-func CheckWriteBy(ctx context.Context, git gitx.Runner, open Opener, path, session string) (Decision, error) {
+func CheckWriteBy(ctx context.Context, git gitx.Runner, open Opener, path, session, socket string) (Decision, error) {
 	resolved, err := resolvePath(path)
 	if err != nil {
 		return Decision{}, err
@@ -39,7 +39,7 @@ func CheckWriteBy(ctx context.Context, git gitx.Runner, open Opener, path, sessi
 		return Decision{}, fmt.Errorf("discover %s: %w", candidate, err)
 	}
 	// Before the ignore rule: a removed worktree is an ignored path of the base checkout.
-	id, why, releasedErr := releasedTask(open, repo, resolved, session)
+	id, why, releasedErr := releasedTask(open, repo, resolved, session, socket)
 	if id != "" {
 		return deny(fmt.Sprintf("write denied: task %q %s. Stop work on it and do not edit its worktree", id, why)), nil
 	}
@@ -52,7 +52,7 @@ func CheckWriteBy(ctx context.Context, git gitx.Runner, open Opener, path, sessi
 
 // releasedTask returns the id of the task whose worktree holds path and was taken from session
 // or from a handoff receiver, and why. It reads only the record that the path names.
-func releasedTask(open Opener, repo gitx.Repo, path, session string) (id, why string, err error) {
+func releasedTask(open Opener, repo gitx.Repo, path, session, socket string) (id, why string, err error) {
 	trees, err := task.TreesDir(repo)
 	if err != nil {
 		return "", "", nil //nolint:nilerr // collab creates no task in a layout that has no trees directory
@@ -77,7 +77,7 @@ func releasedTask(open Opener, repo gitx.Repo, path, session string) (id, why st
 		if !t.State.Live() || session == "" {
 			return "", "", nil
 		}
-		moved, err := task.MovedFrom(deps, id, session)
+		moved, err := task.MovedFrom(deps, id, session, socket)
 		if err != nil || !moved {
 			return "", "", err
 		}

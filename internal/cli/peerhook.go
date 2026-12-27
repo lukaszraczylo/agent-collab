@@ -229,14 +229,14 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	}
 	handoff, handoffErr := a.handoffAllowed(ctx, s)
 	now := a.env.Now()
-	recovered := p.Unavailable != ""
-	p.Unavailable, p.Handoff, p.UpdatedAt, p.IdleSince, p.Turned = "", handoff, now, time.Time{}, true
+	p.Unavailable, p.Handoff, p.UpdatedAt, p.IdleSince = "", handoff, now, time.Time{}
 	if len(s.in.BackgroundTasks) == 0 {
 		p.IdleSince = now
 	}
 	p.Waiting = len(s.in.BackgroundTasks) > 0 || len(s.in.SessionCrons) > 0
 	err = s.store.Put(p)
-	if err == nil && recovered && p.Spawned {
+	// Not only after a failure: /clear and /resume build a record that forgot it.
+	if err == nil && p.Spawned {
 		err = task.SetSpent(ctx, a.taskDeps(s.repo.CommonDir), p, false)
 	}
 	// Reap after the record is current, so this session does not look unavailable.
@@ -263,9 +263,9 @@ func (a *app) selfRecord(event string, s peerSession, p peers.Peer, known bool, 
 	case known && event == subPrompt:
 		self = p
 	case known:
-		self.Shown, self.Away, self.Turned, self.Used = p.Shown, p.Away, p.Turned, p.Used
+		self.Shown, self.Away, self.Used = p.Shown, p.Away, p.Used
 	}
-	self.Used = self.Used || event == subPrompt && self.Turned || s.in.Source == sourceClear
+	self.Used = self.Used || event == subPrompt || s.in.Source == sourceClear
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
 	now := a.env.Now()
 	self.Socket, self.UpdatedAt, self.Handoff = socket, now, handoff
@@ -321,7 +321,7 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	}
 	others := slices.DeleteFunc(live, func(p peers.Peer) bool { return p.SessionID == self.SessionID })
 	claims := slices.DeleteFunc(tasks, func(t registry.Task) bool { return !t.State.Live() })
-	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, a.env.Now()))
+	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, self.Socket, a.env.Now()))
 	var shown string
 	if text != "" {
 		sum := sha256.Sum256([]byte(text))

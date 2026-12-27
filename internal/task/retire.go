@@ -112,7 +112,7 @@ func (d Deps) spawnOf(self peers.Peer) (spawnRecord, error) {
 
 // finished returns an ErrKeep error while the session of rec still has work, or a user. It
 // matches the socket too, because /clear gives the same process a new session id. A session
-// that ran out cannot work, so only an open offer to it keeps it.
+// that ran out cannot work, so the offers that it sent do not keep it.
 func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
 	offers, bad, err := d.scanOffers()
 	if err != nil || bad != nil {
@@ -134,12 +134,9 @@ func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
 			return err
 		}
 	}
-	// Without a task, a prompt after the first turn means that a user works in it.
+	// A session without a task got no prompt from collab, so a prompt means that a user works in it.
 	if self.Used && !hadTask {
 		return fmt.Errorf("%w: its user is using it", ErrKeep)
-	}
-	if rec.Spent {
-		return nil
 	}
 	for _, t := range tasks {
 		if unfinished(t) && mine(t) {
@@ -156,7 +153,7 @@ func keptBy(o Offer, to bool, rec spawnRecord, self peers.Peer, tasks []registry
 		return nil
 	}
 	sent := o.From == self.SessionID || o.Socket == self.Socket && o.From == rec.Session
-	if sent && !rec.Spent && !o.MovedFrom(o.From) {
+	if sent && !rec.Spent && !o.MovedFrom(o.From, o.Socket) {
 		return fmt.Errorf("%w: its offer of task %q is open", ErrKeep, o.Task)
 	}
 	if !to {

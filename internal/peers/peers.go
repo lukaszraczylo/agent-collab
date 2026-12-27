@@ -50,8 +50,7 @@ type Peer struct {
 	Handoff     bool      `json:"handoff,omitempty"`     // the account opted in to handoff
 	Spawned     bool      `json:"spawned,omitempty"`     // collab started the session
 	Waiting     bool      `json:"waiting,omitempty"`     // background tasks or crons were pending at the last stop
-	Turned      bool      `json:"turned,omitempty"`      // a turn ended
-	Used        bool      `json:"used,omitempty"`        // a prompt or /clear came after a turn
+	Used        bool      `json:"used,omitempty"`        // got a prompt or /clear
 }
 
 // Eligible reports whether the session can get a handoff at now.

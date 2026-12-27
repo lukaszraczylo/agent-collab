@@ -248,13 +248,13 @@ func (a *app) printStopOrder(commonDir string, o task.Offer) {
 }
 
 // handoffNotes picks the offers that the context of session names.
-func handoffNotes(offers []task.Offer, session string, now time.Time) peers.Handoffs {
+func handoffNotes(offers []task.Offer, session, socket string, now time.Time) peers.Handoffs {
 	var h peers.Handoffs
 	for _, o := range offers {
 		if o.To == session && o.State == task.OfferOffered {
 			h.Pending = append(h.Pending, o.Task)
 		}
-		if o.Open() && o.MovedFrom(session) {
+		if o.Open() && o.MovedFrom(session, socket) {
 			h.Moved = append(h.Moved, o.Task)
 		}
 		recent := now.Sub(o.ClosedAt) <= closedNotice

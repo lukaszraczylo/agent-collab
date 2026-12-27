@@ -180,7 +180,8 @@ func (a *app) judgeWrite(ctx context.Context, in preToolUseInput) (hook.Decision
 	if in.ToolInput.FilePath == "" {
 		return hook.Decision{Allow: true}, nil
 	}
-	return hook.CheckWriteBy(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath), in.SessionID)
+	return hook.CheckWriteBy(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath), in.SessionID,
+		a.env.Getenv(messagingSocketEnv))
 }
 
 // judgeWorktree denies the first worktree that the tool call would create outside collab.

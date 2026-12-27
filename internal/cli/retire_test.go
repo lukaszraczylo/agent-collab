@@ -143,14 +143,12 @@ func TestRetireKeepsASessionThatItsUserUses(t *testing.T) {
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.run("", "spawn", b.config))
 	b.startSpawned(f.launches[0])
-	b.hook("prompt")
-	b.stopInput(nil)
-	require.Len(t, f.detached, 1, "one turn and no more")
 
+	// `collab spawn` gives no prompt, so the first one is from the user.
 	b.hook("prompt")
 	b.stopInput(nil)
 
-	assert.Len(t, f.detached, 1)
+	assert.Empty(t, f.detached)
 	assert.Contains(t, b.retire().out, "its user is using it")
 	assert.Empty(t, f.ended)
 }
@@ -159,13 +157,50 @@ func TestRetireKeepsASessionAfterClear(t *testing.T) {
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.run("", "spawn", b.config))
 	b.startSpawned(f.launches[0])
-	cleared := b
-	cleared.id = "dddd4444"
-	cleared.h.mustOK(cleared.hookIn(h.repo.Dir, "session-start",
-		`{"session_id":"dddd4444","source":"clear","cwd":"`+h.repo.Dir+`"}`))
+	cleared := b.clearSpawned(f.launches[0])
 	cleared.hook("prompt")
 
 	cleared.stopInput(nil)
 
 	assert.Empty(t, f.detached)
+	assert.Contains(t, cleared.retire().out, "its user is using it")
+}
+
+func TestRanOutThenRecoveredSessionCountsAndKeepsItsTask(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	delete(h.env, "REX_BLOCK")
+	h.mustOK(h.base("abandon", "one"))
+	b.failWith("rate_limit")
+	f.detached = nil
+
+	b = b.clearSpawned(f.launches[0])
+	b.hook("prompt")
+	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
+	b.stopInput(nil)
+
+	assert.Empty(t, f.detached)
+	assert.Contains(t, b.retire().out, "it owns task")
+}
+
+func TestASpentSessionKeepsATaskThatDidNotMove(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	delete(h.env, "REX_BLOCK")
+	h.mustOK(h.base("abandon", "one"))
+	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
+
+	b.failWith("rate_limit")
+
+	assert.Empty(t, f.detached)
+	assert.Contains(t, b.retire().out, "it owns task")
+}
+
+// clearSpawned is /clear in a spawned session: a new id in the same process and environment.
+func (s session) clearSpawned(launch []string) session {
+	s.h.t.Helper()
+	s.id = "dddd4444"
+	s.h.env["COLLAB_SPAWN"] = token(s.h.t, launch)
+	defer delete(s.h.env, "COLLAB_SPAWN")
+	s.h.mustOK(s.hookIn(s.h.repo.Dir, "session-start",
+		`{"session_id":"`+s.id+`","source":"clear","cwd":"`+s.h.repo.Dir+`"}`))
+	return s
 }

@@ -525,3 +525,22 @@ func TestOffersNeedsCommonDir(t *testing.T) {
 
 	require.Error(t, err)
 }
+
+func TestMoveTaskRollsBackTheOffer(t *testing.T) {
+	h := newHandoffFixture(t)
+	ctx := context.Background()
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	offered := h.offer(t, sender, "a", receiver)
+	journal := filepath.Join(h.Common, "collab", "journal.jsonl")
+	require.NoError(t, os.Chmod(journal, 0o400))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(journal, fileMode)) })
+
+	_, _, err := task.MoveTask(ctx, h.Deps, "a", receiver,
+		func(registry.Task) string { return "brief" },
+		func(string, []string) (string, bool) { return workAccount, true })
+
+	require.Error(t, err)
+	assert.Equal(t, offered, h.offers(t)["a"])
+	_, owner := h.owner(t, "a")
+	assert.Equal(t, receiver.Label, owner)
+}

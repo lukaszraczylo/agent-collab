@@ -66,6 +66,8 @@ type Offer struct {
 	Original string `json:"original,omitempty"`
 	// Former lists the sessions that the task moved away from.
 	Former []string `json:"former,omitempty"`
+	// FormerSockets finds a former holder again after /clear gave it a new session id.
+	FormerSockets []string `json:"former_sockets,omitempty"`
 }
 
 // Open reports whether the offer still reserves its task for the receiver.
@@ -94,6 +96,11 @@ func (o Offer) valid() error {
 	for _, id := range o.Former {
 		if (peers.Peer{SessionID: id, Label: o.FromLabel, Socket: o.Socket}).Valid() != nil {
 			return errors.New("invalid former session")
+		}
+	}
+	for _, socket := range o.FormerSockets {
+		if (peers.Peer{SessionID: o.From, Label: o.FromLabel, Socket: socket}).Valid() != nil {
+			return errors.New("invalid former socket")
 		}
 	}
 	if o.ToSocket != "" && (peers.Peer{SessionID: o.To, Label: o.ToLabel, Socket: o.ToSocket}).Valid() != nil {

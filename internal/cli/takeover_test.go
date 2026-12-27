@@ -50,6 +50,7 @@ func (s session) write(path string) string {
 		"session_id": s.id, "tool_name": "Write", "cwd": s.h.repo.Dir, "tool_input": map[string]string{"file_path": path},
 	})
 	require.NoError(s.h.t, err)
+	s.h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = s.socket
 	return s.h.mustOK(s.h.cli(s.h.repo.Dir, string(data), "hook", "pre-write")).out
 }
 
@@ -240,4 +241,16 @@ func TestASpawnedSessionThatRanOutEndsWithoutATakeover(t *testing.T) {
 
 	require.Len(t, f.detached, 1)
 	assert.Contains(t, b.retire().out, "ended session")
+}
+
+func TestAFormerHolderStaysDeniedAfterClear(t *testing.T) {
+	h, _, _, b, _ := takeoverSetup(t)
+	b.failWith("rate_limit")
+	edit := filepath.Join(h.worktree("one"), "pkg", "one", "f.txt")
+
+	b.id = "ffff6666"
+	r := b.hook("session-start")
+
+	assert.Contains(t, r.out, "Task one moved to another session")
+	assert.Contains(t, b.write(edit), "moved to another session")
 }
