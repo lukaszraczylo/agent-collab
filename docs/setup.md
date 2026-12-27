@@ -136,7 +136,7 @@ Two files limit the accounts that can take work from a repository. Both are outs
 | `~/.config/claude-switcher/config.yaml`, or the path in `CLAUDE_SWITCHER_CONFIG` | [claude-switcher](https://github.com/lukaszraczylo/claude-switcher) |
 | `~/.config/collab/offload.yaml` | You, for `collab` |
 
-An account with `paths` in the claude-switcher config can work only in those directories. To lift this limit, name the account in `unconfined` in `~/.config/collab/offload.yaml`.
+An account with `paths` in the claude-switcher config can take offloaded work only in those directories. The limit covers handoff, spawn and the session list. It does not stop `start`, `adopt` or `intake`. To lift the limit, name the account in `unconfined` in `~/.config/collab/offload.yaml`.
 
 A rule in the same file names the accounts for a directory. The rule that is nearest to the main checkout applies:
 
@@ -153,14 +153,18 @@ The limit applies as follows:
 
 - `collab handoff` does not offer a task to an excluded account, and `collab spawn` does not start it.
 - An excluded account cannot send, carry on or accept a task. It can decline one.
+- `collab` checks the account in `CLAUDE_CONFIG_DIR` and the account that it recorded for the session.
+- A takeover does not move a task to or from an excluded account.
 - `collab peers` and the session hooks do not show an excluded account. An excluded account sees no peers.
-- If `collab` cannot read a file, it shows no peers and refuses the offload.
+- If `collab` cannot read a file, it shows no peers and refuses the offload. An empty claude-switcher config is an error. A missing `CLAUDE_SWITCHER_CONFIG` file is also an error.
+
+`collab` ignores a rule whose path does not exist, so check the spelling of each path.
 
 ## Status line
 
 `collab statusline` shows the state of the repository in the Claude Code status line, for example `collab: 1 rejected | landing fix-login gates 3m | queue 2 | 3 tasks | sessions 2 busy 1 idle`. It shows only non-zero parts. It fits the terminal width minus 4 columns and drops the last parts first. The parts are: rejected, conflicting and held tasks, the landing in progress, unreadable tasks, the queue, waiting offers, live tasks and sessions. It changes nothing. Outside a `collab` repository, it prints nothing.
 
-To install it, run `collab statusline install`. It writes `.claude/settings.local.json` of the main checkout. With `--global`, it writes `settings.json` of `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`, for all repositories. It keeps the other keys, and another status line stays unless you pass `--force`. It adds this key:
+To install it, run `collab statusline install`. It writes `.claude/settings.local.json` of the main checkout. With `--global`, it writes `settings.json` of `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`, for all repositories. It keeps the other keys, and another status line stays unless you pass `--force`. A local install also stops when the project or account settings have another status line. The command does not add `.claude/settings.local.json` to `.gitignore`. It adds this key:
 
 ```json
 "statusLine": {

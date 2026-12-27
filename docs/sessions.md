@@ -361,6 +361,8 @@ The tasks that move are the offers that the session accepted and the tasks that 
 
 The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
 
+The [account list](setup.md#limit-the-accounts-that-can-take-work) also applies. An excluded account or a list that `collab` cannot read stops the move.
+
 If no account can take a task, an offered task goes back to its sender. A task that the session started itself stays with it. The same applies when the new pane does not open.
 
 ### Spawn limits
