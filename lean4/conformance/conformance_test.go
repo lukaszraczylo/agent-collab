@@ -66,7 +66,7 @@ func TestDirectoryTracking(t *testing.T) {
 	}
 }
 
-// Lean: Collab.Policy.queue_hold_misses_case_variant, Collab.Scope.allowed_implies_by.
+// Lean: Collab.Policy.queue_hold_catches_case_variant, Collab.Scope.allowed_implies_by.
 func TestAllowedLetterCase(t *testing.T) {
 	t.Parallel()
 	protected := []string{"infra"}

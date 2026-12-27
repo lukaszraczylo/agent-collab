@@ -16,7 +16,7 @@ live task under the registry lock, with the clash test of `task.Start` (`checkFr
 `collab start --allow-protected` and `collab scope add --allow-protected` set `AllowProtected` on the task, and
 `scope add` refuses a prefix that overlaps a protected path while the task is not approved (`task.Amend`,
 `requireApproved`, which lower-cases both sides). The approval alone changes no scope. The queue holds a
-protected change in `internal/queue/protected.go` (`holdProtected`, `scope.Allowed`, exact case).
+protected change in `internal/queue/protected.go` (`holdProtected`, `scope.AllowedFold`, any letter case).
 
 Omitted: the base checkout and other branches (`policy.judgeOther`), ignored files and the `.git`
 directory.
@@ -256,10 +256,9 @@ theorem protect_guard_sound (f : String → String) {prot add : List Path} (h : 
   · rintro ⟨q, hq, hqp⟩
     exact h w hw q hq (List.prefix_or_prefix_of_prefix hc hqp)
 
-/-- Finding: the queue hold (`holdProtected`, exact case) misses a case variant of a protected path
-that the hook refuses. A task with scope `.` that commits `Infra/x.txt` lands without approval while
-`protect` lists `infra`. -/
-theorem queue_hold_misses_case_variant :
+/-- The queue hold (`holdProtected`) catches a case variant of a protected path that the exact test
+misses. With `protect: [infra]`, a commit of `Infra/x.txt` is held without approval. -/
+theorem queue_hold_catches_case_variant :
     ¬ Allowed ["Infra", "x.txt"] [["infra"]] ∧
     AllowedBy String.toLower ["Infra", "x.txt"] [["infra"]] := by
   refine ⟨?_, ["infra"], by simp, by unfold CoversBy; decide +kernel⟩

@@ -12,12 +12,11 @@ All results are proved about the models, not about the Go code. Each model names
 
 ## Open findings (the Go code does not meet these)
 
-The finding has a theorem that holds for the current code. A fix must change the theorem.
-
-1. The queue hold for protected paths compares bytes (`internal/queue/protected.go`, `holdProtected`). The hook and the amend guard ignore letter case. With `protect: [infra]`, a task that commits `Infra/x.txt` lands without approval (`Policy.queue_hold_misses_case_variant`). Reproduced with a temporary test of `collab land`.
+None. The known limits are at the end of this file.
 
 ## Fixed findings
 
+- The queue hold for protected paths (`internal/queue/protected.go`, `holdProtected`) matches in any letter case, as the hook does (`Policy.queue_hold_catches_case_variant`).
 - Queue holder test: `leftover.heldByOther` compared bytes, the hook did not. Both use `scope.AllowedFold` now (`Policy.queue_refuses_case_variant`).
 - A case variant of a shared path that another task claims is still refused (`Policy.fold_refuses_without_drift`), because the shared test is exact. The reason said that the shared paths changed. `leftover.OverlapCause` now names the spelling, and `refusal_without_drift_is_spelling` proves that without drift such a refusal always matches a shared entry after the fold. `allowed_eq_old_without_drift` keeps its hypothesis `spelled`.
 - The comment rule hid ``echo `true # note`; git worktree add ../x`` and `echo ${v:- #}; git worktree add ../x` (`Shell.backquote_comment_detected`, `Shell.parameter_hash_detected`).
