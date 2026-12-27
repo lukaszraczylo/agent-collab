@@ -239,6 +239,8 @@ func commandDocs() map[string]commandDoc {
 			about: "Ends a session that collab started, after the wait, with one SIGTERM. The stop hook starts it. " +
 				"It keeps the session unless all of these hold: the session still waits since the same moment, it has " +
 				"no open offer and no unfinished task, and the process of its socket is the claude process that started. " +
+				"It also keeps a session without a task that got a prompt after its first turn. " +
+				"A session that ran out of usage takes no place in the spawn limit and ends unless an offer to it is open. " +
 				"A session that a user opened is never ended.",
 			exits: []exitText{exitOKText, {text: "error, for example an unknown session id", code: ExitError}},
 		},

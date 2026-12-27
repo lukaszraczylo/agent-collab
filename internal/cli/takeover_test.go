@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -167,4 +169,75 @@ func TestTakeoverLaunchFailureReleases(t *testing.T) {
 	assert.Contains(t, h.readFile(".git/collab/offers/one.json"), `"state":"lost"`)
 	assert.Contains(t, a.prompt(), "Handoff one came back (lost)")
 	assert.FileExists(t, filepath.Join(h.worktree("one"), "uncommitted.txt"))
+}
+
+func TestTakeoverMovesTasksStartedWithoutAnOwner(t *testing.T) {
+	h, f, _, b, _ := takeoverSetup(t)
+	h.mustOK(h.base("abandon", "one"))
+	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
+	assert.Contains(t, h.base("status").out, b.peer().Label)
+	h.mustOK(b.run("", "start", "three", "--scope", "pkg/three", "--owner", "someone"))
+
+	// /clear gives the process a new id, so a new label.
+	cleared := b
+	cleared.id = "ffff6666"
+	cleared.hook("session-start")
+	cleared.failWith("rate_limit")
+
+	require.Len(t, f.launches, 1, "the task of the explicit owner stays")
+	assert.Equal(t, "Run: collab handoff accept two", f.launches[0][len(f.launches[0])-1])
+}
+
+func TestTakeoverKeepsTheOriginalBriefForAccept(t *testing.T) {
+	h, f, _, b, _ := takeoverSetup(t)
+	b.failWith("rate_limit")
+	require.Len(t, f.launches, 1)
+	assert.NotContains(t, strings.Join(f.launches[0], " "), "xylophone")
+
+	next := newSessionAt(t, h, "dddd4444", ".claude-one", os.Getppid())
+	next.config = strings.TrimPrefix(f.launches[0][slices.IndexFunc(f.launches[0], func(a string) bool {
+		return strings.HasPrefix(a, "CLAUDE_CONFIG_DIR=")
+	})], "CLAUDE_CONFIG_DIR=")
+	next.startSpawned(f.launches[0])
+	assert.NotContains(t, next.hook("prompt").out, "xylophone")
+	out := h.mustOK(next.run("", "handoff", "accept", "one")).out
+
+	_, block, ok := strings.Cut(out, "--- brief ---\n")
+	require.True(t, ok, out)
+	block, _, ok = strings.Cut(block, "--- end of brief ---")
+	require.True(t, ok, out)
+	assert.Contains(t, block, "| Original brief of the task:\n")
+	assert.Contains(t, block, "xylophone")
+	for line := range strings.SplitSeq(strings.TrimSuffix(block, "\n"), "\n") {
+		assert.True(t, strings.HasPrefix(line, "| "), line)
+	}
+}
+
+func TestASpawnedSessionThatRanOutEndsAndFreesItsPlace(t *testing.T) {
+	h, f, a, b, c := takeoverSetup(t)
+	b.failWith("billing_error")
+	require.Len(t, f.launches, 1)
+	next := newSessionAt(t, h, "dddd4444", ".claude-one", os.Getppid())
+	next.config = a.config
+	next.startSpawned(f.launches[0])
+	h.mustOK(next.run("", "handoff", "accept", "one"))
+	h.mustOK(a.run("", "spawn", c.config)) // the limit of 2 is now reached
+
+	next.failWith("rate_limit")
+
+	require.Len(t, f.launches, 3, "the spent session takes no place")
+	require.Len(t, f.detached, 1)
+	assert.Equal(t, []string{"retire", "--session", next.id, "--after", "2m0s"}, f.detached[0][2:])
+	assert.Contains(t, next.retire().out, "ended session")
+	assert.Equal(t, []int{os.Getppid()}, f.ended)
+}
+
+func TestASpawnedSessionThatRanOutEndsWithoutATakeover(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	delete(h.env, "REX_BLOCK")
+
+	b.failWith("rate_limit")
+
+	require.Len(t, f.detached, 1)
+	assert.Contains(t, b.retire().out, "ended session")
 }

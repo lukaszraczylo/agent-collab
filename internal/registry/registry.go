@@ -75,6 +75,7 @@ type Task struct {
 	BaseSHA      string    `json:"base_sha"`
 	Base         string    `json:"base"` // base branch, fixed at start
 	Owner        string    `json:"owner"`
+	Socket       string    `json:"socket,omitempty"` // of the session that started it and owns it
 	Worktree     string    `json:"worktree"`
 	State        State     `json:"state"`
 	Detail       string    `json:"detail,omitempty"` // why the task is in conflict or rejected state

@@ -34,6 +34,8 @@ const (
 	briefQuote = "| "
 	briefBegin = "--- brief ---"
 	briefEnd   = "--- end of brief ---"
+	// originalHeading is quoted with the brief, so the original one stays inside the block.
+	originalHeading = "Original brief of the task:\n"
 )
 
 var errNoHandoffOptIn = errors.New("this session is not opted in to handoff: add its configuration directory " +
@@ -150,8 +152,12 @@ func (a *app) acceptOffer(ctx context.Context, deps task.Deps, id string, self p
 	if err != nil {
 		return a.fail(err)
 	}
+	brief := offer.Brief
+	if offer.Original != "" {
+		brief += originalHeading + offer.Original
+	}
 	a.printf(a.env.Stdout, briefWarning+"\n"+briefBegin+"\n%s"+briefEnd+"\nworktree: %s\ncommit, run collab submit, then tell uds:%s\n",
-		offer.FromLabel, briefQuote, quoteBrief(offer.Brief), t.Worktree, offer.Socket)
+		offer.FromLabel, briefQuote, quoteBrief(brief), t.Worktree, offer.Socket)
 	return ExitOK
 }
 

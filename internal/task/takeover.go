@@ -50,6 +50,11 @@ func Held(d Deps, self peers.Peer) ([]string, error) {
 	return ids, errors.Join(failed...)
 }
 
+// owns reports whether self owns t, by its label or because it started it under an earlier one.
+func owns(t registry.Task, self peers.Peer) bool {
+	return t.Owner == self.Label || t.Socket != "" && t.Socket == self.Socket
+}
+
 // holding returns the open offer that covers t, if any, and whether self holds t: by that
 // offer, or because self owns it.
 func (d Deps) holding(t registry.Task, self peers.Peer) (Offer, bool, error) {
@@ -58,15 +63,15 @@ func (d Deps) holding(t registry.Task, self peers.Peer) (Offer, bool, error) {
 	}
 	o, err := d.readOffer(t.ID)
 	if errors.Is(err, registry.ErrNotFound) {
-		return Offer{}, t.Owner == self.Label, nil
+		return Offer{}, owns(t, self), nil
 	}
 	if err != nil {
 		return Offer{}, false, err
 	}
 	if !o.Open() || o.ToLabel != t.Owner {
-		return Offer{}, t.Owner == self.Label, nil
+		return Offer{}, owns(t, self), nil
 	}
-	return o, t.Owner == self.Label || o.To == self.SessionID || o.ToSocket == self.Socket, nil
+	return o, owns(t, self) || o.To == self.SessionID || o.ToSocket == self.Socket, nil
 }
 
 // MoveTask offers a task that self holds to a new session, which the caller starts on the
@@ -117,9 +122,14 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 			return err
 		}
 		before := t
-		t.Owner = spawnLabel + rec.Token[:spawnLabelLen]
+		t.Owner, t.Socket = spawnLabel+rec.Token[:spawnLabelLen], ""
 		next.CreatedAt, next.Task, next.ToLabel, next.Brief = d.now(), id, t.Owner, brief(t)
 		next.State, next.Spawn, next.Former = OfferOffered, rec.Token, append(former, self.SessionID)
+		// The brief of a takeover is fixed text; only that of a handoff is original.
+		next.Original = old.Original
+		if len(old.Former) == 0 {
+			next.Original = old.Brief
+		}
 		if err := d.Reg.Put(t); err != nil {
 			return errors.Join(fmt.Errorf("store task %q: %w", id, err), d.removeSpawn(rec.Token))
 		}

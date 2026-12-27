@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
@@ -43,11 +44,36 @@ func (a *app) owner(flagValue string) string {
 	return a.env.Getenv(envUser)
 }
 
+// startOwner is owner for a new task, where the calling session comes before $USER. socket is
+// set when that session is the owner, so the task stays its own after /clear renames it.
+func (a *app) startOwner(commonDir, flagValue string) (name, socket string) {
+	name = a.owner(flagValue)
+	if a.env.Getenv(messagingSocketEnv) == "" {
+		return name, ""
+	}
+	live, err := peers.NewStore(commonDir).Live()
+	if err != nil {
+		a.warn(err)
+		return name, ""
+	}
+	self, err := a.ownRecord(live)
+	if err != nil {
+		return name, ""
+	}
+	if flagValue == "" && a.env.Getenv(envOwner) == "" {
+		name = self.Label
+	}
+	if name != self.Label {
+		return name, ""
+	}
+	return name, self.Socket
+}
+
 func (a *app) startCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("start")
 	var scopes stringList
 	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
-	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then $USER")
+	owner := fs.String("owner", "", "task owner; default $COLLAB_OWNER, then the label of this session, then $USER")
 	allow := fs.Bool("allow-protected", false, allowProtectedUsage)
 	pos, code, ok := parse(fs, args)
 	if !ok {
@@ -60,8 +86,9 @@ func (a *app) startCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	name, socket := a.startOwner(commonDir, *owner)
 	t, err := task.Start(ctx, a.taskDeps(commonDir), a.env.Dir, task.StartInput{
-		ID: pos[0], Owner: a.owner(*owner), Scope: scopes, AllowProtected: *allow,
+		ID: pos[0], Owner: name, Socket: socket, Scope: scopes, AllowProtected: *allow,
 	})
 	if err != nil {
 		return a.fail(err)

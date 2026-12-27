@@ -110,43 +110,61 @@ func (d Deps) spawnOf(self peers.Peer) (spawnRecord, error) {
 	return found, nil
 }
 
-// finished returns an ErrKeep error while the session of rec still has work. It matches the
-// socket too, because /clear gives the same process a new session id.
+// finished returns an ErrKeep error while the session of rec still has work, or a user. It
+// matches the socket too, because /clear gives the same process a new session id. A session
+// that ran out cannot work, so only an open offer to it keeps it.
 func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
 	offers, bad, err := d.scanOffers()
 	if err != nil || bad != nil {
 		return errors.Join(err, bad)
-	}
-	for _, o := range offers {
-		if !o.Open() {
-			continue
-		}
-		if o.From == self.SessionID || o.Socket == self.Socket && o.From == rec.Session {
-			return fmt.Errorf("%w: its offer of task %q is open", ErrKeep, o.Task)
-		}
-		if o.To != self.SessionID && o.ToSocket != self.Socket && o.Spawn != rec.Token {
-			continue
-		}
-		t, err := d.Reg.Get(o.Task)
-		if errors.Is(err, registry.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		if unfinished(t) && t.Owner == o.ToLabel {
-			return fmt.Errorf("%w: task %q is offered to it", ErrKeep, o.Task)
-		}
 	}
 	tasks, err := d.Reg.List()
 	if err != nil {
 		return fmt.Errorf("list tasks: %w", err)
 	}
 	first := peers.Label(rec.Account, rec.Session)
+	mine := func(t registry.Task) bool {
+		return t.Owner == self.Label || t.Owner == first || t.Socket != "" && t.Socket == self.Socket
+	}
+	hadTask := rec.Task != "" || slices.ContainsFunc(tasks, mine)
+	for _, o := range offers {
+		to := o.To == self.SessionID || o.ToSocket == self.Socket || o.Spawn == rec.Token
+		hadTask = hadTask || to
+		if err := keptBy(o, to, rec, self, tasks); err != nil {
+			return err
+		}
+	}
+	// Without a task, a prompt after the first turn means that a user works in it.
+	if self.Used && !hadTask {
+		return fmt.Errorf("%w: its user is using it", ErrKeep)
+	}
+	if rec.Spent {
+		return nil
+	}
 	for _, t := range tasks {
-		if unfinished(t) && (t.Owner == self.Label || t.Owner == first) {
+		if unfinished(t) && mine(t) {
 			return fmt.Errorf("%w: it owns task %q", ErrKeep, t.ID)
 		}
+	}
+	return nil
+}
+
+// keptBy returns an ErrKeep error when the open offer o keeps the session. to reports whether
+// o is offered to it.
+func keptBy(o Offer, to bool, rec spawnRecord, self peers.Peer, tasks []registry.Task) error {
+	if !o.Open() {
+		return nil
+	}
+	sent := o.From == self.SessionID || o.Socket == self.Socket && o.From == rec.Session
+	if sent && !rec.Spent && !o.MovedFrom(o.From) {
+		return fmt.Errorf("%w: its offer of task %q is open", ErrKeep, o.Task)
+	}
+	if !to {
+		return nil
+	}
+	i := slices.IndexFunc(tasks, func(t registry.Task) bool { return t.ID == o.Task })
+	if i >= 0 && unfinished(tasks[i]) && tasks[i].Owner == o.ToLabel {
+		return fmt.Errorf("%w: task %q is offered to it", ErrKeep, o.Task)
 	}
 	return nil
 }

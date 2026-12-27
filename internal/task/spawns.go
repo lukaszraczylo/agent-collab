@@ -67,6 +67,7 @@ type spawnRecord struct {
 	Started   string    `json:"started,omitempty"` // of the process of Socket
 	Args      []string  `json:"args,omitempty"`
 	Retired   bool      `json:"retired,omitempty"` // told to end
+	Spent     bool      `json:"spent,omitempty"`   // ran out of usage, so it takes no place
 }
 
 // HandoffSpawn creates a task and an offer with no receiver, for a session that the caller
@@ -249,6 +250,21 @@ func CancelSpawn(ctx context.Context, d Deps, token string) error {
 	})
 }
 
+// SetSpent records whether the spawned session of self ran out of usage. Another session is left as it is.
+func SetSpent(ctx context.Context, d Deps, self peers.Peer, spent bool) error {
+	return withLock(ctx, d.Reg, func() error {
+		rec, err := d.spawnOf(self)
+		if errors.Is(err, ErrKeep) || err == nil && rec.Spent == spent {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rec.Spent = spent
+		return d.writeSpawn(rec)
+	})
+}
+
 // SpawnedProcess reports whether one of pids is a session that collab started.
 func SpawnedProcess(d Deps, pids []int) (bool, error) {
 	tokens, err := d.spawnTokens()
@@ -300,8 +316,8 @@ func (d Deps) checkSpawnLimit() (pending []string, err error) {
 			over = age > spawnKept
 			counts = !over
 		case rec.Session != "":
-			counts = d.running(rec.Socket)
-			over = !counts
+			over = !d.running(rec.Socket)
+			counts = !over && !rec.Spent
 		default:
 			age := d.now().Sub(rec.CreatedAt)
 			over = age > spawnKept

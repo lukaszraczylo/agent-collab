@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/spawn"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
 const (
@@ -31,6 +32,8 @@ const (
 
 	// sourceCompact is the SessionStart source of a compaction, which can happen mid-turn.
 	sourceCompact = "compact"
+	// sourceClear is that of /clear, which only a user types.
+	sourceClear = "clear"
 
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
 )
@@ -116,7 +119,7 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 }
 
 // stopFailure marks the session unavailable. A takeover moves its tasks first, because a reap
-// releases the tasks of an unavailable receiver.
+// releases the tasks of an unavailable receiver. A spawned session that ran out then ends.
 func (a *app) stopFailure(ctx context.Context, s peerSession, handoff bool) error {
 	if !takesOver(s.in.Error) {
 		if s.in.Error != "oauth_org_not_allowed" {
@@ -124,14 +127,46 @@ func (a *app) stopFailure(ctx context.Context, s peerSession, handoff bool) erro
 		}
 		return a.markPeer(s, s.in.Error, handoff)
 	}
-	if !handoff {
-		return a.markPeer(s, s.in.Error, handoff)
-	}
 	ctx, cancel := context.WithTimeout(ctx, takeoverTimeout)
 	defer cancel()
-	launch, moveErr := a.takeover(ctx, s)
+	// Before the takeover: the session must not count against the spawn limit of its own tasks.
+	p, spawned, spentErr := a.markSpent(ctx, s)
+	launch := func(context.Context) error { return nil }
+	var moveErr error
+	if handoff {
+		launch, moveErr = a.takeover(ctx, s)
+	}
 	markErr := a.markPeer(s, s.in.Error, handoff)
-	return errors.Join(moveErr, markErr, launch(ctx))
+	launchErr := launch(ctx)
+	var endErr error
+	if spawned && markErr == nil {
+		endErr = a.endSpent(ctx, s, p.SessionID)
+	}
+	return errors.Join(spentErr, moveErr, markErr, launchErr, endErr)
+}
+
+// markSpent takes a spawned session that ran out from the spawn limit.
+func (a *app) markSpent(ctx context.Context, s peerSession) (peers.Peer, bool, error) {
+	p, ok, err := s.store.Get(s.in.SessionID)
+	if err != nil || !ok || !p.Spawned {
+		return p, false, err
+	}
+	return p, true, task.SetSpent(ctx, a.taskDeps(s.repo.CommonDir), p, true)
+}
+
+// endSpent releases what stayed with a spawned session that ran out, and starts its retire.
+func (a *app) endSpent(ctx context.Context, s peerSession, session string) error {
+	_, reapErr := a.reapOffers(ctx, s.repo.CommonDir)
+	p, ok, err := s.store.Get(session)
+	if err != nil || !ok {
+		return errors.Join(reapErr, err)
+	}
+	// No stop follows a failed turn, so the session waits from now on.
+	p.IdleSince, p.Waiting = a.env.Now(), len(s.in.BackgroundTasks) > 0 || len(s.in.SessionCrons) > 0
+	if err := s.store.Put(p); err != nil {
+		return errors.Join(reapErr, err)
+	}
+	return errors.Join(reapErr, a.startRetire(s, p))
 }
 
 // peersEnabled reports whether the account opted in and the base branch holds the config, and lists the tasks.
@@ -194,12 +229,16 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	}
 	handoff, handoffErr := a.handoffAllowed(ctx, s)
 	now := a.env.Now()
-	p.Unavailable, p.Handoff, p.UpdatedAt, p.IdleSince = "", handoff, now, time.Time{}
+	recovered := p.Unavailable != ""
+	p.Unavailable, p.Handoff, p.UpdatedAt, p.IdleSince, p.Turned = "", handoff, now, time.Time{}, true
 	if len(s.in.BackgroundTasks) == 0 {
 		p.IdleSince = now
 	}
 	p.Waiting = len(s.in.BackgroundTasks) > 0 || len(s.in.SessionCrons) > 0
 	err = s.store.Put(p)
+	if err == nil && recovered && p.Spawned {
+		err = task.SetSpent(ctx, a.taskDeps(s.repo.CommonDir), p, false)
+	}
 	// Reap after the record is current, so this session does not look unavailable.
 	_, rerr := a.reapOffers(ctx, s.repo.CommonDir)
 	if err == nil {
@@ -217,35 +256,22 @@ func (a *app) handoffAllowed(ctx context.Context, s peerSession) (bool, error) {
 	return peers.HandoffOptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
 }
 
-// announcePeers records the session and prints the context about the others.
-// prompt prints it only when it differs from what the session got last.
-// Both events void an earlier list that no longer holds: after compaction the session still has it.
-func (a *app) announcePeers(ctx context.Context, event string, s peerSession, handoff bool) (err error) {
-	socket := a.env.Getenv(messagingSocketEnv)
-	if socket == "" {
-		return nil
-	}
+// selfRecord is the new record of the session. known reports whether p holds its earlier one.
+func (a *app) selfRecord(event string, s peerSession, p peers.Peer, known bool, socket string, handoff bool) peers.Peer {
 	self := peers.Peer{SessionID: s.in.SessionID}
-	p, ok, readErr := s.store.Get(s.in.SessionID)
 	switch {
-	case readErr != nil && event == subPrompt:
-		return readErr
-	case ok && event == subPrompt:
+	case known && event == subPrompt:
 		self = p
-	case ok:
-		self.Shown, self.Away = p.Shown, p.Away
+	case known:
+		self.Shown, self.Away, self.Turned, self.Used = p.Shown, p.Away, p.Turned, p.Used
 	}
+	self.Used = self.Used || event == subPrompt && self.Turned || s.in.Source == sourceClear
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
 	now := a.env.Now()
 	self.Socket, self.UpdatedAt, self.Handoff = socket, now, handoff
 	// A relative directory would make the whole record invalid.
 	if self.Account = peers.ConfigDir(a.env.Getenv); spawn.ValidDir(self.Account) != nil {
 		self.Account = ""
-	}
-	var bindErr error
-	if event == subSessionStart {
-		self.Spawned, bindErr = a.bindSpawn(ctx, s, self)
-		self.Spawned = self.Spawned || ok && p.Spawned
 	}
 	// A new session waits for its user; a prompt makes it busy. A compaction changes neither.
 	switch {
@@ -255,6 +281,27 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 		self.IdleSince, self.Waiting = p.IdleSince, p.Waiting
 	default:
 		self.IdleSince = now
+	}
+	return self
+}
+
+// announcePeers records the session and prints the context about the others.
+// prompt prints it only when it differs from what the session got last.
+// Both events void an earlier list that no longer holds: after compaction the session still has it.
+func (a *app) announcePeers(ctx context.Context, event string, s peerSession, handoff bool) (err error) {
+	socket := a.env.Getenv(messagingSocketEnv)
+	if socket == "" {
+		return nil
+	}
+	p, ok, readErr := s.store.Get(s.in.SessionID)
+	if readErr != nil && event == subPrompt {
+		return readErr
+	}
+	self := a.selfRecord(event, s, p, ok, socket, handoff)
+	var bindErr error
+	if event == subSessionStart {
+		self.Spawned, bindErr = a.bindSpawn(ctx, s, self)
+		self.Spawned = self.Spawned || ok && p.Spawned
 	}
 	// Put first: it drops an earlier record of this socket, which must not show as a peer.
 	if err := s.store.Put(self); err != nil {
@@ -274,7 +321,7 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	}
 	others := slices.DeleteFunc(live, func(p peers.Peer) bool { return p.SessionID == self.SessionID })
 	claims := slices.DeleteFunc(tasks, func(t registry.Task) bool { return !t.State.Live() })
-	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, now))
+	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, a.env.Now()))
 	var shown string
 	if text != "" {
 		sum := sha256.Sum256([]byte(text))

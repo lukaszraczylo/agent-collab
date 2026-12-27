@@ -138,3 +138,34 @@ func TestSpawnedSessionWithAnExpiredOfferRetires(t *testing.T) {
 	assert.Contains(t, b.retire().out, "ended session")
 	assert.Len(t, f.ended, 1)
 }
+
+func TestRetireKeepsASessionThatItsUserUses(t *testing.T) {
+	h, f, a, b := spawnSetup(t)
+	h.mustOK(a.run("", "spawn", b.config))
+	b.startSpawned(f.launches[0])
+	b.hook("prompt")
+	b.stopInput(nil)
+	require.Len(t, f.detached, 1, "one turn and no more")
+
+	b.hook("prompt")
+	b.stopInput(nil)
+
+	assert.Len(t, f.detached, 1)
+	assert.Contains(t, b.retire().out, "its user is using it")
+	assert.Empty(t, f.ended)
+}
+
+func TestRetireKeepsASessionAfterClear(t *testing.T) {
+	h, f, a, b := spawnSetup(t)
+	h.mustOK(a.run("", "spawn", b.config))
+	b.startSpawned(f.launches[0])
+	cleared := b
+	cleared.id = "dddd4444"
+	cleared.h.mustOK(cleared.hookIn(h.repo.Dir, "session-start",
+		`{"session_id":"dddd4444","source":"clear","cwd":"`+h.repo.Dir+`"}`))
+	cleared.hook("prompt")
+
+	cleared.stopInput(nil)
+
+	assert.Empty(t, f.detached)
+}

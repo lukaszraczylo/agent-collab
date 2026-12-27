@@ -22,8 +22,8 @@ const (
 	offerDirMode  = 0o700
 	offerFileMode = 0o600
 	maxBrief      = 8000
-	// maxOfferSize leaves room for a brief in which JSON escapes every byte.
-	maxOfferSize = 64 << 10
+	// maxOfferSize leaves room for two briefs in which JSON escapes every byte.
+	maxOfferSize = 128 << 10
 )
 
 // ErrBadOffer means an offer file does not hold a valid offer for the task it is named after.
@@ -62,6 +62,8 @@ type Offer struct {
 	// until that session records itself.
 	Spawn string     `json:"spawn,omitempty"`
 	State OfferState `json:"state"`
+	// Original is the brief of the handoff, kept when a takeover replaces Brief.
+	Original string `json:"original,omitempty"`
 	// Former lists the sessions that the task moved away from.
 	Former []string `json:"former,omitempty"`
 }
@@ -97,7 +99,7 @@ func (o Offer) valid() error {
 	if o.ToSocket != "" && (peers.Peer{SessionID: o.To, Label: o.ToLabel, Socket: o.ToSocket}).Valid() != nil {
 		return errors.New("invalid receiver socket")
 	}
-	if len(o.Brief) == 0 || len(o.Brief) > maxBrief {
+	if len(o.Brief) == 0 || len(o.Brief) > maxBrief || len(o.Original) > maxBrief {
 		return errors.New("invalid brief length")
 	}
 	return nil
