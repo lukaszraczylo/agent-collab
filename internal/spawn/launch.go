@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/lukaszraczylo/agent-collab/internal/offload"
 )
 
 // SpawnEnv names the variable that tells a new session which spawn it is.
@@ -103,6 +105,7 @@ type Session struct {
 	Token     string
 	Prompt    string   // fixed text of collab, never data from another session
 	Flags     []string // from Flags
+	Allowed   offload.List
 }
 
 // Command returns the argv that starts s. It sets the environment through env, because a pane
@@ -110,6 +113,9 @@ type Session struct {
 func Command(s Session) ([]string, error) {
 	if err := ValidDir(s.ConfigDir); err != nil {
 		return nil, err
+	}
+	if !s.Allowed.Allows(s.ConfigDir) {
+		return nil, offload.ErrNotAllowed
 	}
 	argv := []string{"env"}
 	for _, name := range unsetEnv {

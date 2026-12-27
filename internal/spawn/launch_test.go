@@ -3,12 +3,15 @@ package spawn_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/offload"
 	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 )
 
@@ -105,4 +108,26 @@ func TestCommand(t *testing.T) {
 		_, err := spawn.Command(spawn.Session{ConfigDir: dir, Home: "/home/u", Token: "0123abcd"})
 		require.Error(t, err, "%q", dir)
 	}
+}
+
+func TestCommandRefusesAccountOffTheList(t *testing.T) {
+	home := t.TempDir()
+	path := offload.Path(home)
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	require.NoError(t, os.WriteFile(path, []byte("rules:\n- path: \"~\"\n  accounts: [default]\n"), 0o600))
+	list, err := offload.Load(func(name string) string {
+		if name == "HOME" {
+			return home
+		}
+		return ""
+	}, home)
+	require.NoError(t, err)
+
+	session := spawn.Session{Home: home, ConfigDir: filepath.Join(home, ".claude-work"), Allowed: list}
+	_, err = spawn.Command(session)
+	require.ErrorIs(t, err, offload.ErrNotAllowed)
+
+	session.ConfigDir = filepath.Join(home, ".claude")
+	_, err = spawn.Command(session)
+	require.NoError(t, err)
 }
