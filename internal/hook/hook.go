@@ -20,6 +20,7 @@ import (
 const (
 	branchPrefix   = "refs/heads/"
 	exitNotIgnored = 1
+	exitNoCommit   = 1
 	maxListed      = 20
 	// stateDir is where the registry keeps its files under the git common directory.
 	stateDir = "collab"
@@ -64,7 +65,7 @@ func basePolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 	}
 	idle := registry.PinnedBase(tasks) == ""
 	cfg, base, err := BaseConfig(ctx, git, repo.Top, repo.Branch, tasks)
-	if errors.Is(err, config.ErrNotEnabled) {
+	if errors.Is(err, config.ErrNotEnabled) || err != nil && idle && unborn(ctx, git, repo.Top) {
 		return policy{}, false, nil
 	}
 	if err != nil {
@@ -80,6 +81,12 @@ func basePolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 		}
 	}
 	return newPolicy(branch, base, cfg, tasks), true, nil
+}
+
+// unborn reports whether HEAD has no commit, as before the first one.
+func unborn(ctx context.Context, git gitx.Runner, top string) bool {
+	_, err := git.Run(ctx, top, "rev-parse", "--verify", "--quiet", "HEAD")
+	return gitx.ExitCode(err) == exitNoCommit
 }
 
 // BaseConfig loads the config from the base branch: the one the live tasks pin, else checkedOut.

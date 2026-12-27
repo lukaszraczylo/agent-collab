@@ -189,8 +189,10 @@ Commands:
   hook session-start|prompt|stop|session-end|stop-failure
                           Claude Code session hooks that tell sessions about each other; read JSON on stdin
   peers [away|back]       list the sessions of this repository; away and back stop and allow handoffs to this session
-  handoff <id> --scope <prefix> [--scope ...] --brief <file|->
+  handoff <id> --scope <prefix> [--scope ...] [--gate <name> ...] [--brief <file|->]
                           create a task and offer it to an idle session
+  handoff <id> [--gate <name> ...] [--brief <file|->]
+                          offer a task that this session holds, for another to carry on
   handoff accept|decline <id>
                           take or refuse a task that another session offered to this one
   spawn <config dir>      open a session of that account in a new terminal pane, with the flags of this one

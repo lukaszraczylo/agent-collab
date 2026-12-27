@@ -101,7 +101,8 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "add <id> <name>...",
 			about: "Adds extra gates to a task that has not been submitted, or that came back as conflict or rejected. " +
 				"A name is a key of extra_gates in .collab.yaml on the base branch; an unknown name is refused. " +
-				"verify, land and require_green run these gates after the gates of the config, together with those that gate_paths requires for the changed paths.",
+				"verify and land run these gates after the gates of the config, together with those that gate_paths requires for the changed paths. " +
+				"With require_green on, submit needs a green record of this same list of gates; it runs none of them.",
 			exits: []exitText{exitOKText, {text: "error, for example an unknown gate name", code: ExitError}},
 		},
 		"retry": {
