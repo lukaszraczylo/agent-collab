@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +93,23 @@ func (a *app) retire(ctx context.Context, session string, after time.Duration) e
 		pid, _ := peers.PID(p.Socket)
 		return a.env.Exec.Terminate(pid)
 	})
+}
+
+// retireFinished starts a retire for each idle spawned session whose work ended.
+func (a *app) retireFinished(ctx context.Context, commonDir string) error {
+	store := peers.NewStore(commonDir)
+	live, err := store.Live()
+	if err != nil || !slices.ContainsFunc(live, func(p peers.Peer) bool { return p.Spawned }) {
+		return err
+	}
+	// The offer of a landed task must close before it can stop keeping its receiver.
+	_, reapErr := a.reapOffers(ctx, commonDir)
+	s := peerSession{store: store, repo: gitx.Repo{CommonDir: commonDir}}
+	failed := []error{reapErr}
+	for _, p := range live {
+		failed = append(failed, a.startRetire(s, p))
+	}
+	return errors.Join(failed...)
 }
 
 // identify reads what tells the process of pid from a later one with the same pid.

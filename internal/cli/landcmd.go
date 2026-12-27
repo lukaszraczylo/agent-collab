@@ -65,6 +65,10 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 		OnWarn:    func(m string) { locked(func() { a.printWarn(m) }) },
 		OnAhead:   func(e queue.AheadEvent) { locked(func() { a.printAhead(e) }) },
 	})
+	// A landing can end the work of a spawned session, and no stop of it follows.
+	if rerr := a.retireFinished(context.WithoutCancel(ctx), commonDir); rerr != nil {
+		a.warn(rerr)
+	}
 	if err != nil {
 		return a.fail(err)
 	}

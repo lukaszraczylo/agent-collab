@@ -139,7 +139,7 @@ func (d Deps) finished(rec spawnRecord, self peers.Peer) error {
 		return fmt.Errorf("%w: its user is using it", ErrKeep)
 	}
 	for _, t := range tasks {
-		if unfinished(t) && mine(t) {
+		if pending(t, rec) && mine(t) {
 			return fmt.Errorf("%w: it owns task %q", ErrKeep, t.ID)
 		}
 	}
@@ -160,10 +160,16 @@ func keptBy(o Offer, to bool, rec spawnRecord, self peers.Peer, tasks []registry
 		return nil
 	}
 	i := slices.IndexFunc(tasks, func(t registry.Task) bool { return t.ID == o.Task })
-	if i >= 0 && unfinished(tasks[i]) && tasks[i].Owner == o.ToLabel {
+	if i >= 0 && pending(tasks[i], rec) && tasks[i].Owner == o.ToLabel {
 		return fmt.Errorf("%w: task %q is offered to it", ErrKeep, o.Task)
 	}
 	return nil
+}
+
+// pending reports whether t keeps the session of rec. A queued task can bounce back to it,
+// unless it ran out.
+func pending(t registry.Task, rec spawnRecord) bool {
+	return unfinished(t) || !rec.Spent && t.State == registry.StateQueued
 }
 
 // unfinished reports whether a session still has to work on t.
