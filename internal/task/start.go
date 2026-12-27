@@ -144,6 +144,10 @@ func (d Deps) create(ctx context.Context, dir string, repo gitx.Repo, s slot, nt
 	if _, err := d.Git.Run(ctx, dir, "worktree", "add", "-b", s.branch, s.path, nt.startAt); err != nil {
 		return registry.Task{}, fmt.Errorf("create worktree %s: %w", s.path, err)
 	}
+	d.CommonDir = repo.CommonDir
+	if err := d.dropOffer(nt.task.ID); err != nil {
+		return registry.Task{}, errors.Join(err, d.rollback(ctx, dir, s.branch, s.path))
+	}
 	t := nt.task
 	t.Branch, t.Worktree, t.State = s.branch, s.path, registry.StateActive
 	if err := d.record(t, nt.event, nt.fields); err != nil {

@@ -311,6 +311,8 @@ A queued task stays queued, and its offer stays open. If the task later returns 
 
 If you run `collab abandon` on the task of a receiver, the offer closes as `withdrawn`. This applies also with `--remove`. The command prints the address of the receiver and the message to send. Send it at once, because `collab` sends no message. If you use a terminal, tell the named session.
 
+An older `collab` binary on the same clone does not know the `withdrawn` state. It reports the offer file as invalid and skips it. Update each binary that uses the clone.
+
 `collab hook pre-write` denies edits in the worktree of a `withdrawn`, `expired` or `lost` task. The guard stops Edit and Write calls only. It does not stop a shell command or a commit. In a bare clone, it does not cover a removed worktree.
 
 ### Continue a released task

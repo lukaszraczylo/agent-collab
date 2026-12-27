@@ -204,7 +204,7 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 		return a.fail(err)
 	}
 	deps := a.taskDeps(commonDir)
-	deps.Caller = a.callerSession(commonDir)
+	deps.Caller, deps.CallerSocket = a.callerSession(commonDir), a.env.Getenv(messagingSocketEnv)
 	var withdrawn []task.Offer
 	deps.Notify = func(o task.Offer, err error) {
 		if err != nil {

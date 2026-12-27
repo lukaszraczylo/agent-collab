@@ -3,6 +3,7 @@ package task_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -130,6 +131,74 @@ func TestAbandonLeavesClosedAndForeignOffers(t *testing.T) {
 
 			assert.Equal(t, before, h.offers(t)["a"])
 			assert.Empty(t, w.offers)
+		})
+	}
+}
+
+// The order to stop must reach the caller even when the offer file cannot be updated.
+func TestAbandonNotifiesWhenTheOfferCannotBeWritten(t *testing.T) {
+	h, _, receiver := offered(t, true)
+	offers := filepath.Dir(h.offerPath("a"))
+	require.NoError(t, os.Chmod(offers, 0o500))                      // #nosec G302 -- a directory needs the execute bit
+	t.Cleanup(func() { assert.NoError(t, os.Chmod(offers, 0o700)) }) // #nosec G302 -- a directory needs the execute bit
+	var got []task.Offer
+	var errs []error
+	d := h.Deps
+	d.Notify = func(o task.Offer, err error) { got, errs = append(got, o), append(errs, err) }
+
+	_, err := task.Abandon(context.Background(), d, h.Dir, "a")
+
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "a", got[0].Task)
+	assert.Equal(t, receiver.SessionID, got[0].To)
+	require.Error(t, errs[0])
+}
+
+// Without a readable record, the socket identifies the receiver.
+func TestAbandonKnowsTheReceiverBySocket(t *testing.T) {
+	for name, tc := range map[string]struct {
+		caller    string
+		socket    int
+		withdrawn bool
+	}{
+		"receiver socket, no record":  {socket: 2},
+		"another socket, no record":   {socket: 3, withdrawn: true},
+		"a record wins over a socket": {caller: "session-3", socket: 2, withdrawn: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, _, _ := offered(t, true)
+			var w withdrawals
+			d := w.watch(h.Deps, tc.caller)
+			d.CallerSocket = h.peer(tc.socket, 0).Socket
+
+			_, err := task.Abandon(context.Background(), d, h.Dir, "a")
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.withdrawn, len(w.offers) == 1)
+		})
+	}
+}
+
+func TestStartRemovesTheOfferOfAReusedID(t *testing.T) {
+	for _, how := range []string{"start", "adopt"} {
+		t.Run(how, func(t *testing.T) {
+			h, _, _ := offered(t, false)
+			_, _, err := task.Remove(context.Background(), h.Deps, h.Dir, "a", false)
+			require.NoError(t, err)
+			require.FileExists(t, h.offerPath("a"))
+
+			if how == "start" {
+				h.start(t, "a", "a/")
+			} else {
+				h.RunIn(h.Dir, "checkout", "-q", "-b", "outside")
+				h.commitIn(t, h.Dir, "work", map[string]string{"a/x.txt": "x\n"})
+				h.RunIn(h.Dir, "checkout", "-q", "main")
+				_, err = task.Adopt(context.Background(), h.Deps, h.Dir, task.AdoptInput{ID: "a", Ref: "outside", Owner: "peer-2", Scope: []string{"a/"}})
+				require.NoError(t, err)
+			}
+
+			assert.NoFileExists(t, h.offerPath("a"))
 		})
 	}
 }

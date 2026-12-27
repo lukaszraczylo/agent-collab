@@ -137,6 +137,36 @@ func TestPreWriteAllowsAReusedID(t *testing.T) {
 	assert.Empty(t, h.preWrite(h.worktreeFile("one")).out)
 }
 
+// The receiver starts its own task with the released id and abandons it. The old offer must not count.
+func TestPreWriteAllowsAReusedIDOfTheSameOwner(t *testing.T) {
+	h, _, b, _ := accepted(t)
+	h.mustOK(h.terminal("abandon", "--remove", "one"))
+	h.mustOK(b.run("", "start", "one", "--scope", "pkg/one", "--owner", "claude-two-bbbb"))
+
+	h.mustOK(b.run("", "abandon", "one"))
+
+	assert.Empty(t, h.preWrite(h.worktreeFile("one")).out)
+}
+
+func TestAbandonByTheReceiverWithAnUnreadableRecordStaysQuiet(t *testing.T) {
+	h, _, b, _ := accepted(t)
+	require.NoError(t, os.WriteFile(b.record(), []byte("{"), fileMode))
+
+	r := h.mustOK(b.run("", "abandon", "one"))
+
+	assert.NotContains(t, r.out, "withdrawn")
+}
+
+// A broken record of another task must not turn the denial off.
+func TestPreWriteReadsOnlyTheTaskOfThePath(t *testing.T) {
+	h, _, _, _ := accepted(t)
+	h.mustOK(h.terminal("abandon", "one"))
+	other := filepath.Join(h.repo.Dir, ".git", "collab", "tasks", "aaa.json")
+	require.NoError(t, os.WriteFile(other, []byte("{"), fileMode))
+
+	assert.Contains(t, h.preWrite(h.worktreeFile("one")).out, stopReason)
+}
+
 func TestPreWriteFailsOpenOnABrokenOffer(t *testing.T) {
 	h, _, _, _ := accepted(t)
 	h.mustOK(h.terminal("abandon", "one"))

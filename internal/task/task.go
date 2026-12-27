@@ -75,6 +75,8 @@ type Deps struct {
 	CommonDir string
 	// Caller is the session id of the calling session, empty outside one.
 	Caller string
+	// CallerSocket is the messaging socket of the calling session; it counts when Caller is empty.
+	CallerSocket string
 }
 
 func (d Deps) now() time.Time {

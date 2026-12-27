@@ -80,7 +80,7 @@ func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peer
 		}
 		offer = Offer{
 			CreatedAt: d.now(), Task: in.ID, From: self.SessionID, FromLabel: self.Label,
-			To: to.SessionID, ToLabel: to.Label, Brief: in.Brief, Socket: self.Socket, State: OfferOffered,
+			To: to.SessionID, ToLabel: to.Label, Brief: in.Brief, Socket: self.Socket, ToSocket: to.Socket, State: OfferOffered,
 		}
 		err = d.writeOffer(offer)
 		if err == nil {
@@ -353,16 +353,19 @@ func (d Deps) withdraw(t registry.Task) {
 	if errors.Is(err, registry.ErrNotFound) {
 		return
 	}
-	// The receiver that abandons its own task needs no order. A reap closes that offer as done.
-	if err == nil && (!o.Open() || o.ToLabel != t.Owner || o.To == d.Caller) {
-		return
-	}
-	if err == nil {
-		o.State, o.ClosedAt = OfferWithdrawn, d.now()
-		err = d.writeOffer(o)
-	}
 	if err != nil {
 		d.notify(Offer{}, err)
+		return
+	}
+	// The receiver that abandons its own task needs no order. A reap closes that offer as done.
+	own := o.To == d.Caller || d.Caller == "" && d.CallerSocket != "" && o.ToSocket == d.CallerSocket
+	if !o.Open() || o.ToLabel != t.Owner || own {
+		return
+	}
+	o.State, o.ClosedAt = OfferWithdrawn, d.now()
+	// The receiver must stop even when the new state cannot be stored.
+	if err := d.writeOffer(o); err != nil {
+		d.notify(o, err)
 		return
 	}
 	d.notify(o, d.journalOffer(EventHandoffWithdrawn, o, t.Scope))

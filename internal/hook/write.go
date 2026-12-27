@@ -34,7 +34,7 @@ func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) 
 		return Decision{}, fmt.Errorf("discover %s: %w", candidate, err)
 	}
 	// Before the ignore rule: a removed worktree is an ignored path of the base checkout.
-	id, releasedErr := releasedTask(open, repo.CommonDir, resolved)
+	id, releasedErr := releasedTask(open, repo, resolved)
 	if id != "" {
 		return deny(fmt.Sprintf(
 			"write denied: task %q was withdrawn from its session. Stop work on it and do not edit its worktree", id)), nil
@@ -47,29 +47,32 @@ func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) 
 }
 
 // releasedTask returns the id of the task whose worktree holds path and was taken from a handoff receiver.
-func releasedTask(open Opener, commonDir, path string) (string, error) {
-	tasks, err := open(commonDir).List()
+// It reads only the record that the path names.
+func releasedTask(open Opener, repo gitx.Repo, path string) (string, error) {
+	trees, err := task.TreesDir(repo)
 	if err != nil {
-		return "", fmt.Errorf("list tasks: %w", err)
+		return "", nil //nolint:nilerr // collab creates no task in a layout that has no trees directory
 	}
-	for _, t := range tasks {
-		if t.State != registry.StateAbandoned || t.Worktree == "" {
-			continue
-		}
-		worktree, err := resolvePath(t.Worktree)
-		if err != nil {
-			return "", err
-		}
-		if !within(worktree, path) {
-			continue
-		}
-		released, err := task.Released(task.Deps{CommonDir: commonDir}, t)
-		if err != nil || !released {
-			return "", err
-		}
-		return t.ID, nil
+	if trees, err = resolvePath(trees); err != nil {
+		return "", err
 	}
-	return "", nil
+	rel, ok := relativeTo(trees, path)
+	id, _, _ := strings.Cut(rel, "/")
+	if !ok || registry.ValidID(id) != nil {
+		return "", nil
+	}
+	t, err := open(repo.CommonDir).Get(id)
+	if errors.Is(err, registry.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil || t.State != registry.StateAbandoned {
+		return "", err
+	}
+	released, err := task.Released(task.Deps{CommonDir: repo.CommonDir}, t)
+	if err != nil || !released {
+		return "", err
+	}
+	return id, nil
 }
 
 // checkPolicy judges the resolved path by the scope rules of the checkout.

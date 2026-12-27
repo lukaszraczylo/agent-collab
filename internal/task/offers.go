@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
@@ -45,17 +46,19 @@ const (
 
 // Offer hands one task from a session to another.
 type Offer struct {
-	CreatedAt  time.Time  `json:"created_at"`
-	AcceptedAt time.Time  `json:"accepted_at,omitzero"`
-	ClosedAt   time.Time  `json:"closed_at,omitzero"` // zero while the offer is open
-	Task       string     `json:"task"`
-	From       string     `json:"from"` // sender session id
-	FromLabel  string     `json:"from_label"`
-	To         string     `json:"to"` // receiver session id
-	ToLabel    string     `json:"to_label"`
-	Brief      string     `json:"brief"`
-	Socket     string     `json:"socket"` // sender socket, where the receiver reports back
-	State      OfferState `json:"state"`
+	CreatedAt  time.Time `json:"created_at"`
+	AcceptedAt time.Time `json:"accepted_at,omitzero"`
+	ClosedAt   time.Time `json:"closed_at,omitzero"` // zero while the offer is open
+	Task       string    `json:"task"`
+	From       string    `json:"from"` // sender session id
+	FromLabel  string    `json:"from_label"`
+	To         string    `json:"to"` // receiver session id
+	ToLabel    string    `json:"to_label"`
+	Brief      string    `json:"brief"`
+	Socket     string    `json:"socket"` // sender socket, where the receiver reports back
+	// ToSocket identifies the receiver when its record cannot be read.
+	ToSocket string     `json:"to_socket,omitempty"`
+	State    OfferState `json:"state"`
 }
 
 // Open reports whether the offer still reserves its task for the receiver.
@@ -76,6 +79,9 @@ func (o Offer) valid() error {
 		if p.Valid() != nil {
 			return errors.New("invalid session, label or socket")
 		}
+	}
+	if o.ToSocket != "" && (peers.Peer{SessionID: o.To, Label: o.ToLabel, Socket: o.ToSocket}).Valid() != nil {
+		return errors.New("invalid receiver socket")
 	}
 	if len(o.Brief) == 0 || len(o.Brief) > maxBrief {
 		return errors.New("invalid brief length")
@@ -98,6 +104,24 @@ func Released(d Deps, t registry.Task) (bool, error) {
 		return o.ToLabel == t.Owner, nil
 	}
 	return false, nil
+}
+
+// dropOffer removes the offer of an earlier task of this id, which must not apply to a new one.
+func (d Deps) dropOffer(id string) error {
+	dir, err := d.offersPath()
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, id+offerSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the old offer of task %q: %w", id, err)
+	}
+	return nil
+}
+
+// TreesDir returns the directory that holds the task worktrees of repo, one for each task id.
+func TreesDir(repo gitx.Repo) (string, error) {
+	_, path, err := worktreePath(repo, "any")
+	return filepath.Dir(path), err
 }
 
 // Offers returns every valid offer sorted by task id. It skips invalid files and returns
