@@ -120,12 +120,12 @@ func WorktreeAddDirs(command, cwd string) []string {
 		if len(words) == 0 {
 			continue
 		}
-		switch words[0] {
-		case cdBuiltin:
+		switch {
+		case words[0] == cdBuiltin:
 			if len(words) > 1 {
 				dir = joinDir(dir, words[1])
 			}
-		case gitProgram:
+		case isGit(words[0]):
 			if d, ok := worktreeAddDir(words[1:], dir); ok {
 				dirs = append(dirs, d)
 			}
@@ -137,18 +137,20 @@ func WorktreeAddDirs(command, cwd string) []string {
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.
 // After a wrapper program such as env or nohup, the command starts at the first git word.
 func commandWords(words []string) []string {
-	lead := []string{"{", "!", "then", "do", "else", "time", "command", "exec"}
+	lead := []string{"{", "!", "if", "elif", "while", "until", "then", "do", "else", "time", "command", "exec"}
 	for len(words) > 0 && (slices.Contains(lead, words[0]) || isAssignment(words[0])) {
 		words = words[1:]
 	}
 	wrappers := []string{"env", "nice", "nohup", "sudo", "timeout", "gtimeout", "xargs"}
-	if len(words) > 0 && slices.Contains(wrappers, words[0]) {
-		if i := slices.Index(words, gitProgram); i > 0 {
+	if len(words) > 0 && slices.Contains(wrappers, filepath.Base(words[0])) {
+		if i := slices.IndexFunc(words, isGit); i > 0 {
 			return words[i:]
 		}
 	}
 	return words
 }
+
+func isGit(word string) bool { return filepath.Base(word) == gitProgram }
 
 func isAssignment(word string) bool {
 	name, _, ok := strings.Cut(word, "=")

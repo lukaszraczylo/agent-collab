@@ -9,7 +9,7 @@ const (
 )
 
 // shellCommands splits a shell command line into simple commands, each a list of words.
-// It honours quotes, backslashes and heredocs, and expands nothing. It is a guard-rail parser, not a shell.
+// It honours quotes, backslashes, comments and heredocs, and expands nothing. It is a guard-rail parser, not a shell.
 func shellCommands(src string) [][]string {
 	l := &lexer{src: []rune(src)}
 	for l.pos < len(l.src) {
@@ -75,6 +75,14 @@ func (l *lexer) step() {
 		l.skipHeredocs()
 	case ';', '&', '|', '(', ')', '`':
 		l.endCommand()
+	case '#':
+		if l.inWord {
+			l.put(r)
+			return
+		}
+		for l.pos < len(l.src) && l.src[l.pos] != '\n' {
+			l.pos++
+		}
 	case '<':
 		if !l.heredocStart() {
 			l.endWord()
