@@ -313,9 +313,11 @@ The branch `agent/<id>` and the worktree stay, so a new offer or a new task need
 1. Read the commits with `git log <base>..agent/<id>`.
 2. Read the uncommitted files with `git -C .worktrees/<id> status`.
 3. Commit the files that you want to keep.
-4. Run `collab adopt <new-id> --branch agent/<id> --scope <prefix>`.
+4. Run `collab adopt <new-id> --branch agent/<id> --scope <prefix> --owner <session name>`.
 
 `adopt` takes only commits. It refuses a branch that has no commit of its own. To delete the old worktree and branch, run `collab abandon --remove <id>`. It refuses uncommitted changes and unlanded commits, unless you pass `--discard`.
+
+Before you run `collab abandon` on the task of a receiver, message the receiver, because it gets no notice.
 
 ### Handoff limits
 
