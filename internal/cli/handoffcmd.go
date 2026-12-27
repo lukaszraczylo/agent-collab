@@ -13,6 +13,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
@@ -75,6 +76,8 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	// The variable marks a spawned session even when its record does not.
+	self.Spawned = self.Spawned || a.env.Getenv(spawn.SpawnEnv) != ""
 	// A decline only gives work back, so it needs no opt-in.
 	if pos[0] != subDecline {
 		if err := a.requireHandoffOptIn(ctx); err != nil {
@@ -127,7 +130,7 @@ func (a *app) readBrief(path string) (brief string, err error) {
 func (a *app) sendOffer(ctx context.Context, deps task.Deps, in task.HandoffInput, self peers.Peer, live []peers.Peer) int {
 	offer, t, err := task.Handoff(ctx, deps, a.env.Dir, in, self, live)
 	if errors.Is(err, task.ErrNoPeer) {
-		err = fmt.Errorf("%w; do the work yourself in this session", err)
+		return a.spawnOffer(ctx, deps, in, self, live, err)
 	}
 	if err != nil {
 		return a.fail(err)

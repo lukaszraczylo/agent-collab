@@ -17,6 +17,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
@@ -65,6 +66,7 @@ type harness struct {
 	sh    cmdx.Runner
 	clock *stepClock
 	env   map[string]string
+	exec  spawn.Runner // never a real runner: a test must not open a pane
 }
 
 // newHarness creates a repository with cfg committed as .collab.yaml when cfg is not empty.
@@ -89,7 +91,7 @@ func newHarness(t *testing.T, cfg string, files map[string]string) *harness {
 	env := append(slices.Clone(repo.Env), "GIT_EDITOR=true")
 	return &harness{
 		t: t, repo: repo, git: gitx.Exec{Env: env}, sh: cmdx.Sh{Env: repo.Env},
-		clock: &stepClock{}, env: map[string]string{"USER": testUser},
+		clock: &stepClock{}, env: map[string]string{"USER": testUser}, exec: &fakeExec{},
 	}
 }
 
@@ -122,7 +124,7 @@ func (h *harness) run(ctx context.Context, dir, stdin string, args ...string) re
 	var out, errb bytes.Buffer
 	code := cli.Run(ctx, cli.Env{
 		Git: h.git, Sh: h.sh, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb,
-		Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now,
+		Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now, Exec: h.exec,
 	}, args)
 	return result{code: code, out: out.String(), err: errb.String()}
 }

@@ -71,6 +71,8 @@ type Deps struct {
 	Now func() time.Time
 	// Notify receives each offer that Abandon withdraws, or the reason why it cannot withdraw one.
 	Notify func(Offer, error)
+	// Running reports whether the process of a session socket runs; nil means peers.Running.
+	Running func(socket string) bool
 	// CommonDir is the git common directory; only the offer operations need it.
 	CommonDir string
 	// Caller is the session id of the calling session, empty outside one.

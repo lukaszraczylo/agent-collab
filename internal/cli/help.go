@@ -215,11 +215,22 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "<id> --scope <prefix> [--scope ...] --brief <file|-> | accept <id> | decline <id>", flagged: true,
 			about: "Hands a task to another Claude Code session of this repository. " +
 				"The first form claims the scope, creates the task for the session that is idle longest and prints its address and the message to send it. " +
+				"When none is idle and the account is listed in `git config collab.spawn`, it opens a new session that accepts the offer itself (see `collab spawn`). " +
 				"--brief reads 1 to 8000 bytes of instructions from a file, or from stdin with `-`. " +
 				"`accept` prints the brief, the worktree and the address of the sender; only the receiver can run it, within 5 minutes. " +
 				"`decline` releases the task and keeps its worktree. " +
 				"Every form needs a recorded session. All forms except `decline` also need its account in `git config collab.peers` and `collab.handoff`.",
 			exits: []exitText{exitOKText, {text: "error, for example no session can take the task", code: ExitError}},
+		},
+		"spawn": {
+			synopsis: "<config dir>", flagged: true,
+			about: "Opens a new Claude Code session of another account in a Rex or tmux pane, without moving the focus. " +
+				"The calling and the new account must be listed in `git config collab.spawn`, `collab.peers` and `collab.handoff`. " +
+				"The new session gets these flags of the calling one: --dangerously-skip-permissions, --allow-dangerously-skip-permissions, " +
+				"--permission-mode, --model, --effort, --settings and --add-dir. " +
+				"A spawned session cannot spawn or hand off, and a clone holds at most 2 of them. " +
+				"It needs a recorded session and never answers a prompt of the new one.",
+			exits: []exitText{exitOKText, {text: "error, for example no Rex or tmux terminal", code: ExitError}},
 		},
 		"version": {
 			synopsis: "",

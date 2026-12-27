@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
@@ -12,6 +13,7 @@ import (
 const (
 	optInKey   = "collab.peers"
 	handoffKey = "collab.handoff"
+	spawnKey   = "collab.spawn"
 	// gitUnsetKey is the exit code of git config for a key that has no value.
 	gitUnsetKey      = 1
 	configDirEnv     = "CLAUDE_CONFIG_DIR"
@@ -40,23 +42,46 @@ func HandoffOptedIn(ctx context.Context, git gitx.Runner, dir, configDir string)
 	return listed(ctx, git, dir, handoffKey, configDir)
 }
 
+// SpawnAccounts returns the configuration directories that can spawn and be spawned: those
+// listed for spawn, peer messages and handoff.
+func SpawnAccounts(ctx context.Context, git gitx.Runner, dir string) ([]string, error) {
+	spawn, err := entries(ctx, git, dir, spawnKey)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range []string{optInKey, handoffKey} {
+		other, err := entries(ctx, git, dir, key)
+		if err != nil {
+			return nil, err
+		}
+		spawn = slices.DeleteFunc(spawn, func(d string) bool { return !slices.Contains(other, d) })
+	}
+	return spawn, nil
+}
+
 // listed reports whether the multi-value git config key holds configDir.
 func listed(ctx context.Context, git gitx.Runner, dir, key, configDir string) (bool, error) {
+	all, err := entries(ctx, git, dir, key)
+	return slices.Contains(all, filepath.Clean(configDir)), err
+}
+
+// entries returns the cleaned values of a multi-value git config key.
+func entries(ctx context.Context, git gitx.Runner, dir, key string) ([]string, error) {
 	out, err := git.Run(ctx, dir, "config", "--get-all", key)
 	if gitx.ExitCode(err) == gitUnsetKey {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", key, err)
+		return nil, fmt.Errorf("read %s: %w", key, err)
 	}
-	want := filepath.Clean(configDir)
+	var all []string
 	for entry := range strings.SplitSeq(out, "\n") {
 		// filepath.Clean turns an empty entry into ".".
-		if entry != "" && filepath.Clean(entry) == want {
-			return true, nil
+		if entry != "" {
+			all = append(all, filepath.Clean(entry))
 		}
 	}
-	return false, nil
+	return all, nil
 }
 
 // Label names a session after its configuration directory and the start of its id.

@@ -1,0 +1,171 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
+)
+
+const (
+	spawnPrompt = "Run: collab handoff accept %s"
+	gitDirName  = ".git"
+	homeEnv     = "HOME"
+)
+
+var errNoSpawnOptIn = errors.New("add the configuration directory of this session and of the new one " +
+	"to git config collab.spawn, collab.peers and collab.handoff")
+
+// spawner holds what a new session takes over from the session that starts it. It prints
+// nothing, so a command and a hook can both use it.
+type spawner struct {
+	launcher spawn.Launcher
+	caller   string   // account of the calling session
+	home     string   // decides which account is the default one
+	dir      string   // where the new session starts
+	accounts []string // accounts that can spawn and be spawned
+	flags    []string
+}
+
+// newSpawner checks everything a spawn needs, so that a refusal leaves no task behind.
+// self is the session whose process supplies the flags.
+func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer) (spawner, error) {
+	if self.Spawned {
+		return spawner{}, task.ErrSpawned
+	}
+	accounts, err := peers.SpawnAccounts(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return spawner{}, err
+	}
+	s := spawner{accounts: accounts, caller: peers.ConfigDir(a.env.Getenv), home: a.env.Getenv(homeEnv), dir: a.env.Dir}
+	if !slices.Contains(accounts, s.caller) {
+		return spawner{}, errNoSpawnOptIn
+	}
+	// The main checkout is the folder that the accounts are most likely to trust already.
+	if filepath.Base(repo.CommonDir) == gitDirName {
+		s.dir = filepath.Dir(repo.CommonDir)
+	}
+	if s.launcher, err = spawn.Terminal(a.env.Getenv, a.env.Exec); err != nil {
+		return spawner{}, err
+	}
+	pid, ok := peers.PID(self.Socket)
+	if !ok {
+		return spawner{}, fmt.Errorf("%w: the socket %q names no process", spawn.ErrArgv, self.Socket)
+	}
+	args, err := a.env.Exec.Output(ctx, "ps", "-ww", "-o", "args=", "-p", strconv.Itoa(pid))
+	if err != nil {
+		return spawner{}, fmt.Errorf("%w: %w", spawn.ErrArgv, err)
+	}
+	s.flags, err = spawn.Flags(strings.Fields(args))
+	return s, err
+}
+
+// open starts the session of sp. A failure drops the spawn and releases its task.
+func (s spawner) open(ctx context.Context, deps task.Deps, sp task.Spawn, prompt string) error {
+	argv, err := spawn.Command(spawn.Session{
+		ConfigDir: sp.Account, Home: s.home, Token: sp.Token, Flags: s.flags, Prompt: prompt,
+	})
+	if err == nil {
+		err = s.launcher.Launch(ctx, s.dir, argv)
+	}
+	if err != nil {
+		return errors.Join(err, task.CancelSpawn(ctx, deps, sp.Token))
+	}
+	return nil
+}
+
+// spawnOffer offers the task to a new session, because noPeer says that no session is idle.
+func (a *app) spawnOffer(ctx context.Context, deps task.Deps, in task.HandoffInput, self peers.Peer, live []peers.Peer,
+	noPeer error,
+) int {
+	const fallback = "do the work yourself in this session"
+	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return a.fail(fmt.Errorf("locate repository: %w", err))
+	}
+	s, err := a.newSpawner(ctx, repo, self)
+	switch {
+	case errors.Is(err, errNoSpawnOptIn):
+		return a.fail(fmt.Errorf("%w; %s", noPeer, fallback))
+	case err != nil:
+		return a.fail(fmt.Errorf("%w and no new session can start: %w; %s", noPeer, err, fallback))
+	}
+	offer, t, sp, err := task.HandoffSpawn(ctx, deps, a.env.Dir, in, self, live, func(pending []string) (string, bool) {
+		return spawn.PickAccount(s.accounts, s.caller, live, pending)
+	})
+	if err != nil {
+		return a.fail(fmt.Errorf("%w and no new session can start: %w; %s", noPeer, err, fallback))
+	}
+	if err := s.open(ctx, deps, sp, fmt.Sprintf(spawnPrompt, offer.Task)); err != nil {
+		return a.fail(fmt.Errorf("task %q was released and its worktree kept: %w", offer.Task, err))
+	}
+	a.printf(a.env.Stdout, "receiver: a new session of %s in a new pane; it accepts the offer itself and reports back to you\n%s\n",
+		sp.Account, ownTaskNote)
+	a.warnLooseScope(ctx, t.BaseSHA, t.Scope)
+	return ExitOK
+}
+
+// spawnCmd opens one session of an account without an offer.
+func (a *app) spawnCmd(ctx context.Context, args []string) int {
+	pos, code, ok := parse(a.newFlags("spawn"), args)
+	if !ok {
+		return code
+	}
+	if len(pos) != 1 {
+		return a.usageError("spawn needs exactly one configuration directory")
+	}
+	if err := a.spawnSession(ctx, filepath.Clean(a.absPath(pos[0]))); err != nil {
+		return a.fail(err)
+	}
+	return ExitOK
+}
+
+func (a *app) spawnSession(ctx context.Context, account string) error {
+	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return fmt.Errorf("locate repository: %w", err)
+	}
+	live, err := peers.NewStore(repo.CommonDir).Live()
+	if err != nil {
+		return err
+	}
+	self, err := a.ownRecord(live)
+	if err != nil {
+		return err
+	}
+	self.Spawned = self.Spawned || a.env.Getenv(spawn.SpawnEnv) != ""
+	s, err := a.newSpawner(ctx, repo, self)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(s.accounts, account) {
+		return fmt.Errorf("%q cannot be spawned: %w", account, errNoSpawnOptIn)
+	}
+	deps := a.taskDeps(repo.CommonDir)
+	sp, err := task.ReserveSpawn(ctx, deps, self, account)
+	if err != nil {
+		return err
+	}
+	if err := s.open(ctx, deps, sp, ""); err != nil {
+		return err
+	}
+	a.printf(a.env.Stdout, "started a session of %s in a new pane\n", account)
+	return nil
+}
+
+// bindSpawn reports whether collab started the session that starts now.
+func (a *app) bindSpawn(ctx context.Context, s peerSession, self peers.Peer) (bool, error) {
+	token := a.env.Getenv(spawn.SpawnEnv)
+	if token == "" {
+		return false, nil
+	}
+	return task.BindSpawn(ctx, a.taskDeps(s.repo.CommonDir), token, self)
+}

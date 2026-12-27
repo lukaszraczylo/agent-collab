@@ -94,7 +94,7 @@ func Render(self Peer, others []Peer, tasks []registry.Task, handoffs Handoffs) 
 // handoffLines lists the handoff rules and offers. Ids and states come from files, so each one is checked.
 func handoffLines(self Peer, others []Peer, h Handoffs) []string {
 	var out []string
-	if self.Handoff && slices.ContainsFunc(others, func(p Peer) bool { return p.Handoff }) {
+	if self.Handoff && !self.Spawned && slices.ContainsFunc(others, func(p Peer) bool { return p.Handoff }) {
 		out = append(out, handoffHint)
 	}
 	for _, id := range h.Pending {

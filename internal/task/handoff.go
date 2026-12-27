@@ -82,19 +82,37 @@ func Handoff(ctx context.Context, d Deps, dir string, in HandoffInput, self peer
 			CreatedAt: d.now(), Task: in.ID, From: self.SessionID, FromLabel: self.Label,
 			To: to.SessionID, ToLabel: to.Label, Brief: in.Brief, Socket: self.Socket, ToSocket: to.Socket, State: OfferOffered,
 		}
-		err = d.writeOffer(offer)
-		if err == nil {
-			err = d.journalOffer(EventHandoffOffered, offer, out.Scope)
-		}
-		if err != nil {
-			return errors.Join(err, d.release(offer))
-		}
-		return nil
+		return d.publish(offer, out.Scope)
 	})
 	if err != nil {
 		return Offer{}, registry.Task{}, err
 	}
 	return offer, out, nil
+}
+
+// publish stores a new offer. A failure releases its task.
+func (d Deps) publish(o Offer, scope []string) error {
+	err := d.writeOffer(o)
+	if err == nil {
+		err = d.journalOffer(EventHandoffOffered, o, scope)
+	}
+	if err != nil {
+		return errors.Join(err, d.release(o))
+	}
+	return nil
+}
+
+// checkSender applies the limits on the session that offers work.
+func (d Deps) checkSender(self peers.Peer, offers []Offer) error {
+	if self.Spawned {
+		return ErrSpawned
+	}
+	for _, o := range offers {
+		if o.Open() && o.To == self.SessionID {
+			return ErrOnward
+		}
+	}
+	return d.checkRate(self.SessionID)
 }
 
 func checkHandoff(in HandoffInput, self peers.Peer) ([]string, error) {
@@ -122,10 +140,7 @@ func (d Deps) pickReceiver(self peers.Peer, live []peers.Peer) (peers.Peer, erro
 			busy[o.To] = true
 		}
 	}
-	if busy[self.SessionID] {
-		return peers.Peer{}, ErrOnward
-	}
-	if err := d.checkRate(self.SessionID); err != nil {
+	if err := d.checkSender(self, offers); err != nil {
 		return peers.Peer{}, err
 	}
 	var best peers.Peer
@@ -278,7 +293,9 @@ func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
 		if !o.Open() {
 			continue
 		}
-		state, err := d.verdict(o, !usable[o.To])
+		// The list of a spawned receiver can be older than its record, so only time closes its offer.
+		starting := o.Spawn != "" && o.State == OfferOffered && d.now().Sub(o.CreatedAt) <= acceptWindow
+		state, err := d.verdict(o, !starting && !usable[o.To])
 		if err == nil && state != "" {
 			var c Offer
 			if c, err = d.closeOffer(o, state); err == nil {
@@ -358,7 +375,7 @@ func (d Deps) withdraw(t registry.Task) {
 		return
 	}
 	// The receiver that abandons its own task needs no order. A reap closes that offer as done.
-	own := o.To == d.Caller || d.Caller == "" && d.CallerSocket != "" && o.ToSocket == d.CallerSocket
+	own := o.To != "" && (o.To == d.Caller || d.Caller == "" && d.CallerSocket != "" && o.ToSocket == d.CallerSocket)
 	if !o.Open() || o.ToLabel != t.Owner || own {
 		return
 	}
@@ -368,7 +385,11 @@ func (d Deps) withdraw(t registry.Task) {
 		d.notify(o, err)
 		return
 	}
-	d.notify(o, d.journalOffer(EventHandoffWithdrawn, o, t.Scope))
+	err = d.journalOffer(EventHandoffWithdrawn, o, t.Scope)
+	// A session that did not start yet has nothing to stop.
+	if o.To != "" || err != nil {
+		d.notify(o, err)
+	}
 }
 
 func (d Deps) notify(o Offer, err error) {

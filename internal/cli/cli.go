@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 )
 
 // Exit codes of Run.
@@ -37,8 +38,10 @@ var version = "dev"
 
 // Env holds everything Run needs from the process, so tests can run the CLI in-process.
 type Env struct {
-	Git    gitx.Runner
-	Sh     cmdx.Runner
+	Git gitx.Runner
+	Sh  cmdx.Runner
+	// Exec runs ps and the terminal for a spawn; nil runs the real programs.
+	Exec   spawn.Runner
 	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
@@ -108,6 +111,9 @@ func (e Env) withDefaults() Env {
 	if e.Now == nil {
 		e.Now = time.Now
 	}
+	if e.Exec == nil {
+		e.Exec = spawn.Exec{}
+	}
 	return e
 }
 
@@ -133,6 +139,7 @@ func commands() map[string]handler {
 		"hook":         (*app).hookCmd,
 		"peers":        (*app).peersCmd,
 		"handoff":      (*app).handoffCmd,
+		"spawn":        (*app).spawnCmd,
 		"version":      (*app).versionCmd,
 	}
 }
@@ -173,6 +180,7 @@ Commands:
                           create a task and offer it to an idle session
   handoff accept|decline <id>
                           take or refuse a task that another session offered to this one
+  spawn <config dir>      open a session of that account in a new terminal pane, with the flags of this one
   version                 print the version
   help                    print this text
 

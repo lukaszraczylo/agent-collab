@@ -57,8 +57,11 @@ type Offer struct {
 	Brief      string    `json:"brief"`
 	Socket     string    `json:"socket"` // sender socket, where the receiver reports back
 	// ToSocket identifies the receiver when its record cannot be read.
-	ToSocket string     `json:"to_socket,omitempty"`
-	State    OfferState `json:"state"`
+	ToSocket string `json:"to_socket,omitempty"`
+	// Spawn is the token of the session that collab started for this offer. To stays empty
+	// until that session records itself.
+	Spawn string     `json:"spawn,omitempty"`
+	State OfferState `json:"state"`
 }
 
 // Open reports whether the offer still reserves its task for the receiver.
@@ -72,9 +75,13 @@ func (o Offer) valid() error {
 	default:
 		return errors.New("unknown state")
 	}
+	receiver := o.To
+	if receiver == "" && o.Spawn != "" && o.State != OfferAccepted {
+		receiver = o.From // only its label is checked
+	}
 	for _, p := range []peers.Peer{
 		{SessionID: o.From, Label: o.FromLabel, Socket: o.Socket},
-		{SessionID: o.To, Label: o.ToLabel, Socket: o.Socket},
+		{SessionID: receiver, Label: o.ToLabel, Socket: o.Socket},
 	} {
 		if p.Valid() != nil {
 			return errors.New("invalid session, label or socket")
@@ -212,7 +219,7 @@ func (d Deps) readOffer(id string) (Offer, error) {
 }
 
 // writeOffer replaces the offer file of o.Task atomically.
-func (d Deps) writeOffer(o Offer) (err error) {
+func (d Deps) writeOffer(o Offer) error {
 	dir, err := d.offersPath()
 	if err != nil {
 		return err
@@ -221,6 +228,11 @@ func (d Deps) writeOffer(o Offer) (err error) {
 	if err != nil {
 		return fmt.Errorf("encode offer %q: %w", o.Task, err)
 	}
+	return writeFile(dir, o.Task+offerSuffix, data)
+}
+
+// writeFile replaces dir/name atomically, readable by its owner only.
+func writeFile(dir, name string, data []byte) (err error) {
 	if err = os.MkdirAll(dir, offerDirMode); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
@@ -237,8 +249,8 @@ func (d Deps) writeOffer(o Offer) (err error) {
 	if cerr := errors.Join(werr, tmp.Chmod(offerFileMode), tmp.Sync(), tmp.Close()); cerr != nil {
 		return fmt.Errorf("write %s: %w", tmp.Name(), cerr)
 	}
-	if err = os.Rename(tmp.Name(), filepath.Join(dir, o.Task+offerSuffix)); err != nil {
-		return fmt.Errorf("publish offer %q: %w", o.Task, err)
+	if err = os.Rename(tmp.Name(), filepath.Join(dir, name)); err != nil {
+		return fmt.Errorf("publish %s: %w", name, err)
 	}
 	return nil
 }

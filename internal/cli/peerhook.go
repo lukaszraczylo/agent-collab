@@ -16,6 +16,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/hook"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
 )
 
 const (
@@ -215,6 +216,15 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
 	now := a.env.Now()
 	self.Socket, self.UpdatedAt, self.Handoff = socket, now, handoff
+	// A relative directory would make the whole record invalid.
+	if self.Account = peers.ConfigDir(a.env.Getenv); spawn.ValidDir(self.Account) != nil {
+		self.Account = ""
+	}
+	var bindErr error
+	if event == subSessionStart {
+		self.Spawned, bindErr = a.bindSpawn(ctx, s, self)
+		self.Spawned = self.Spawned || ok && p.Spawned
+	}
 	// A new session waits for its user; a prompt makes it busy. A compaction changes neither.
 	switch {
 	case event != subSessionStart:
@@ -230,7 +240,7 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	}
 	offers, rerr := a.reapOffers(ctx, s.repo.CommonDir)
 	// The caller prints one warning. readErr is that of a broken record that session-start replaced.
-	defer func() { err = errors.Join(readErr, rerr, err) }()
+	defer func() { err = errors.Join(readErr, bindErr, rerr, err) }()
 	// List after the reap, which can release a claim.
 	tasks, err := openRegistry(s.repo.CommonDir).List()
 	if err != nil {

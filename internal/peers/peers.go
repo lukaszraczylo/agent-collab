@@ -15,6 +15,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 const (
@@ -44,8 +45,10 @@ type Peer struct {
 	Socket      string    `json:"socket"`
 	Unavailable string    `json:"unavailable,omitempty"` // StopFailure error, empty when usable
 	Shown       string    `json:"shown,omitempty"`       // hash of the context last given to this session
+	Account     string    `json:"account,omitempty"`     // configuration directory
 	Away        bool      `json:"away,omitempty"`        // set by the user, kept across session starts
 	Handoff     bool      `json:"handoff,omitempty"`     // the account opted in to handoff
+	Spawned     bool      `json:"spawned,omitempty"`     // collab started the session
 }
 
 // Eligible reports whether the session can get a handoff at now.
@@ -68,6 +71,9 @@ func (p Peer) Valid() error {
 	if p.Unavailable != "" && !unavailableRe.MatchString(p.Unavailable) {
 		return fmt.Errorf("invalid peer failure %q", p.Unavailable)
 	}
+	if p.Account != "" && (!filepath.IsAbs(p.Account) || strings.ContainsFunc(p.Account, unicode.IsControl)) {
+		return fmt.Errorf("invalid peer account %q", p.Account)
+	}
 	return nil
 }
 
@@ -86,21 +92,27 @@ type Store struct {
 
 // NewStore returns the store under the git common directory.
 func NewStore(commonDir string) *Store {
-	return &Store{dir: filepath.Join(commonDir, "collab", "peers"), alive: socketAlive}
+	return &Store{dir: filepath.Join(commonDir, "collab", "peers"), alive: func(p Peer) bool { return Running(p.Socket) }}
 }
 
-// socketAlive reports whether the process named by the socket file runs and the socket exists.
-func socketAlive(p Peer) bool {
-	pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(p.Socket), socketSuffix))
+// PID returns the process id that names the socket file.
+func PID(socket string) (int, bool) {
+	pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(socket), socketSuffix))
 	// kill(2) treats zero and negative ids as process groups.
-	if err != nil || pid <= 0 {
+	return pid, err == nil && pid > 0
+}
+
+// Running reports whether the process named by the socket file runs and the socket exists.
+func Running(socket string) bool {
+	pid, ok := PID(socket)
+	if !ok {
 		return false
 	}
 	// EPERM means that the process of another user runs.
 	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
-	info, err := os.Stat(p.Socket)
+	info, err := os.Stat(socket)
 	return err == nil && info.Mode()&os.ModeSocket != 0
 }
 
