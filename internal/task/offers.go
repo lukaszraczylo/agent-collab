@@ -75,6 +75,11 @@ type Offer struct {
 	Returned []string `json:"returned,omitempty"`
 }
 
+// Waiting reports whether a session can still accept o at now.
+func (o Offer) Waiting(now time.Time) bool {
+	return o.State == OfferOffered && now.Sub(o.CreatedAt) <= acceptWindow
+}
+
 // Open reports whether the offer still reserves its task for the receiver.
 func (o Offer) Open() bool { return o.State == OfferOffered || o.State == OfferAccepted }
 

@@ -55,6 +55,11 @@ func (a *app) statuslineInstall(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	if !*global && !*force {
+		if err := a.checkHidden(path); err != nil {
+			return a.fail(err)
+		}
+	}
 	changed, err := installStatusLine(path, *force)
 	if err != nil {
 		return a.fail(err)
@@ -83,6 +88,61 @@ func (a *app) settingsPath(ctx context.Context, global bool) (string, error) {
 		return "", fmt.Errorf("%s has no main checkout: use --global", repo.CommonDir)
 	}
 	return filepath.Join(filepath.Dir(repo.CommonDir), claudeDir, localSettings), nil
+}
+
+// checkHidden refuses to hide a foreign status line of the settings that the local file at path
+// overrides. A local file that already has a status line hides nothing new.
+func (a *app) checkHidden(path string) error {
+	own, err := hasStatusLine(path)
+	if err != nil || own != "" {
+		return err
+	}
+	others := []string{filepath.Join(filepath.Dir(path), globalSettings)}
+	if dir := peers.ConfigDir(a.env.Getenv); filepath.IsAbs(dir) {
+		others = append(others, filepath.Join(dir, globalSettings))
+	}
+	for _, other := range others {
+		command, err := hasStatusLine(other)
+		if err != nil {
+			return err
+		}
+		if command != "" && command != statusLineCommand {
+			return foreignStatusLine(other)
+		}
+	}
+	return nil
+}
+
+// hasStatusLine returns the command of the status line in the settings file at path, "" when the
+// file or the entry is absent. An entry of another shape has the command "?".
+func hasStatusLine(path string) (string, error) {
+	data, err := os.ReadFile(path) // #nosec G304 -- a settings file of the repository or the account
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	var settings struct {
+		StatusLine json.RawMessage `json:"statusLine"`
+	}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return "", fmt.Errorf("parse %s: %w", path, err)
+	}
+	if len(settings.StatusLine) == 0 || string(settings.StatusLine) == "null" {
+		return "", nil
+	}
+	var entry struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal(settings.StatusLine, &entry) != nil || entry.Command == "" {
+		return "?", nil
+	}
+	return entry.Command, nil
+}
+
+func foreignStatusLine(path string) error {
+	return fmt.Errorf("%s has another %s: use --force to replace it", path, statusLineKey)
 }
 
 // installStatusLine writes the entry into the settings file at path and reports whether the file changed.
@@ -126,7 +186,7 @@ func installStatusLine(path string, force bool) (bool, error) {
 		case sameJSON(old, entry), ours && !force:
 			return false, nil
 		case !force:
-			return false, fmt.Errorf("%s has another %s: use --force to replace it", path, statusLineKey)
+			return false, foreignStatusLine(path)
 		}
 	}
 	settings[statusLineKey] = entry
@@ -151,8 +211,9 @@ func followLinks(path string) (string, error) {
 	cur := path
 	for range maxSettingsLinks {
 		// A relative link target starts at the real directory of the link.
-		if dir, err := filepath.EvalSymlinks(filepath.Dir(cur)); err == nil {
-			cur = filepath.Join(dir, filepath.Base(cur))
+		parent, name := filepath.Split(cur)
+		if dir, err := filepath.EvalSymlinks(parent); err == nil {
+			cur = filepath.Join(dir, name)
 		}
 		info, err := os.Lstat(cur)
 		if errors.Is(err, fs.ErrNotExist) || err == nil && info.Mode()&fs.ModeSymlink == 0 {
@@ -166,7 +227,9 @@ func followLinks(path string) (string, error) {
 			return "", fmt.Errorf("resolve %s: %w", path, err)
 		}
 		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(cur), target)
+			// Join would drop ".." before the link in front of it is resolved.
+			dir, _ := filepath.Split(cur)
+			target = dir + target
 		}
 		cur = target
 	}

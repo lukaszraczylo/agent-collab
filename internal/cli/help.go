@@ -214,7 +214,7 @@ func commandDocs() map[string]commandDoc {
 		"statusline": {
 			synopsis: "[install [--global] [--force]]",
 			about: "Prints one line about the repository of the session directory, for the Claude Code status line. " +
-				"It reads the status line JSON on stdin and uses workspace.current_dir, else the working directory. " +
+				"It reads the status line JSON on stdin and uses workspace.current_dir, else cwd, else the working directory. " +
 				"The line shows only non-zero parts: rejected, conflicting and held tasks, the landing in progress with its age, " +
 				"the queue length, the offers that wait, the live tasks and the sessions by state. " +
 				"It fits COLUMNS minus 4 and drops the last parts first. " +

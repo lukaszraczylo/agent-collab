@@ -164,7 +164,7 @@ func (a *app) waitingOffers(commonDir string) int {
 	offers, _ := task.Offers(a.taskDeps(commonDir))
 	n := 0
 	for _, o := range offers {
-		if o.State == task.OfferOffered {
+		if o.Waiting(a.env.Now()) {
 			n++
 		}
 	}
