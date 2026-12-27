@@ -1,0 +1,173 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
+)
+
+const (
+	subAccept  = "accept"
+	subDecline = "decline"
+	briefStdin = "-"
+
+	offerMessage = "collab handoff offer %[1]s: run \"collab handoff accept %[1]s\""
+	ownTaskNote  = "start your own task before you edit: the base checkout refuses edits while tasks are live"
+	// returnedFor is how long the sender is told about an offer that came back.
+	returnedFor = time.Hour
+)
+
+var errNoHandoffOptIn = errors.New("this session is not opted in to handoff: add its configuration directory " +
+	"to git config collab.peers and collab.handoff, then send it a prompt")
+
+// handoffCmd offers a task to an idle peer, or answers an offer made to the calling session.
+func (a *app) handoffCmd(ctx context.Context, args []string) int {
+	fs := a.newFlags("handoff")
+	var scopes stringList
+	fs.Var(&scopes, "scope", "path prefix the task claims (repeatable)")
+	brief := fs.String("brief", "", "`file` with the instructions for the receiver, or - for stdin")
+	pos, code, ok := parse(fs, args)
+	if !ok {
+		return code
+	}
+	answer := len(pos) > 0 && (pos[0] == subAccept || pos[0] == subDecline)
+	switch {
+	case answer && len(pos) == 2 && len(scopes) == 0 && *brief == "":
+	case !answer && len(pos) == 1 && len(scopes) > 0 && *brief != "":
+	default:
+		return a.usageError("handoff takes <id> with --scope and --brief, or accept <id>, or decline <id>")
+	}
+	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
+	if err != nil {
+		return a.fail(fmt.Errorf("locate repository: %w", err))
+	}
+	self, live, err := a.handoffSelf(repo.CommonDir)
+	if err != nil {
+		return a.fail(err)
+	}
+	deps := a.taskDeps(repo.CommonDir)
+	switch pos[0] {
+	case subAccept:
+		return a.acceptOffer(ctx, deps, pos[1], self)
+	case subDecline:
+		return a.declineOffer(ctx, deps, pos[1], self)
+	}
+	text, err := a.readBrief(*brief)
+	if err != nil {
+		return a.fail(err)
+	}
+	return a.sendOffer(ctx, deps, task.HandoffInput{ID: pos[0], Brief: text, Scope: scopes}, self, live)
+}
+
+// handoffSelf returns the record of the calling session and the live sessions.
+func (a *app) handoffSelf(commonDir string) (peers.Peer, []peers.Peer, error) {
+	live, err := peers.NewStore(commonDir).Live()
+	if err != nil {
+		return peers.Peer{}, nil, err
+	}
+	self, err := a.ownRecord(live)
+	if err == nil && !self.Handoff {
+		err = errNoHandoffOptIn
+	}
+	if err != nil {
+		return peers.Peer{}, nil, err
+	}
+	return self, live, nil
+}
+
+func (a *app) readBrief(path string) (brief string, err error) {
+	r := a.env.Stdin
+	if path != briefStdin {
+		f, err := os.Open(a.absPath(path)) // #nosec G304 -- the caller names its own brief
+		if err != nil {
+			return "", fmt.Errorf("read brief: %w", err)
+		}
+		defer func() { err = errors.Join(err, f.Close()) }()
+		r = f
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxHookInputBytes))
+	if err != nil {
+		return "", fmt.Errorf("read brief: %w", err)
+	}
+	return string(data), nil
+}
+
+func (a *app) sendOffer(ctx context.Context, deps task.Deps, in task.HandoffInput, self peers.Peer, live []peers.Peer) int {
+	offer, t, err := task.Handoff(ctx, deps, a.env.Dir, in, self, live)
+	if errors.Is(err, task.ErrNoPeer) {
+		err = fmt.Errorf("%w; do the work yourself in this session", err)
+	}
+	if err != nil {
+		return a.fail(err)
+	}
+	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.SessionID == offer.To })
+	a.printf(a.env.Stdout, "receiver: %s\naddress: uds:%s\nsend it this message:\n%s\n%s\n",
+		offer.ToLabel, live[i].Socket, fmt.Sprintf(offerMessage, offer.Task), ownTaskNote)
+	a.warnLooseScope(ctx, t.BaseSHA, t.Scope)
+	return ExitOK
+}
+
+func (a *app) acceptOffer(ctx context.Context, deps task.Deps, id string, self peers.Peer) int {
+	offer, t, err := task.Accept(ctx, deps, id, self)
+	if err != nil {
+		return a.fail(err)
+	}
+	a.printf(a.env.Stdout, "%s\n\nworktree: %s\ncommit, run collab submit, then tell uds:%s\n",
+		strings.TrimSuffix(offer.Brief, "\n"), t.Worktree, offer.Socket)
+	return ExitOK
+}
+
+func (a *app) declineOffer(ctx context.Context, deps task.Deps, id string, self peers.Peer) int {
+	offer, err := task.Decline(ctx, deps, id, self)
+	if err != nil {
+		return a.fail(err)
+	}
+	a.printf(a.env.Stdout, "declined %s; tell uds:%s\n", offer.Task, offer.Socket)
+	return ExitOK
+}
+
+// reapOffers releases the expired and lost offers and returns the offers that remain on file.
+// An error can come with offers. Without an open offer it takes no lock.
+func (a *app) reapOffers(ctx context.Context, commonDir string) ([]task.Offer, error) {
+	deps := a.taskDeps(commonDir)
+	offers, err := task.Offers(deps)
+	if !slices.ContainsFunc(offers, task.Offer.Open) {
+		return offers, err
+	}
+	// An unknown peer list must not reach Reap: an empty one releases every offer.
+	live, lerr := peers.NewStore(commonDir).Live()
+	if lerr != nil {
+		return offers, errors.Join(err, lerr)
+	}
+	// Reap reports the invalid offer files again.
+	_, rerr := task.Reap(ctx, deps, live)
+	offers, err = task.Offers(deps)
+	if rerr != nil {
+		return offers, rerr
+	}
+	return offers, err
+}
+
+// handoffNotes picks the offers that the context of session names.
+func handoffNotes(offers []task.Offer, session string, now time.Time) peers.Handoffs {
+	var h peers.Handoffs
+	for _, o := range offers {
+		if o.To == session && o.State == task.OfferOffered {
+			h.Pending = append(h.Pending, o.Task)
+		}
+		returned := o.State == task.OfferDeclined || o.State == task.OfferExpired || o.State == task.OfferLost
+		if o.From == session && returned && now.Sub(o.ClosedAt) <= returnedFor {
+			h.Returned = append(h.Returned, peers.Returned{ID: o.Task, State: string(o.State)})
+		}
+	}
+	return h
+}

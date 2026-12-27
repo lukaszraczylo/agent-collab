@@ -21,7 +21,7 @@ const (
 )
 
 func (a *app) taskDeps(commonDir string) task.Deps {
-	return task.Deps{Git: a.env.Git, Reg: a.registry(commonDir), Now: a.env.Now}
+	return task.Deps{Git: a.env.Git, Reg: a.registry(commonDir), Now: a.env.Now, CommonDir: commonDir}
 }
 
 // commonDir locates the git common dir of the working directory.

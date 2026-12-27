@@ -77,6 +77,9 @@ func (a *app) statusCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
+	if _, err := a.reapOffers(ctx, s.repo.CommonDir); err != nil {
+		a.warn(err)
+	}
 	tasks, unreadable, err := s.reg.Scan()
 	if err != nil {
 		return a.fail(fmt.Errorf("scan tasks: %w", err))

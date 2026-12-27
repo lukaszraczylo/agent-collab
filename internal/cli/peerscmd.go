@@ -86,14 +86,22 @@ func peerState(p peers.Peer) string {
 	}
 }
 
-// setAway changes the record that holds the messaging socket of the caller.
-func (a *app) setAway(store *peers.Store, live []peers.Peer, away bool) error {
+// ownRecord returns the record that holds the messaging socket of the caller.
+func (a *app) ownRecord(live []peers.Peer) (peers.Peer, error) {
 	socket := a.env.Getenv(messagingSocketEnv)
 	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.Socket == socket })
 	if i < 0 {
-		return errNoOwnRecord
+		return peers.Peer{}, errNoOwnRecord
 	}
-	self := live[i]
+	return live[i], nil
+}
+
+// setAway changes the record of the calling session.
+func (a *app) setAway(store *peers.Store, live []peers.Peer, away bool) error {
+	self, err := a.ownRecord(live)
+	if err != nil {
+		return err
+	}
 	self.Away, self.UpdatedAt = away, a.env.Now()
 	return store.Put(self)
 }

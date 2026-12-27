@@ -148,7 +148,8 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "[--json] [--all]", flagged: true,
 			about: "Lists the live tasks with their base branch, and the landing queue. " +
 				"It shows the warnings of the config, the protected-path approval of each task, and the revert-guard findings waived for it. " +
-				"It reports commits that reached the base outside collab land. It changes nothing on disk.",
+				"It reports commits that reached the base outside collab land. " +
+				"It first releases the handoff offers that expired or lost their receiver; it changes nothing else.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"radar": {
@@ -194,7 +195,9 @@ func commandDocs() map[string]commandDoc {
 				"session-start (SessionStart) and prompt (UserPromptSubmit) record the session and print the other sessions and their claimed paths; " +
 				"prompt prints only when that text changed. stop-failure (StopFailure) marks the session as unavailable, stop (Stop) clears the mark " +
 				"and marks the session idle when no background task runs, " +
-				"and session-end (SessionEnd) removes the record. Every hook fails open on an internal error.",
+				"and session-end (SessionEnd) removes the record. " +
+				"session-start, prompt and stop also release the handoff offers that expired or lost their receiver. " +
+				"Every hook fails open on an internal error.",
 			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},
 		"peers": {
@@ -204,6 +207,16 @@ func commandDocs() map[string]commandDoc {
 				"`away` marks the calling session as not available for a handoff, and `back` removes the mark. " +
 				"Both find the calling session by CLAUDE_CODE_MESSAGING_SOCKET, so they work only inside a recorded session.",
 			exits: []exitText{exitOKText, {text: "error, for example away outside a recorded session", code: ExitError}},
+		},
+		"handoff": {
+			synopsis: "<id> --scope <prefix> [--scope ...] --brief <file|-> | accept <id> | decline <id>", flagged: true,
+			about: "Hands a task to another Claude Code session of this repository. " +
+				"The first form claims the scope, creates the task for the session that is idle longest and prints its address and the message to send it. " +
+				"--brief reads 1 to 8000 bytes of instructions from a file, or from stdin with `-`. " +
+				"`accept` prints the brief, the worktree and the address of the sender; only the receiver can run it, within 5 minutes. " +
+				"`decline` releases the task and keeps its worktree. " +
+				"Every form needs a recorded session whose account is listed in `git config collab.peers` and `collab.handoff`.",
+			exits: []exitText{exitOKText, {text: "error, for example no session can take the task", code: ExitError}},
 		},
 		"version": {
 			synopsis: "",

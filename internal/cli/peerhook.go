@@ -32,9 +32,6 @@ const (
 	sourceCompact = "compact"
 
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
-
-	noPeersText = "collab: no other session is active. The earlier peer list is void. " +
-		"Claims of a departed session can remain: check `collab status`."
 )
 
 // peerHookInput is the part of the Claude Code session hook input that collab reads.
@@ -100,7 +97,7 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 	case subStop:
 		return a.stopPeer(ctx, s)
 	}
-	tasks, enabled, err := a.peersEnabled(ctx, s)
+	_, enabled, err := a.peersEnabled(ctx, s)
 	if err != nil || !enabled {
 		return errors.Join(err, a.revokePeer(s))
 	}
@@ -115,7 +112,7 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 		}
 		return nil
 	}
-	return a.announcePeers(event, s, tasks, handoff)
+	return a.announcePeers(ctx, event, s, handoff)
 }
 
 // peersEnabled reports whether the account opted in and the base branch holds the config, and lists the tasks.
@@ -182,7 +179,12 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	if len(s.in.BackgroundTasks) == 0 {
 		p.IdleSince = now
 	}
-	return errors.Join(handoffErr, s.store.Put(p))
+	err = s.store.Put(p)
+	// Reap after the record is current, so this session does not look unavailable.
+	if _, rerr := a.reapOffers(ctx, s.repo.CommonDir); rerr != nil {
+		a.warn(rerr)
+	}
+	return errors.Join(handoffErr, err)
 }
 
 // handoffAllowed reports whether every opt-in that handoff needs holds.
@@ -197,7 +199,7 @@ func (a *app) handoffAllowed(ctx context.Context, s peerSession) (bool, error) {
 // announcePeers records the session and prints the context about the others.
 // prompt prints it only when it differs from what the session got last.
 // Both events void an earlier list that no longer holds: after compaction the session still has it.
-func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task, handoff bool) error {
+func (a *app) announcePeers(ctx context.Context, event string, s peerSession, handoff bool) error {
 	socket := a.env.Getenv(messagingSocketEnv)
 	if socket == "" {
 		return nil
@@ -232,13 +234,22 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task, 
 	if readErr != nil {
 		a.warn(readErr)
 	}
+	offers, rerr := a.reapOffers(ctx, s.repo.CommonDir)
+	if rerr != nil {
+		a.warn(rerr)
+	}
+	// List after the reap, which can release a claim.
+	tasks, err := openRegistry(s.repo.CommonDir).List()
+	if err != nil {
+		return fmt.Errorf("list tasks: %w", err)
+	}
 	live, err := s.store.Live()
 	if err != nil {
 		return err
 	}
 	others := slices.DeleteFunc(live, func(p peers.Peer) bool { return p.SessionID == self.SessionID })
 	claims := slices.DeleteFunc(tasks, func(t registry.Task) bool { return !t.State.Live() })
-	text := peers.Render(self, others, claims)
+	text := peers.Render(self, others, claims, handoffNotes(offers, self.SessionID, now))
 	var shown string
 	if text != "" {
 		sum := sha256.Sum256([]byte(text))
@@ -255,7 +266,7 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task, 
 		return nil
 	}
 	if text == "" {
-		text = noPeersText
+		text = peers.NoPeers
 	}
 	name := hookEventPrompt
 	if event == subSessionStart {

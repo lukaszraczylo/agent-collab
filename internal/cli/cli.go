@@ -132,6 +132,7 @@ func commands() map[string]handler {
 		"check-commit": (*app).checkCommitCmd,
 		"hook":         (*app).hookCmd,
 		"peers":        (*app).peersCmd,
+		"handoff":      (*app).handoffCmd,
 		"version":      (*app).versionCmd,
 	}
 }
@@ -168,6 +169,10 @@ Commands:
   hook session-start|prompt|stop|session-end|stop-failure
                           Claude Code session hooks that tell sessions about each other; read JSON on stdin
   peers [away|back]       list the sessions of this repository; away and back stop and allow handoffs to this session
+  handoff <id> --scope <prefix> [--scope ...] --brief <file|->
+                          create a task and offer it to an idle session
+  handoff accept|decline <id>
+                          take or refuse a task that another session offered to this one
   version                 print the version
   help                    print this text
 

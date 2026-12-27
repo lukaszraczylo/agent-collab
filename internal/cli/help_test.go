@@ -53,6 +53,7 @@ func TestCommandHelp(t *testing.T) {
 		{name: "check-commit"},
 		{name: "hook"},
 		{name: "peers"},
+		{name: "handoff", flags: []string{"--scope", "--brief"}},
 		{name: "version"},
 		{name: "help"},
 	}
