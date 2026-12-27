@@ -214,7 +214,10 @@ func TestStatuslineInstallErrors(t *testing.T) {
 		args   []string
 	}{
 		{name: "outside a repository", args: []string{"install"}, errHas: "repository"},
-		{name: "global without a config dir", args: []string{"install", "--global"}, errHas: "absolute"},
+		{
+			name: "global without a config dir", args: []string{"install", "--global"}, errHas: "absolute",
+			env: map[string]string{"HOME": ""},
+		},
 		{
 			name: "relative config dir", args: []string{"install", "--global"}, errHas: "absolute",
 			env: map[string]string{"CLAUDE_CONFIG_DIR": "rel"},
