@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" role="img" aria-labelledby="t">
+  <title id="t">collab: three task branches join one base branch</title>
+  <rect x="4" y="4" width="152" height="152" rx="34" fill="#17202e" stroke="#5b6b82" stroke-width="2"/>
+  <g fill="none" stroke-width="10" stroke-linecap="round">
+    <path d="M38 34 C38 72 80 62 80 96" stroke="#3ec9b0"/>
+    <path d="M122 34 C122 72 80 62 80 96" stroke="#f0a35e"/>
+    <path d="M80 34 V96" stroke="#8fa8ff"/>
+    <path d="M80 96 V128" stroke="#f4f6fa"/>
+  </g>
+  <circle cx="38" cy="34" r="11" fill="#3ec9b0"/>
+  <circle cx="80" cy="34" r="11" fill="#8fa8ff"/>
+  <circle cx="122" cy="34" r="11" fill="#f0a35e"/>
+  <circle cx="80" cy="98" r="14" fill="#17202e" stroke="#f4f6fa" stroke-width="7"/>
+  <circle cx="80" cy="130" r="9" fill="#f4f6fa"/>
+</svg>
