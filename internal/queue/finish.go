@@ -125,7 +125,7 @@ type cleanupResult struct {
 }
 
 // cleanup removes the task worktree and branch after a landing. It never fails the landing.
-// It keeps both when the branch moved after submit, so later commits stay reachable.
+// It keeps both when the branch or the worktree HEAD holds commits that did not land.
 func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep []string) cleanupResult {
 	branch := branchOf(t)
 	ref := "refs/heads/" + branch
@@ -142,6 +142,10 @@ func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep
 	}
 	var res cleanupResult
 	if t.Worktree != "" && pathExists(t.Worktree) {
+		if err := l.checkWorktreeHead(ctx, t, head); err != nil {
+			res.note = fmt.Sprintf("landed; worktree %s and branch %s kept: %v", t.Worktree, branch, err)
+			return res
+		}
 		var err error
 		if res.kept, err = l.keepIgnored(ctx, t, keep); err != nil {
 			res.note = fmt.Sprintf("landed; worktree %s and branch %s kept: %v", t.Worktree, branch, err)
@@ -171,6 +175,28 @@ func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep
 	}
 	res.note = strings.Join(notes, noteSep)
 	return res.withKept()
+}
+
+// checkWorktreeHead errors when removing the task worktree could strand the commit at its HEAD.
+func (l *lander) checkWorktreeHead(ctx context.Context, t registry.Task, head string) error {
+	ref, err := l.git(ctx, t.Worktree, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil && gitx.ExitCode(err) != exitNegative {
+		return fmt.Errorf("cannot read HEAD: %w", err)
+	}
+	if ref == "refs/heads/"+branchOf(t) {
+		return nil
+	}
+	at, err := l.git(ctx, t.Worktree, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot resolve HEAD: %w", err)
+	}
+	for _, landed := range []string{t.SubmittedSHA, head} {
+		ok, err := l.reachable(ctx, at, landed)
+		if err != nil || ok {
+			return err
+		}
+	}
+	return fmt.Errorf("HEAD is at %s, which did not land", at)
 }
 
 // withKept names the directory of moved files in the note.
