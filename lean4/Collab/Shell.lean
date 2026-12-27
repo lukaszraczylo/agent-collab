@@ -5,57 +5,169 @@ import Mathlib
 
 Model of `internal/hook/shell.go` (`shellCommands`, `lexer.step`) and of `commandWords` and
 `worktreeAddDir` in `internal/hook/worktree.go`. The hook must see every `git worktree add`
-without `--detach` that the shell would run as a simple command. It does not: see the `*_missed`
-theorems.
+without `--detach` that the shell would run as a simple command, and `shellVars` may trust an
+assignment only when the command line shows that it runs.
 
-Omitted: quotes, heredocs, `<` handling, `cd` tracking and directory resolution, including the
-variable expansion of `internal/hook/shellvars.go` (it changes the directory only, never the answer
-of `detects`).
+Omitted: quotes, heredocs, `cd` tracking and directory resolution, including the variable
+expansion of `internal/hook/shellvars.go`. The model states which commands are certain, which is
+what `shellVars.assign` reads.
 -/
 
 namespace Collab.Shell
+
+/-- What stands between the previous command and the next one (`joint`). -/
+inductive Joint where
+  | list | cond | pipe | word
+  deriving DecidableEq
+
+/-- `shellCommand`. `certain`: the command line shows that the command runs in the current shell. -/
+structure Cmd where
+  words : List String
+  certain : Bool
+  deriving DecidableEq
 
 structure Lex where
   word : List Char := []
   inWord : Bool := false
   words : List String := []
-  cmds : List (List String) := []
+  cmds : List Cmd := []
+  /-- The open `(`, backquote and `${`, innermost first. -/
+  nest : List Char := []
+  /-- The index of the first command of the current and-or list. -/
+  list : Nat := 0
+  /-- The previous character was `<` or `>`. -/
+  redir : Bool := false
+  before : Joint := .list
+  compound : Bool := false
 
 def Lex.endWord (s : Lex) : Lex :=
   if s.inWord then { s with words := s.words ++ [String.ofList s.word], word := [], inWord := false } else s
 
+def compoundWords : List String :=
+  ["{", "}", "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+    "case", "esac", "select", "function", "coproc"]
+
+def opensCompound (ws : List String) : Bool :=
+  match ws.dropWhile (fun w => w = "!" || w = "time" || w = "-p") with
+  | w :: _ => compoundWords.contains w
+  | [] => false
+
 def Lex.endCommand (s : Lex) : Lex :=
   let s := s.endWord
-  if s.words.isEmpty then s else { s with cmds := s.cmds ++ [s.words], words := [] }
+  if s.words.isEmpty then s
+  else
+    let compound := s.compound || opensCompound s.words
+    let certain := !compound && s.nest.isEmpty && s.before == .list
+    { s with cmds := s.cmds ++ [⟨s.words, certain⟩], words := [], compound := compound }
+
+/-- `endCommand` has a command to end. -/
+def Lex.pending (s : Lex) : Bool := !s.endWord.words.isEmpty
+
+def Lex.endList (s : Lex) : Lex :=
+  if s.nest.head? = some '{' then { s with before := .word }
+  else { s with before := .list, list := if s.nest.isEmpty then s.cmds.length else s.list }
+
+/-- `lexer.doubt`. -/
+def Lex.doubt (s : Lex) (i : Nat) : Lex :=
+  { s with cmds := s.cmds.take i ++ (s.cmds.drop i).map fun c => { c with certain := false } }
 
 def Lex.put (s : Lex) (c : Char) : Lex := { s with word := s.word ++ [c], inWord := true }
 
-def separators : List Char := [';', '&', '|', '(', ')', '`']
+def Lex.newline (s : Lex) : Lex :=
+  let t := s.endCommand
+  if s.pending || (t.before != .cond && t.before != .pipe) then t.endList else t
 
-/-- `l.step` in its comment case: the rest of the line, without the newline. -/
-def skipLine (l : List Char) : List Char := l.dropWhile (· ≠ '\n')
+/-- `lexer.ampersand` for a single `&`. -/
+def Lex.background (s : Lex) (redirect : Bool) : Lex :=
+  let t := s.endCommand
+  if redirect then { t with before := .word }
+  else if !s.pending && t.before == .pipe then t
+  else
+    let t := if t.compound then { t with list := 0 } else t
+    (t.doubt t.list).endList
 
-theorem skipLine_length (l : List Char) : (skipLine l).length ≤ l.length :=
-  (List.dropWhile_sublist _).length_le
+/-- `lexer.bar` for a single `|`. -/
+def Lex.bar (s : Lex) (redirect : Bool) : Lex :=
+  let t := s.endCommand
+  if redirect then { t with before := .word }
+  else
+    let t := if s.pending then t.doubt (t.cmds.length - 1) else t
+    { t with before := .pipe }
 
-/-- `lexer.step` without quotes and heredocs. A `#` that does not continue a word starts a comment. -/
+def Lex.closeParen (s : Lex) : Lex :=
+  let t := s.endCommand
+  { t with nest := if t.nest.head? = some '(' then t.nest.tail else t.nest, before := .word }
+
+def Lex.backquoted (s : Lex) : Lex :=
+  let t := s.endCommand
+  if t.nest.contains '`' then { t with nest := (t.nest.dropWhile (· ≠ '`')).tail, before := .word }
+  else
+    let t := if s.pending then t.doubt (t.cmds.length - 1) else t
+    { t with nest := '`' :: t.nest, before := .list }
+
+/-- `lexer.skipComment`: the rest of the line, without the newline. `q`: inside backquotes, so the
+comment also ends at a closing backquote that `escaped` does not mark. -/
+def skipComment (q escaped : Bool) : List Char → List Char
+  | [] => []
+  | c :: rest =>
+    if c = '\n' then c :: rest
+    else if escaped then skipComment q false rest
+    else if q ∧ c = '`' then c :: rest
+    else skipComment q (q && c == '\\') rest
+
+theorem skipComment_length (q escaped : Bool) (l : List Char) :
+    (skipComment q escaped l).length ≤ l.length := by
+  induction l generalizing escaped with
+  | nil => simp [skipComment]
+  | cons c rest ih =>
+    unfold skipComment
+    split
+    · exact Nat.le_refl _
+    split
+    · exact Nat.le_succ_of_le (ih _)
+    split
+    · exact Nat.le_refl _
+    · exact Nat.le_succ_of_le (ih _)
+
+/-- `lexer.step` without quotes and heredocs. A `#` that does not continue a word and is not inside
+`${...}` starts a comment. -/
 def lex : List Char → Lex → Lex
   | [], s => s
   | ['\\'], s => s
-  | '\\' :: '\n' :: rest, s => lex rest s
-  | '\\' :: c :: rest, s => lex rest (s.put c)
+  | '\\' :: '\n' :: rest, s => lex rest { s with redir := false }
+  | '\\' :: c :: rest, s => lex rest ({ s with redir := false }.put c)
+  | '&' :: '&' :: rest, s => lex rest { s.endCommand with before := .cond, redir := false }
+  | '|' :: '|' :: rest, s => lex rest { s.endCommand with before := .cond, redir := false }
+  | '$' :: '{' :: rest, s =>
+    lex rest { (s.put '$').put '{' with nest := '{' :: s.nest, redir := false }
+  | '$' :: '$' :: rest, s => lex rest { (s.put '$').put '$' with redir := false }
   | c :: rest, s =>
-    if c = ' ' ∨ c = '\t' then lex rest s.endWord
-    else if c = '\n' ∨ c ∈ separators then lex rest s.endCommand
-    else if c = '#' ∧ s.inWord = false then lex (skipLine rest) s
-    else lex rest (s.put c)
+    let t := { s with redir := false }
+    if c = ' ' ∨ c = '\t' then lex rest t.endWord
+    else if c = '\n' then lex rest t.newline
+    else if c = ';' then lex rest t.endCommand.endList
+    else if c = '&' then lex rest (t.background (s.redir || rest.head? == some '>'))
+    else if c = '|' then lex rest (t.bar s.redir)
+    else if c = '(' then lex rest { t.endCommand with nest := '(' :: t.nest, before := .list }
+    else if c = ')' then lex rest t.closeParen
+    else if c = '`' then lex rest t.backquoted
+    else if c = '}' then
+      lex rest { t.put c with nest := if t.nest.head? = some '{' then t.nest.tail else t.nest }
+    else if c = '#' ∧ s.inWord = false ∧ s.nest.head? ≠ some '{' then
+      lex (skipComment (s.nest.contains '`') false rest) t
+    else if c = '<' then lex rest { t.endWord with redir := true }
+    else if c = '>' then lex rest { t.put c with redir := true }
+    else lex rest (t.put c)
   termination_by l => l.length
   decreasing_by
     all_goals simp_wf
-    exact skipLine_length _
+    all_goals first | omega | exact skipComment_length _ _ _
 
 /-- `shellCommands`. -/
-def commands (src : String) : List (List String) := (lex src.toList {}).endCommand.cmds
+def commands (src : String) : List Cmd := (lex src.toList {}).endCommand.cmds
+
+/-- Which commands of `src` run for certain. -/
+def certainty (src : String) : List Bool := (commands src).map (·.certain)
 
 def lead : List String :=
   ["{", "!", "if", "elif", "while", "until", "then", "do", "else", "time", "command", "exec"]
@@ -109,12 +221,10 @@ def worktreeAdd : List String → Bool
   termination_by l => l.length
   decreasing_by all_goals simp_wf
 
-/-- `WorktreeAddDirs` returns at least one directory. It first looks for the text `worktree` in
-the raw command line. -/
+/-- `WorktreeAddDirs` returns at least one directory. -/
 def detects (src : String) : Bool :=
-  decide ("worktree".toList <:+: src.toList) &&
-  (commands src).any fun ws =>
-    match commandWords ws with
+  (commands src).any fun c =>
+    match commandWords c.words with
     | w :: rest => isGit w && worktreeAdd rest
     | [] => false
 
@@ -150,23 +260,48 @@ theorem comment_allowed : detects "git status # git worktree add ../x" = false :
 theorem hash_in_word_is_no_comment : detects "echo a#; git worktree add ../x" = true := by
   decide +kernel
 
-/-! ### Commands that bash runs as `git worktree add` but the detector passes
+/-! ### Commands that bash runs as `git worktree add` which an earlier detector passed -/
 
-Open findings (see `lean4/FINDINGS.md`). A fix must flip each of these to `true`. -/
-
-/-- A comment inside backquotes ends at the closing backquote; the lexer drops the whole line. -/
-theorem backquote_comment_missed :
-    detects "echo `true # note`; git worktree add ../x" = false := by decide +kernel
+/-- A comment inside backquotes ends at the closing backquote. -/
+theorem backquote_comment_detected :
+    detects "echo `true # note`; git worktree add ../x" = true := by decide +kernel
 
 /-- `#` inside `${...}` is not a comment. -/
-theorem parameter_hash_missed : detects "echo ${v:- #}; git worktree add ../x" = false := by
+theorem parameter_hash_detected : detects "echo ${v:- #}; git worktree add ../x" = true := by
   decide +kernel
 
-/-- The raw-text test runs before the lexer joins a continued word. -/
-theorem split_word_missed : detects "git work\\\ntree add ../x" = false := by decide +kernel
+/-- The lexer joins a continued word before any test of it. -/
+theorem split_word_detected : detects "git work\\\ntree add ../x" = true := by decide +kernel
 
-/-- The lexer keeps no operator: a command after `&&` looks like one after `;`. So `shellVars.assign`
-(`internal/hook/shellvars.go`) takes an assignment that bash skips as one that ran. -/
-theorem operators_are_lost : commands "false && D=/x" = commands "false; D=/x" := by decide +kernel
+/-! ### Which assignments `shellVars` may trust -/
+
+theorem operators_are_kept : commands "false && D=/x" ≠ commands "false; D=/x" := by decide +kernel
+
+theorem first_and_listed_certain : certainty "D=/x && cd y; D=/z" = [true, false, true] := by
+  decide +kernel
+
+theorem redirection_is_no_background : certainty "D=/x && make 2>&1" = [true, false, false] := by
+  decide +kernel
+
+theorem and_or_untrusted : certainty "false && D=/x || D=/y" = [true, false, false] := by
+  decide +kernel
+
+theorem and_newline_untrusted : certainty "false &&\nD=/x" = [true, false] := by decide +kernel
+
+theorem subshell_assignment_untrusted : certainty "(true; D=/x)" = [false, false] := by
+  decide +kernel
+
+theorem pipeline_untrusted : certainty "D=/x | D=/y" = [false, false] := by decide +kernel
+
+theorem background_list_untrusted : certainty "D=/x && true & D=/y" = [false, false, true] := by
+  decide +kernel
+
+theorem conditional_untrusted : certainty "if false; then D=/x; fi" = [false, false, false] := by
+  decide +kernel
+
+theorem substitution_fragment_untrusted : certainty "echo `true` D=/x" = [false, false, false] := by
+  decide +kernel
+
+theorem parameter_text_untrusted : certainty "echo ${v:-;D=/x}" = [false, false] := by decide +kernel
 
 end Collab.Shell

@@ -112,16 +112,13 @@ func enabled(ctx context.Context, git gitx.Runner, open Opener, dir string) (boo
 // A directory variable expands only when the command shows its value; else it stays as written,
 // which resolves below the current directory and keeps the guard on.
 func WorktreeAddDirs(command, cwd string) []string {
-	if !strings.Contains(command, worktreeWord) {
-		return nil
-	}
 	var dirs []string
 	dir := cwd
 	commands := shellCommands(command)
-	vars := shellVars{values: literalVars(commands), set: map[string]bool{}}
-	for _, words := range commands {
-		vars.assign(words)
-		words = commandWords(words)
+	vars := shellVars{values: literalVars(commands), set: map[string]bool{}, seen: map[string]bool{}}
+	for _, c := range commands {
+		vars.assign(c)
+		words := commandWords(c.words)
 		if len(words) == 0 {
 			continue
 		}

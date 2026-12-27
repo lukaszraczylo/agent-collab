@@ -1,6 +1,9 @@
 package hook
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	heredocOp     = "<<"
@@ -8,9 +11,42 @@ const (
 	hereStringEnd = '<'
 )
 
-// shellCommands splits a shell command line into simple commands, each a list of words.
+// The constructs that lexer.nest tracks.
+const (
+	subshell  = '('
+	backquote = '`'
+	parameter = '{'
+)
+
+// joint is what stands between the previous command and the next one.
+type joint int
+
+const (
+	// jointList is the start of the line, `;`, a newline or `&`: the next command runs.
+	jointList joint = iota
+	// jointCond is `&&` or `||`.
+	jointCond
+	jointPipe
+	// jointWord is `)`, a closing backquote or the `&` of a redirection: the next words can belong
+	// to the command before.
+	jointWord
+)
+
+// compoundWords open or continue a construct that can skip or isolate the commands in it.
+var compoundWords = []string{
+	"{", "}", "if", "then", "elif", "else", "fi", "for", "while", "until", "do", "done",
+	"case", "esac", "select", "function", "coproc",
+}
+
+type shellCommand struct {
+	words []string
+	// certain is true when the command line shows that the command runs in the current shell.
+	certain bool
+}
+
+// shellCommands splits a shell command line into simple commands.
 // It honours quotes, backslashes, comments and heredocs, and expands nothing. It is a guard-rail parser, not a shell.
-func shellCommands(src string) [][]string {
+func shellCommands(src string) []shellCommand {
 	l := &lexer{src: []rune(src)}
 	for l.pos < len(l.src) {
 		l.step()
@@ -23,10 +59,17 @@ type lexer struct {
 	word     strings.Builder
 	src      []rune
 	words    []string
-	commands [][]string
+	commands []shellCommand
 	heredocs []heredoc
+	nest     []rune
 	pos      int
-	inWord   bool
+	// list is the index of the first command of the current and-or list.
+	list int
+	// redirected is the position after the last unquoted '<' or '>'.
+	redirected int
+	before     joint
+	inWord     bool
+	compound   bool
 }
 
 type heredoc struct {
@@ -42,13 +85,58 @@ func (l *lexer) endWord() {
 	}
 }
 
-func (l *lexer) endCommand() {
+// endCommand reports whether there was a command to end.
+func (l *lexer) endCommand() bool {
 	l.endWord()
-	if len(l.words) > 0 {
-		l.commands = append(l.commands, l.words)
-		l.words = nil
+	if len(l.words) == 0 {
+		return false
+	}
+	l.compound = l.compound || opensCompound(l.words)
+	certain := !l.compound && len(l.nest) == 0 && l.before == jointList
+	l.commands = append(l.commands, shellCommand{words: l.words, certain: certain})
+	l.words = nil
+	return true
+}
+
+func opensCompound(words []string) bool {
+	for _, w := range words {
+		if w != "!" && w != "time" && w != "-p" {
+			return slices.Contains(compoundWords, w)
+		}
+	}
+	return false
+}
+
+// endList starts a new and-or list. Inside parentheses the outer list goes on.
+func (l *lexer) endList() {
+	// Inside `${...}` a separator is text, so what follows is not a command of its own.
+	if l.top() == parameter {
+		l.before = jointWord
+		return
+	}
+	l.before = jointList
+	if len(l.nest) == 0 {
+		l.list = len(l.commands)
 	}
 }
+
+// doubt withdraws certainty from the commands from index i on.
+func (l *lexer) doubt(i int) {
+	for ; i < len(l.commands); i++ {
+		l.commands[i].certain = false
+	}
+}
+
+func (l *lexer) top() rune {
+	if len(l.nest) == 0 {
+		return 0
+	}
+	return l.nest[len(l.nest)-1]
+}
+
+func (l *lexer) pop() { l.nest = l.nest[:len(l.nest)-1] }
+
+func (l *lexer) next(r rune) bool { return l.pos < len(l.src) && l.src[l.pos] == r }
 
 func (l *lexer) put(r rune) {
 	l.word.WriteRune(r)
@@ -71,24 +159,144 @@ func (l *lexer) step() {
 	case ' ', '\t':
 		l.endWord()
 	case '\n':
-		l.endCommand()
+		// A line that ends in an operator goes on in the next line.
+		if l.endCommand() || (l.before != jointCond && l.before != jointPipe) {
+			l.endList()
+		}
 		l.skipHeredocs()
-	case ';', '&', '|', '(', ')', '`':
+	case ';':
 		l.endCommand()
+		l.endList()
+	case '&':
+		l.ampersand()
+	case '|':
+		l.bar()
+	case '(':
+		l.endCommand()
+		l.nest = append(l.nest, subshell)
+		l.before = jointList
+	case ')':
+		l.endCommand()
+		if l.top() == subshell {
+			l.pop()
+		}
+		l.before = jointWord
+	case '`':
+		l.backquoted()
+	case '$':
+		l.dollar()
+	case '}':
+		l.closeBrace()
 	case '#':
-		if l.inWord {
-			l.put(r)
-			return
-		}
-		for l.pos < len(l.src) && l.src[l.pos] != '\n' {
-			l.pos++
-		}
+		l.hash()
 	case '<':
 		if !l.heredocStart() {
 			l.endWord()
 		}
+		l.redirected = l.pos
+	case '>':
+		l.put(r)
+		l.redirected = l.pos
 	default:
 		l.put(r)
+	}
+}
+
+func (l *lexer) closeBrace() {
+	l.put('}')
+	if l.top() == parameter {
+		l.pop()
+	}
+}
+
+// hash runs after one '#'.
+func (l *lexer) hash() {
+	if l.inWord || l.top() == parameter {
+		l.put('#')
+		return
+	}
+	l.skipComment()
+}
+
+// ampersand runs after one '&'.
+func (l *lexer) ampersand() {
+	redirect := (l.redirected > 0 && l.redirected == l.pos-1) || l.next('>')
+	ended := l.endCommand()
+	switch {
+	case l.next('&'):
+		l.pos++
+		l.before = jointCond
+	case redirect:
+		l.before = jointWord
+	case !ended && l.before == jointPipe: // `|&`
+	default:
+		// `&` runs the whole list before it in a subshell.
+		if l.compound {
+			l.list = 0
+		}
+		l.doubt(l.list)
+		l.endList()
+	}
+}
+
+// bar runs after one '|'.
+func (l *lexer) bar() {
+	redirect := l.redirected > 0 && l.redirected == l.pos-1
+	ended := l.endCommand()
+	switch {
+	case l.next('|'):
+		l.pos++
+		l.before = jointCond
+	case redirect: // `>|`
+		l.before = jointWord
+	default:
+		if ended {
+			l.doubt(len(l.commands) - 1)
+		}
+		l.before = jointPipe
+	}
+}
+
+func (l *lexer) backquoted() {
+	if i := slices.Index(l.nest, backquote); i >= 0 {
+		l.endCommand()
+		l.nest = l.nest[:i]
+		l.before = jointWord
+		return
+	}
+	// The substitution can be part of the command that it cuts.
+	if l.endCommand() {
+		l.doubt(len(l.commands) - 1)
+	}
+	l.nest = append(l.nest, backquote)
+	l.before = jointList
+}
+
+// dollar runs after one '$'. It opens `${`, where '#' starts no comment.
+func (l *lexer) dollar() {
+	l.put('$')
+	switch {
+	case l.next(parameter):
+		l.put(parameter)
+		l.pos++
+		l.nest = append(l.nest, parameter)
+	case l.next('$'):
+		l.put('$')
+		l.pos++
+	}
+}
+
+// skipComment drops the rest of the line. Inside backquotes the comment ends at the closing one.
+func (l *lexer) skipComment() {
+	quoted := slices.Contains(l.nest, backquote)
+	for l.pos < len(l.src) && l.src[l.pos] != '\n' {
+		if quoted && l.src[l.pos] == backquote {
+			return
+		}
+		if quoted && l.src[l.pos] == '\\' && l.pos+1 < len(l.src) && l.src[l.pos+1] != '\n' {
+			l.pos++
+		}
+		l.pos++
 	}
 }
 
@@ -104,6 +312,9 @@ func (l *lexer) quoted(quote rune) {
 		if r == '\\' && quote == '"' && l.pos < len(l.src) {
 			r = l.src[l.pos]
 			l.pos++
+			if r == '\n' {
+				continue
+			}
 		}
 		l.word.WriteRune(r)
 	}

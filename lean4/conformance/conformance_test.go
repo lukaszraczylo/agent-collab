@@ -10,7 +10,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
-// Lean: Collab.Shell. The cases that pass a command bash runs are open findings in lean4/FINDINGS.md.
+// Lean: Collab.Shell.
 func TestWorktreeAddDetection(t *testing.T) {
 	t.Parallel()
 	for command, detected := range map[string]bool{
@@ -27,11 +27,27 @@ func TestWorktreeAddDetection(t *testing.T) {
 		"git worktree add --detach ../x":            false,
 		"env git status; nohup echo worktree":       false,
 		"git status # git worktree add ../x":        false,
-		"echo `true # note`; git worktree add ../x": false,
-		"echo ${v:- #}; git worktree add ../x":      false,
-		"git work\\\ntree add ../x":                 false,
+		"echo `true # note`; git worktree add ../x": true,
+		"echo ${v:- #}; git worktree add ../x":      true,
+		"git work\\\ntree add ../x":                 true,
 	} {
 		assert.Equal(t, detected, len(hook.WorktreeAddDirs(command, "/repo")) > 0, "%q", command)
+	}
+}
+
+// Lean: Collab.Shell.skipped_assignment_untrusted, Collab.Shell.subshell_assignment_untrusted.
+func TestAssignmentTrust(t *testing.T) {
+	t.Parallel()
+	for command, dir := range map[string]string{
+		`D=/x; git -C "$D" worktree add w`:          "/x",
+		`D=/x && git -C "$D" worktree add w`:        "/x",
+		`false && D=/x; git -C "$D" worktree add w`: "/repo/$D",
+		`(D=/x); git -C "$D" worktree add w`:        "/repo/$D",
+		`D=/x | cat; git -C "$D" worktree add w`:    "/repo/$D",
+		`D=/x & git -C "$D" worktree add w`:         "/repo/$D",
+		`{ D=/x; }; git -C "$D" worktree add w`:     "/repo/$D",
+	} {
+		assert.Equal(t, []string{dir}, hook.WorktreeAddDirs(command, "/repo"), "%q", command)
 	}
 }
 
