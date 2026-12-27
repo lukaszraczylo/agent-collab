@@ -12,12 +12,9 @@ All results are proved about the models, not about the Go code. Each model names
 
 ## Open findings (the Go code does not meet these)
 
-Finding 1 has a theorem that holds for the current code. A fix must change the theorem. The others have no theorem.
+The finding has a theorem that holds for the current code. A fix must change the theorem.
 
 1. The queue hold for protected paths compares bytes (`internal/queue/protected.go`, `holdProtected`). The hook and the amend guard ignore letter case. With `protect: [infra]`, a task that commits `Infra/x.txt` lands without approval (`Policy.queue_hold_misses_case_variant`). Reproduced with a temporary test of `collab land`.
-2. A `cd` that does not run in the current shell still moves the directory that the hook judges. `(cd /nonrepo); git worktree add ../x` and `false && cd /nonrepo; git worktree add ../x` are judged in `/nonrepo`.
-3. A `<<` inside `${...}` starts a heredoc in the lexer. In bash, `echo ${v:-<<x}` is text, so the lines after it run, but the hook drops them.
-4. `shellVars` keeps the first value after `while read D` and after `D+=/b`.
 
 ## Fixed findings
 
@@ -26,6 +23,9 @@ Finding 1 has a theorem that holds for the current code. A fix must change the t
 - The comment rule hid ``echo `true # note`; git worktree add ../x`` and `echo ${v:- #}; git worktree add ../x` (`Shell.backquote_comment_detected`, `Shell.parameter_hash_detected`).
 - `WorktreeAddDirs` looked for `worktree` in the raw text, so a continuation or quotes inside that word passed. The raw-text test is gone (`Shell.split_word_detected`). The model omits quotes.
 - The lexer kept no operator, so `false && D=/nonrepo` and `(D=/nonrepo)` counted as assignments that ran. `shellCommands` now marks each command as certain or not, and `shellVars` expands only a certain assignment. Theorem `Shell.operators_are_lost` is replaced by `Shell.operators_are_kept` and one `*_untrusted` theorem for each case. A command after a compound keyword is never certain, also after the construct ends.
+- A `cd` that did not run in the current shell moved the judged directory. A `cd` in a subshell or substitution now ends with it. A `cd` that may not run adds its target and keeps the old directory for the commands outside its `&&` chain, and the hook refuses when one of them uses collab. The model omits `cd`.
+- `shellVars` kept the first value after `while read D` and `D+=/b`.
+- `echo ${v:-<<x}` started a heredoc and hid the lines after it (`Shell.parameter_heredoc_operator_detected`).
 
 ## Revert guard (`Collab/Guard.lean`)
 
@@ -115,3 +115,8 @@ No new model and no new claim. `collab adopt` ends in the same task record that 
 - The clash test folds case with `strings.ToLower`. It does not apply Unicode normalisation (APFS treats NFC and NFD names as one).
 - A restored line that the tip still holds elsewhere in the file, or a line without a letter or digit, is not flagged.
 - The worktree hook does not see a command inside `bash -c`, `eval`, a script file or a shell variable.
+- The worktree hook is not a shell. These can give it a wrong directory or value:
+  - `pushd`, `popd`, and a `cd` with an option such as `cd -P /x`.
+  - A `cd` that fails, for example to a missing directory: `cd /missing; git worktree add` runs in the old directory.
+  - A change of a variable by `eval`, `source`, `printf -v`, `mapfile`, `getopts`, `select`, `declare -n` or arithmetic.
+  - More than 16 possible directories: the hook ignores the later ones.
