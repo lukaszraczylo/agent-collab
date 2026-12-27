@@ -45,6 +45,7 @@ func TestScenarioTextualConflictThenResolve(t *testing.T) {
 	assert.Equal(t, cli.ExitIncomplete, r.code, r.out+r.err)
 	assert.Contains(t, r.out, "a: landed")
 	assert.Contains(t, r.out, "b: conflict")
+	assert.Contains(t, r.out, "for a resolved merge of the base it prints the remedy")
 	landed := h.mainTip()
 	assert.NotEqual(t, before, landed)
 	assert.Contains(t, r.out, "a: landed at "+landed[:8], "the base stopped at the head of a; b moved nothing")

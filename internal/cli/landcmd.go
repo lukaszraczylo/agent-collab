@@ -84,6 +84,8 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	return landExit(outcomes)
 }
 
+const conflictHint = "run collab sync in the task worktree; for a resolved merge of the base it prints the remedy"
+
 // landExit is ExitIncomplete when a task conflicted, was rejected, bounced or is held; skipped tasks do not count.
 func landExit(outcomes []queue.Outcome) int {
 	for _, o := range outcomes {
@@ -147,6 +149,9 @@ func (a *app) printOutcome(o queue.Outcome) {
 	}
 	a.printf(a.env.Stdout, "%s\n", line)
 	a.printOutcomeFacts(o)
+	if o.State == registry.StateConflict {
+		a.printf(a.env.Stdout, "%s%s\n", detailIndent, conflictHint)
+	}
 	if o.Detail == "" {
 		return
 	}
