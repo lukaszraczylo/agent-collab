@@ -181,10 +181,8 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	}
 	err = s.store.Put(p)
 	// Reap after the record is current, so this session does not look unavailable.
-	if _, rerr := a.reapOffers(ctx, s.repo.CommonDir); rerr != nil {
-		a.warn(rerr)
-	}
-	return errors.Join(handoffErr, err)
+	_, rerr := a.reapOffers(ctx, s.repo.CommonDir)
+	return errors.Join(handoffErr, err, rerr)
 }
 
 // handoffAllowed reports whether every opt-in that handoff needs holds.
@@ -199,7 +197,7 @@ func (a *app) handoffAllowed(ctx context.Context, s peerSession) (bool, error) {
 // announcePeers records the session and prints the context about the others.
 // prompt prints it only when it differs from what the session got last.
 // Both events void an earlier list that no longer holds: after compaction the session still has it.
-func (a *app) announcePeers(ctx context.Context, event string, s peerSession, handoff bool) error {
+func (a *app) announcePeers(ctx context.Context, event string, s peerSession, handoff bool) (err error) {
 	socket := a.env.Getenv(messagingSocketEnv)
 	if socket == "" {
 		return nil
@@ -230,14 +228,9 @@ func (a *app) announcePeers(ctx context.Context, event string, s peerSession, ha
 	if err := s.store.Put(self); err != nil {
 		return err
 	}
-	// session-start replaced a broken record; warn only now, so a failed Put gives one warning.
-	if readErr != nil {
-		a.warn(readErr)
-	}
 	offers, rerr := a.reapOffers(ctx, s.repo.CommonDir)
-	if rerr != nil {
-		a.warn(rerr)
-	}
+	// The caller prints one warning. readErr is that of a broken record that session-start replaced.
+	defer func() { err = errors.Join(readErr, rerr, err) }()
 	// List after the reap, which can release a claim.
 	tasks, err := openRegistry(s.repo.CommonDir).List()
 	if err != nil {

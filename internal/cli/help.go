@@ -149,7 +149,8 @@ func commandDocs() map[string]commandDoc {
 			about: "Lists the live tasks with their base branch, and the landing queue. " +
 				"It shows the warnings of the config, the protected-path approval of each task, and the revert-guard findings waived for it. " +
 				"It reports commits that reached the base outside collab land. " +
-				"It first releases the handoff offers that expired or lost their receiver; it changes nothing else.",
+				"While a handoff offer is open, it first releases the offers that expired or lost their receiver, " +
+				"and it can delete the records of sessions that ended. It changes nothing else.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"radar": {
@@ -215,7 +216,7 @@ func commandDocs() map[string]commandDoc {
 				"--brief reads 1 to 8000 bytes of instructions from a file, or from stdin with `-`. " +
 				"`accept` prints the brief, the worktree and the address of the sender; only the receiver can run it, within 5 minutes. " +
 				"`decline` releases the task and keeps its worktree. " +
-				"Every form needs a recorded session whose account is listed in `git config collab.peers` and `collab.handoff`.",
+				"Every form needs a recorded session. All forms except `decline` also need its account in `git config collab.peers` and `collab.handoff`.",
 			exits: []exitText{exitOKText, {text: "error, for example no session can take the task", code: ExitError}},
 		},
 		"version": {
