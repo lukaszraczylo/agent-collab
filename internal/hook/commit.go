@@ -128,6 +128,16 @@ func (p policy) denyMoved(ctx context.Context, git gitx.Runner, open Opener, top
 	if err != nil {
 		return Decision{}, err
 	}
+	// A released task is closed to its receivers only: the sender commits there to continue it.
+	if id != "" && why != movedAway {
+		held, err := receivedBy(task.Deps{CommonDir: repo.CommonDir}, id, session, caller.Socket)
+		if err != nil {
+			return Decision{}, err
+		}
+		if !held {
+			id = ""
+		}
+	}
 	if id == "" && p.own != nil {
 		moved, err := task.MovedFrom(task.Deps{CommonDir: repo.CommonDir}, p.own.ID, session, caller.Socket)
 		if err != nil {
@@ -141,6 +151,17 @@ func (p policy) denyMoved(ctx context.Context, git gitx.Runner, open Opener, top
 		return allow(), nil
 	}
 	return deny(fmt.Sprintf("%s denied: task %q %s. Stop work on it", action, id, why)).withWarnings(p), nil
+}
+
+// receivedBy reports whether the caller holds or held the offer of task id.
+func receivedBy(deps task.Deps, id, session, socket string) (bool, error) {
+	offers, err := task.Offers(deps)
+	for _, o := range offers {
+		if o.Task == id {
+			return o.ReceivedBy(session, socket) || o.MovedFrom(session, socket), nil
+		}
+	}
+	return false, err
 }
 
 func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {

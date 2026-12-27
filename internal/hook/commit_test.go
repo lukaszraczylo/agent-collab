@@ -3,6 +3,8 @@ package hook_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -183,4 +185,34 @@ func TestCheckCommitNoOptIn(t *testing.T) {
 		e := newPlain(t)
 		assert.True(t, checkCommit(t, e, t.TempDir()).Allow)
 	})
+}
+
+// A sender continues a released task by committing in its worktree.
+func TestCheckCommitReleasedTask(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	wt := e.task(t, "a", registry.StateActive, "pkg/a")
+	e.task(t, "b", registry.StateActive, "pkg/b")
+	tk, err := e.reg.Get("a")
+	require.NoError(t, err)
+	tk.State, tk.Owner = registry.StateAbandoned, "peer"
+	require.NoError(t, e.reg.Put(tk))
+	offers := filepath.Join(e.Dir, ".git", "collab", "offers")
+	require.NoError(t, os.MkdirAll(offers, dirMode))
+	require.NoError(t, os.WriteFile(filepath.Join(offers, "a.json"), []byte(`{"task":"a","from":"s1","from_label":"lead",`+
+		`"to":"s2","to_label":"peer","socket":"/tmp/s.sock","to_socket":"/tmp/r.sock","brief":"b","state":"withdrawn"}`), fileMode))
+
+	for _, c := range []struct {
+		name, session, socket string
+		allow                 bool
+	}{
+		{"good sender", "s1", "/tmp/s.sock", true},
+		{"bad receiver", "s2", "/tmp/r.sock", false},
+		{"bad receiver after clear", "s3", "/tmp/r.sock", false},
+	} {
+		d, err := hook.CheckCommitBy(t.Context(), e.Git, open, wt,
+			hook.Caller{Session: func(string) string { return c.session }, Socket: c.socket})
+		require.NoError(t, err)
+		assert.Equal(t, c.allow, d.Allow, "%s: %s", c.name, d.Reason)
+	}
 }
