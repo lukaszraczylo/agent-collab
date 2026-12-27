@@ -16,7 +16,11 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
-const gitEntry = ".git"
+const (
+	gitEntry = ".git"
+	// maxLinks matches the symlink limit of filepath.EvalSymlinks.
+	maxLinks = 255
+)
 
 // CheckWrite decides whether the file at absolute path may be written.
 // It starts no git process unless the nearest checkout opted in with .collab.yaml.
@@ -119,29 +123,52 @@ func checkPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Re
 	return allow().withWarnings(p), nil
 }
 
-// resolvePath makes path absolute-clean and resolves symlinks of its nearest existing ancestor,
-// so it compares equal to the paths git reports (macOS /var versus /private/var).
+// resolvePath makes path absolute-clean and follows every symlink, also a dangling one, because a
+// write follows it. It compares equal to the paths git reports (macOS /var versus /private/var).
 func resolvePath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("path %q is not absolute", path)
 	}
-	cur := filepath.Clean(path)
-	rest := ""
-	for {
-		resolved, err := filepath.EvalSymlinks(cur)
-		if err == nil {
-			return filepath.Join(resolved, rest), nil
+	sep := string(filepath.Separator)
+	cur := sep
+	parts := strings.Split(filepath.Clean(path), sep)
+	links := 0
+	for len(parts) > 0 {
+		name := parts[0]
+		parts = parts[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			continue
 		}
-		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return "", fmt.Errorf("resolve %s: %w", cur, err)
+		next := filepath.Join(cur, name)
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			cur = next
+			continue
 		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
+		if err != nil {
 			return "", fmt.Errorf("resolve %s: %w", path, err)
 		}
-		rest = filepath.Join(filepath.Base(cur), rest)
-		cur = parent
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", fmt.Errorf("resolve %s: %w", path, syscall.ELOOP)
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", fmt.Errorf("resolve %s: %w", path, err)
+		}
+		if filepath.IsAbs(target) {
+			cur = sep
+		}
+		parts = append(strings.Split(target, sep), parts...)
 	}
+	return cur, nil
 }
 
 // optedIn reports whether the checkout that holds dir has a .collab.yaml. It starts no process.
