@@ -2,6 +2,8 @@ package task_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,4 +58,43 @@ func TestSyncDoesNotMoveOtherBranches(t *testing.T) {
 	require.True(t, got.Rebased)
 
 	assert.Equal(t, before, f.RunIn(tk.Worktree, "rev-parse", "keep"))
+}
+
+// A linear rebase does not replay a merge commit.
+func TestSyncRefusesToDropMergeCommitContent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra   string
+		refused bool
+	}{
+		"content only in the merge": {extra: "a/only-in-merge.txt", refused: true},
+		"clean merge of base":       {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, baseConfig)
+			tk := f.committed(t, "a")
+			f.Write("m.txt", "m\n")
+			f.Commit("base moves", "m.txt")
+			f.RunIn(tk.Worktree, "merge", "--no-ff", "--no-commit", "main")
+			if tc.extra != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tk.Worktree, tc.extra), []byte("x\n"), fileMode))
+				f.RunIn(tk.Worktree, "add", "--", tc.extra)
+			}
+			f.RunIn(tk.Worktree, "commit", "-m", "merge main")
+			tip := f.RunIn(tk.Worktree, "rev-parse", "HEAD")
+			f.Write("n.txt", "n\n")
+			f.Commit("base moves again", "n.txt")
+
+			got, err := task.Sync(context.Background(), f.Deps, f.Dir, "a")
+
+			if !tc.refused {
+				require.NoError(t, err)
+				assert.True(t, got.Rebased)
+				return
+			}
+			require.ErrorIs(t, err, task.ErrState)
+			assert.ErrorContains(t, err, tc.extra)
+			assert.Equal(t, tip, f.RunIn(tk.Worktree, "rev-parse", "HEAD"))
+			assert.FileExists(t, filepath.Join(tk.Worktree, tc.extra))
+		})
+	}
 }
