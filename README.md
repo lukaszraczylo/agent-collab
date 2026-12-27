@@ -17,6 +17,7 @@ Platforms: macOS and Linux only. The code uses `flock`, and the releases build f
 
 - [Install](#install)
 - [Quickstart: your first two parallel tasks](#quickstart-your-first-two-parallel-tasks)
+- [Sessions on several accounts](#sessions-on-several-accounts)
 - [Trust model](#trust-model)
 - [What is enforced where](#what-is-enforced-where)
 - [Platforms and limits](#platforms-and-limits)
@@ -85,9 +86,7 @@ collab <command> --help
 
 The optional editor and git hooks are in [docs/hooks.md](docs/hooks.md).
 
-The optional session hooks show Claude Code sessions in one clone to each other, also across accounts. Each account must opt in. See [Session peers](docs/hooks.md#session-peers).
-
-With a second opt-in, a session can give a task to an idle session. See [Session handoff](docs/hooks.md#session-handoff).
+The optional session hooks connect Claude Code sessions in one clone. See [Sessions on several accounts](#sessions-on-several-accounts).
 
 ## Quickstart: your first two parallel tasks
 
@@ -179,6 +178,110 @@ Your commit hashes differ. The queue order follows the order of `submit`. `fix-b
 `land` never pushes. Run `git push` yourself when you want the commits on a remote.
 
 To clean up, delete the `demo` directory.
+
+## Sessions on several accounts
+
+Claude Code sessions in one clone can work together, also when each session uses a different account. The sessions must run on one machine, as one operating system user. This feature is optional and off by default.
+
+| Part | What it does |
+|---|---|
+| Peers | Each session sees the names and `uds:` addresses of the other sessions. |
+| Messages | Sessions send messages with `SendMessage`, a Claude Code tool. `collab` stores and sends no message. |
+| Claims | Each session sees the paths that live tasks hold. |
+| Handoff | A session offers an independent part of its work to an idle session. This part needs a second opt-in. |
+
+The session hooks put a handoff rule into the context of the session. The model then decides whether to run `collab handoff`.
+
+### Set up
+
+You need `collab` on your `PATH` and Claude Code 2.1.224 or later.
+
+1. Commit `.collab.yaml` on the base branch.
+2. For each account, add the hooks from [`examples/hooks/claude-settings.json`](examples/hooks/claude-settings.json) to its `settings.json`.
+3. In the clone, add the configuration directory of each account to both keys:
+
+   ```sh
+   git config --add collab.peers "$HOME/.claude"
+   git config --add collab.peers "$HOME/.claude-two"
+   git config --add collab.handoff "$HOME/.claude"
+   git config --add collab.handoff "$HOME/.claude-two"
+   ```
+
+4. Start all sessions in the same [permission mode class](docs/hooks.md#use-one-permission-mode-class). If a session is already open, restart it.
+5. In each account, accept the Claude Code trust dialog for the folder.
+
+Use the value of `CLAUDE_CONFIG_DIR` in step 3, or `$HOME/.claude` when that variable is empty. For peers without handoff, omit the `collab.handoff` lines.
+
+### Example
+
+1. Open one session in the clone with `claude`.
+2. Open a second one with `CLAUDE_CONFIG_DIR="$HOME/.claude-two" claude`.
+3. Wait one minute, so that the second session counts as idle.
+4. Ask the first session to change `internal/login` and `internal/billing`.
+
+The first session can then keep one part and offer the other:
+
+```sh
+collab start billing --scope internal/billing --owner claude-1a2b
+echo 'Add Login to internal/login.' | collab handoff login --scope internal/login --brief -
+```
+
+`collab handoff` prints the address of the receiver and the message to send:
+
+```text
+receiver: claude-two-3c4d
+address: uds:<socket path>
+send it this message:
+collab handoff offer login: run "collab handoff accept login"
+start your own task before you edit: the base checkout refuses edits while tasks are live
+```
+
+The first session sends that message with `SendMessage`. The second session then does these steps:
+
+1. It runs `collab handoff accept login`.
+2. It commits its work in the printed worktree.
+3. It runs `collab submit`.
+4. It tells the first session.
+
+Then run `collab land` from the base checkout.
+
+### Commands
+
+| Command | Effect |
+|---|---|
+| `collab peers` | List the sessions and their states. |
+| `collab peers away` | Stop new offers to this session. |
+| `collab peers back` | Permit offers to this session again. |
+| `collab handoff <id> --scope <prefix> --brief <file\|->` | Offer a new task to an idle session. |
+| `collab handoff accept <id>` | Take an offer. |
+| `collab handoff decline <id>` | Refuse an offer and release the task. |
+
+Run `away`, `back` and `handoff` inside a session. [Session handoff](docs/hooks.md#session-handoff) describes the time limits, the states and the release of a task.
+
+### Turn it off
+
+To stop handoff only, remove its key for every account. `collab` then refuses `handoff` and `handoff accept`:
+
+```sh
+git config --unset-all collab.handoff
+```
+
+To stop the whole feature, do these steps:
+
+1. Run `git config --unset-all collab.handoff`.
+2. Run `git config --unset-all collab.peers`.
+3. Restart the open sessions.
+4. Optional: remove the session hooks from each `settings.json`.
+
+### Limits
+
+- **Claude Code only.** Other agents get no peer list and no handoff. The claims still apply to them.
+- **A model can ignore the handoff rule.** Ask the session to offer the work if it does not.
+- **Each account must trust the folder.** An interactive session runs [no hooks before that](https://code.claude.com/docs/en/hooks#workspace-trust).
+- **Data crosses accounts.** A message or a brief can carry repository content from one account to another.
+- **This is not a security boundary.** A process that runs as you can forge a session record or an offer.
+
+[Session peers](docs/hooks.md#session-peers) and [Session handoff](docs/hooks.md#session-handoff) have the details.
 
 ## Trust model
 
