@@ -97,6 +97,25 @@ func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
 	assert.Contains(t, r.out, `"deny"`)
 }
 
+// Another Stop hook can block a stop, and the session then goes on without a new prompt.
+func TestAToolCallAfterAStopMarksTheSessionBusy(t *testing.T) {
+	for _, event := range []string{"pre-write", "pre-worktree"} {
+		t.Run(event, func(t *testing.T) {
+			h, f, _, b := spawnedReceiver(t)
+			h.mustOK(h.base("abandon", "one"))
+			b.stopInput(nil)
+			require.False(t, b.peer().IdleSince.IsZero())
+
+			f.during = func() {
+				b.hookWith(event, map[string]any{"tool_name": "Bash", "tool_input": map[string]string{"command": "make"}})
+			}
+
+			assert.Contains(t, b.retire().out, "works")
+			assert.Empty(t, f.ended)
+		})
+	}
+}
+
 func TestFormerHolderCannotSync(t *testing.T) {
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.run("", "start", "one", "--scope", "pkg/one"))

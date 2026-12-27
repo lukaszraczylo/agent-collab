@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"time"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/hook"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -150,6 +153,10 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 	if json.Unmarshal(data, &in) != nil {
 		return ExitOK
 	}
+	// Another Stop hook can block a stop, so a tool call shows that the session still works.
+	if err := a.markBusy(ctx, in); err != nil {
+		a.warn(err)
+	}
 	judge := a.judgeWrite
 	if args[0] == subPreWorktree {
 		judge = a.judgeWorktree
@@ -172,6 +179,31 @@ func (a *app) denyTool(reason string) int {
 	return a.writeHookOutput(denyOutput{HookSpecificOutput: denyBody{
 		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: reason,
 	}})
+}
+
+// markBusy removes the idle mark of the calling session. Outside a recorded session it starts no git process.
+func (a *app) markBusy(ctx context.Context, in preToolUseInput) error {
+	if a.env.Getenv(messagingSocketEnv) == "" || in.SessionID == "" {
+		return nil
+	}
+	dir := a.env.Dir
+	if in.Cwd != "" {
+		dir = a.absPath(in.Cwd)
+	}
+	repo, err := gitx.Discover(ctx, a.env.Git, dir)
+	if errors.Is(err, gitx.ErrNotRepo) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	store := peers.NewStore(repo.CommonDir)
+	p, ok, err := store.Get(in.SessionID)
+	if err != nil || !ok || p.IdleSince.IsZero() {
+		return err
+	}
+	p.IdleSince, p.UpdatedAt = time.Time{}, a.env.Now()
+	return store.Put(p)
 }
 
 // writeHookOutput prints the JSON response of a hook.
