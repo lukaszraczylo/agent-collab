@@ -98,23 +98,26 @@ func (r IntakeRule) Matches(branch string) bool {
 
 // Config is the parsed .collab.yaml.
 type Config struct {
-	Base         string        `yaml:"base"`
-	ReuseGreen   ReuseMode     `yaml:"reuse_green"`
-	VerifyAhead  AheadMode     `yaml:"verify_ahead"`
-	Gates        []string      `yaml:"gates"`
-	Shared       []string      `yaml:"shared"`
-	Generated    []Generated   `yaml:"generated"`
-	Intake       []IntakeRule  `yaml:"intake"`
-	Ratchet      []string      `yaml:"ratchet"`
-	Keep         []string      `yaml:"keep"`      // ignored paths that cleanup moves aside instead of deleting
-	Artifacts    []string      `yaml:"artifacts"` // paths kept from the landing tree of a rejected task
-	Protect      []string      `yaml:"protect"`   // paths a task changes only with --allow-protected
-	Warnings     []string      `yaml:"-"`         // unknown keys; the rest of the file still applies
-	GateTimeout  time.Duration `yaml:"gate_timeout"`
-	AheadMaxLoad float64       `yaml:"verify_ahead_max_load"` // 0: the number of CPUs
-	LogRetention int           `yaml:"log_retention"`         // newest gate logs and rejected dirs kept; 0 keeps all
-	Strict       bool          `yaml:"strict"`                // base checkout is integration-only even with no live task
-	RequireGreen bool          `yaml:"require_green"`         // submit needs a green record for the head and base tip
+	Base        string       `yaml:"base"`
+	ReuseGreen  ReuseMode    `yaml:"reuse_green"`
+	VerifyAhead AheadMode    `yaml:"verify_ahead"`
+	Gates       []string     `yaml:"gates"`
+	Shared      []string     `yaml:"shared"`
+	Generated   []Generated  `yaml:"generated"`
+	Intake      []IntakeRule `yaml:"intake"`
+	// Named gates that run only for a task that asks for them or matches GatePaths.
+	ExtraGates   map[string]string `yaml:"extra_gates"`
+	GatePaths    []GatePath        `yaml:"gate_paths"`
+	Ratchet      []string          `yaml:"ratchet"`
+	Keep         []string          `yaml:"keep"`      // ignored paths that cleanup moves aside instead of deleting
+	Artifacts    []string          `yaml:"artifacts"` // paths kept from the landing tree of a rejected task
+	Protect      []string          `yaml:"protect"`   // paths a task changes only with --allow-protected
+	Warnings     []string          `yaml:"-"`         // unknown keys; the rest of the file still applies
+	GateTimeout  time.Duration     `yaml:"gate_timeout"`
+	AheadMaxLoad float64           `yaml:"verify_ahead_max_load"` // 0: the number of CPUs
+	LogRetention int               `yaml:"log_retention"`         // newest gate logs and rejected dirs kept; 0 keeps all
+	Strict       bool              `yaml:"strict"`                // base checkout is integration-only even with no live task
+	RequireGreen bool              `yaml:"require_green"`         // submit needs a green record for the head and base tip
 }
 
 // Parse decodes and validates config data. An empty document yields the defaults. Unknown keys
@@ -189,6 +192,9 @@ func parse(data []byte) (*Config, error) {
 		}
 		g.Path = n
 	}
+	if err := c.validateExtraGates(); err != nil {
+		return nil, err
+	}
 	if err := validateIntake(c.Intake); err != nil {
 		return nil, err
 	}
@@ -220,16 +226,17 @@ func (c *Config) ProtectedPaths() []string {
 	return append([]string{FileName}, c.Protect...)
 }
 
-// knownKeys lists the yaml keys of Config and Generated; unknownKeys warns about any other key.
+// knownKeys lists the yaml keys of Config and its list items; unknownKeys warns about any other key.
 var (
 	knownKeys          = yamlKeys(reflect.TypeFor[Config]())
 	knownGeneratedKeys = yamlKeys(reflect.TypeFor[Generated]())
 	knownIntakeKeys    = yamlKeys(reflect.TypeFor[IntakeRule]())
+	knownGatePathKeys  = yamlKeys(reflect.TypeFor[GatePath]())
 )
 
 // nestedKeys maps a list key to the keys of its items.
 func nestedKeys() map[string]map[string]bool {
-	return map[string]map[string]bool{"generated": knownGeneratedKeys, "intake": knownIntakeKeys}
+	return map[string]map[string]bool{"generated": knownGeneratedKeys, "intake": knownIntakeKeys, "gate_paths": knownGatePathKeys}
 }
 
 func yamlKeys(t reflect.Type) map[string]bool {
