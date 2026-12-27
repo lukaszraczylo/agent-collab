@@ -1,13 +1,23 @@
 package hook_test
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
+
+func caseInsensitive(t *testing.T) bool {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe"), nil, fileMode))
+	_, err := os.Lstat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
 
 func TestCheckWriteIgnoresLetterCaseWhenDenying(t *testing.T) {
 	t.Parallel()
@@ -23,6 +33,24 @@ func TestCheckWriteIgnoresLetterCaseWhenDenying(t *testing.T) {
 		e := newEnv(t)
 		wt := e.task(t, "a", registry.StateActive, "pkg/a")
 		assert.False(t, checkWrite(t, e, filepath.Join(wt, ".Collab.yaml")).Allow)
+	})
+	t.Run("bad withdrawn worktree in another case", func(t *testing.T) {
+		t.Parallel()
+		if !caseInsensitive(t) {
+			t.Skip("needs a case-insensitive file system")
+		}
+		e := newEnv(t)
+		e.task(t, "a", registry.StateActive, "pkg/a")
+		task, err := e.reg.Get("a")
+		require.NoError(t, err)
+		task.State, task.Owner = registry.StateAbandoned, "peer"
+		require.NoError(t, e.reg.Put(task))
+		offers := filepath.Join(e.Dir, ".git", "collab", "offers")
+		require.NoError(t, os.MkdirAll(offers, dirMode))
+		require.NoError(t, os.WriteFile(filepath.Join(offers, "a.json"), []byte(`{"task":"a","from":"s1","from_label":"lead",`+
+			`"to":"s2","to_label":"peer","socket":"/tmp/s.sock","brief":"b","state":"withdrawn"}`), fileMode))
+		d := checkWrite(t, e, filepath.Join(e.Dir, ".WORKTREES", "A", "pkg", "a", "x.go"))
+		assert.False(t, d.Allow, d.Reason)
 	})
 }
 

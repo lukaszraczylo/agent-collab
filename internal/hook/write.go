@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -124,7 +125,7 @@ func checkPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Re
 }
 
 // resolvePath makes path absolute-clean and follows every symlink, also a dangling one, because a
-// write follows it. It compares equal to the paths git reports (macOS /var versus /private/var).
+// write follows it. Existing names take the letter case on disk. The result compares equal to the paths git reports (macOS /var versus /private/var).
 func resolvePath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("path %q is not absolute", path)
@@ -153,7 +154,7 @@ func resolvePath(path string) (string, error) {
 			return "", fmt.Errorf("resolve %s: %w", path, err)
 		}
 		if info.Mode()&fs.ModeSymlink == 0 {
-			cur = next
+			cur = filepath.Join(cur, storedName(cur, name, info))
 			continue
 		}
 		if links++; links > maxLinks {
@@ -169,6 +170,29 @@ func resolvePath(path string) (string, error) {
 		parts = append(strings.Split(target, sep), parts...)
 	}
 	return cur, nil
+}
+
+// storedName returns the name under which dir holds the entry that name reaches. A case-insensitive
+// file system reaches one entry by any letter case. It returns name when dir cannot be listed.
+func storedName(dir, name string, info fs.FileInfo) string {
+	f, err := os.Open(dir) // #nosec G304 -- lists names only
+	if err != nil {
+		return name
+	}
+	defer func() { _ = f.Close() }()
+	entries, err := f.Readdirnames(-1)
+	if err != nil || slices.Contains(entries, name) {
+		return name
+	}
+	for _, entry := range entries {
+		if !strings.EqualFold(entry, name) {
+			continue
+		}
+		if other, err := os.Lstat(filepath.Join(dir, entry)); err == nil && os.SameFile(info, other) {
+			return entry
+		}
+	}
+	return name
 }
 
 // optedIn reports whether the checkout that holds dir has a .collab.yaml. It starts no process.
