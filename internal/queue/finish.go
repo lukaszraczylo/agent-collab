@@ -2,14 +2,20 @@ package queue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
+	"github.com/lukaszraczylo/agent-collab/internal/diffx"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
-const noteSep = "; "
+const (
+	noteSep       = "; "
+	blockedFormat = "held: untracked files in the base checkout %s are in the way of this task: %s; " +
+		"move or remove them, then run collab land"
+)
 
 // requireCleanBase errors when the base checkout has tracked changes. A base without a
 // checkout is clean.
@@ -30,6 +36,55 @@ func (l *lander) requireCleanCheckout(ctx context.Context, wt string) error {
 		return fmt.Errorf("base checkout %s has tracked changes:\n%s", wt, dirty)
 	}
 	return nil
+}
+
+// holdBlocked holds a task whose fast-forward git would refuse because of untracked files in
+// the base checkout. The task stays queued, no gate runs and the run goes on.
+func (l *lander) holdBlocked(ctx context.Context, t registry.Task, baseTip, head string) (*verdict, error) {
+	wt, found, err := l.baseWorktree(ctx)
+	if err != nil || !found {
+		return nil, err
+	}
+	// A dry run of the fast-forward checkout, so git decides what blocks it.
+	_, refused := l.git(ctx, wt, "read-tree", "-n", "-u", "-m", baseTip, head)
+	if refused == nil {
+		return nil, nil
+	}
+	blocking, err := l.untrackedIn(ctx, wt, baseTip, head)
+	if err != nil || len(blocking) == 0 {
+		return nil, errors.Join(fmt.Errorf("check base checkout %s: %w", wt, refused), err)
+	}
+	list := strings.Join(blocking, pathSep)
+	return &verdict{
+		state: registry.StateQueued, event: EventBaseBlocked,
+		detail: capHead(fmt.Sprintf(blockedFormat, wt, list), MaxDetailBytes),
+		fields: map[string]string{FieldPaths: list},
+	}, nil
+}
+
+// untrackedIn lists the untracked files of the base checkout wt that are in the way of a path
+// that head changes.
+func (l *lander) untrackedIn(ctx context.Context, wt, baseTip, head string) ([]string, error) {
+	out, err := l.git(ctx, wt, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return nil, fmt.Errorf("list untracked files of %s: %w", wt, err)
+	}
+	names, err := diffx.Names(ctx, l.o.Git, wt, baseTip, head)
+	if err != nil {
+		return nil, err
+	}
+	var blocking []string
+	for _, u := range splitNUL(out) {
+		for _, n := range names {
+			// Case folded, because the checkout can sit on a case-insensitive file system.
+			a, b := strings.ToLower(u), strings.ToLower(n)
+			if covers(a, b) || covers(b, a) {
+				blocking = append(blocking, u)
+				break
+			}
+		}
+	}
+	return blocking, nil
 }
 
 // fastForward moves the base branch to head. It errors when the base checkout has tracked

@@ -36,6 +36,8 @@ const (
 	EventProtectedLanded = "protected-landed"
 	// EventRecoveryWarning is written with FieldDetail when landing recovery cannot trust the journal.
 	EventRecoveryWarning = "recovery-warning"
+	// EventBaseBlocked is written when untracked files in the base checkout keep a queued task from landing; FieldPaths lists them.
+	EventBaseBlocked = "base-blocked"
 )
 
 // Reason classes of a rejected landing, in the reason_class field.
@@ -172,7 +174,8 @@ type Outcome struct {
 	Reason string
 	// Timing lists the seconds each phase took, for example "rebase 0.4s, gates 12.0s".
 	Timing string
-	// Held lists the protected paths that keep a queued task from landing.
+	// Held lists the paths that keep a queued task from landing: protected paths without
+	// approval, or untracked files in the base checkout.
 	Held []string
 	// Protected lists the protected paths that a landing changed with approval.
 	Protected []string
@@ -546,6 +549,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err := l.mark.setHead(head); err != nil {
 		return nil, "", err
 	}
+	if v, err := l.holdBlocked(ctx, t, baseTip, head); err != nil || v != nil {
+		return v, "", err
+	}
 	if v, err := l.holdProtected(ctx, wt, t, cfg, baseTip, head); err != nil || v != nil {
 		return v, "", err
 	}
@@ -706,7 +712,7 @@ func (l *lander) settle(ctx context.Context, t registry.Task, v verdict) (Outcom
 		Task: t.ID, State: v.state, Detail: v.detail, Head: v.head, Timing: timingText(l.took),
 		Class: cmp.Or(v.fields[FieldReasonClass], v.fields[FieldCause]), Reason: v.fields[FieldReason], Waived: l.waived,
 	}
-	if v.event == EventProtectedHeld {
+	if v.event == EventProtectedHeld || v.event == EventBaseBlocked {
 		out.Held = strings.Split(v.fields[FieldPaths], pathSep)
 	}
 	return out, nil
