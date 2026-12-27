@@ -36,6 +36,11 @@ func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) 
 	if len(staged) == 0 {
 		return allow(), nil
 	}
+	if p.branchDeny == "" {
+		if staged, err = ownChanges(ctx, git, top, p.base, staged); err != nil {
+			return Decision{}, err
+		}
+	}
 	var d Decision
 	if p.branchDeny != "" {
 		d, err = p.denyBranch(ctx, git, top, staged)
@@ -85,6 +90,33 @@ func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, er
 		}
 	}
 	return paths, nil
+}
+
+// ownChanges drops the staged paths that a merge of the base branch brings in unchanged.
+// It keeps every path while no merge is in progress, or when the merged commit is not on base.
+func ownChanges(ctx context.Context, git gitx.Runner, top, base string, staged []string) ([]string, error) {
+	// An exit status means no merge, a commit outside base, or nothing that shows it is inside.
+	if _, err := git.Run(ctx, top, "merge-base", "--is-ancestor", markerMerge, branchPrefix+base); err != nil {
+		if gitx.ExitCode(err) > 0 {
+			return staged, nil
+		}
+		return nil, fmt.Errorf("check the merged commit: %w", err)
+	}
+	out, err := git.Run(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z", markerMerge)
+	if err != nil {
+		return nil, fmt.Errorf("compare with the merged commit: %w", err)
+	}
+	differs := map[string]bool{}
+	for p := range strings.SplitSeq(out, "\x00") {
+		differs[p] = true
+	}
+	var own []string
+	for _, p := range staged {
+		if differs[p] {
+			own = append(own, p)
+		}
+	}
+	return own, nil
 }
 
 // denyBranch blocks a direct commit on the base branch, except one git makes during a merge or rebase.
