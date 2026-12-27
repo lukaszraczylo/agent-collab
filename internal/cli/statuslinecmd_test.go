@@ -78,7 +78,6 @@ func TestStatuslineSilent(t *testing.T) {
 		{plain, "no repository", statusInput(t.TempDir())},
 		{plain, "missing directory", statusInput("/does/not/exist")},
 		{plain, "not json", "}{"},
-		{collab, "nothing to report", statusInput(collab.repo.Dir)},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -86,6 +85,10 @@ func TestStatuslineSilent(t *testing.T) {
 			assert.Equal(t, result{}, r)
 		})
 	}
+	t.Run("collab repository with nothing to report", func(t *testing.T) {
+		r := collab.mustOK(collab.cli(collab.repo.Dir, statusInput(collab.repo.Dir), "statusline"))
+		assert.Equal(t, "collab: idle\n", r.out)
+	})
 }
 
 func TestStatuslineDirectory(t *testing.T) {

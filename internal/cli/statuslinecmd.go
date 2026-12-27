@@ -30,6 +30,7 @@ const (
 	statusSep    = " | "
 	statusMore   = " …"
 	heldPrefix   = "held:"
+	statusIdle   = "idle"
 )
 
 // statuslineCmd prints one line about the repository of the session directory, for the Claude Code status line.
@@ -46,9 +47,12 @@ func (a *app) statuslineCmd(ctx context.Context, args []string) int {
 		if !ok {
 			return ExitOK
 		}
-		if line := fitLine(a.statusParts(commonDir), a.statusWidth()); line != "" {
-			a.printf(a.env.Stdout, "%s\n", line)
+		parts := a.statusParts(commonDir)
+		if len(parts) == 0 {
+			// A silent line would look the same as a repository without collab.
+			parts = []string{statusIdle}
 		}
+		a.printf(a.env.Stdout, "%s\n", fitLine(parts, a.statusWidth()))
 		return ExitOK
 	})
 }
