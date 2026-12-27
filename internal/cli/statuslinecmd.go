@@ -33,8 +33,14 @@ const (
 )
 
 // statuslineCmd prints one line about the repository of the session directory, for the Claude Code status line.
-// It reads only, takes no lock and stays silent on every error.
+// It reads only, takes no lock and stays silent on every error. The install subcommand writes settings.
 func (a *app) statuslineCmd(ctx context.Context, args []string) int {
+	if len(args) > 0 {
+		if args[0] != subInstall {
+			return a.usageError("statusline takes no argument or %s", subInstall)
+		}
+		return a.statuslineInstall(ctx, args[1:])
+	}
 	return a.noArgs("statusline", args, func() int {
 		commonDir, ok := a.statusRepo(ctx, a.sessionDir())
 		if !ok {

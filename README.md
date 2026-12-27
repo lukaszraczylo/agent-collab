@@ -725,6 +725,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. It shows the landing in progress, the config warnings, the tasks with approval for protected paths, and the waived revert-guard findings. It ends with a line when commits reached the base outside `land`. `--json` adds them as `unjournalled_commits`. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
 | `statusline` | Print one line about the repository, for the Claude Code status line. See [Status line](#status-line). |
+| `statusline install [--global] [--force]` | Add the status line to the Claude Code settings of the repository, or of the account. See [Status line](#status-line). |
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope, and a commit from a session that the task moved away from. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
@@ -744,7 +745,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-wor
 
 `collab statusline` shows the state of the repository in the Claude Code status line, for example `collab: 1 rejected | landing fix-login gates 3m | queue 2 | 3 tasks | sessions 2 busy 1 idle`. It shows only non-zero parts. It fits the terminal width minus 4 columns and drops the last parts first. It changes nothing. Outside a `collab` repository, it prints nothing.
 
-To use it, add this key to `settings.json`:
+To install it, run `collab statusline install`. It writes `.claude/settings.local.json` of the main checkout. With `--global`, it writes `settings.json` of `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`, for all repositories. It keeps the other keys, and another status line stays unless you pass `--force`. It adds this key:
 
 ```json
 "statusLine": {

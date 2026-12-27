@@ -176,6 +176,8 @@ Commands:
   land [--wait] [<id>...] land the queued tasks, or only the named ones in that order
   status [--json] [--all] list tasks and the queue
   statusline              one line about the repository, for the Claude Code status line
+  statusline install [--global] [--force]
+                          add the status line to the Claude Code settings of this repository or account
   radar [--quiet]         list conflicts between live tasks
   doctor                  list leftovers and the command that clears each
   check-write <path>      editor hook: exit 2 when the write is denied

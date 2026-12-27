@@ -205,14 +205,20 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},
 		"statusline": {
+			synopsis: "[install [--global] [--force]]",
 			about: "Prints one line about the repository of the session directory, for the Claude Code status line. " +
 				"It reads the status line JSON on stdin and uses workspace.current_dir, else the working directory. " +
 				"The line shows only non-zero parts: rejected, conflicting and held tasks, the landing in progress with its age, " +
 				"the queue length, the offers that wait, the live tasks and the sessions by state. " +
 				"It fits COLUMNS minus 4 and drops the last parts first. " +
 				"Outside a collab repository it prints nothing. It changes nothing and takes no lock. " +
-				"To use it, add to settings.json: \"statusLine\": {\"type\": \"command\", \"command\": \"collab statusline\", \"refreshInterval\": 5}",
-			exits: []exitText{{text: "done, also when there is nothing to print", code: ExitOK}, {text: "usage error", code: ExitError}},
+				"`install` adds it to .claude/settings.local.json of the main checkout; `install --global` adds it to settings.json of CLAUDE_CONFIG_DIR, else $HOME/.claude. " +
+				"It keeps the other keys and follows a symlink. It prints the file that changed. " +
+				"Another status line stays unless you pass --force.",
+			exits: []exitText{
+				{text: "done, also when there is nothing to print", code: ExitOK},
+				{text: "usage error, or install refused the settings file", code: ExitError},
+			},
 		},
 		"peers": {
 			synopsis: "[away|back]", flagged: true,
