@@ -164,6 +164,8 @@ Commands:
   check-commit            git hook: exit 2 when the commit is denied
   hook pre-write          Claude Code PreToolUse hook for Edit and Write; reads JSON on stdin
   hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
+  hook session-start|prompt|stop|session-end|stop-failure
+                          Claude Code session hooks that tell sessions about each other; read JSON on stdin
   version                 print the version
   help                    print this text
 

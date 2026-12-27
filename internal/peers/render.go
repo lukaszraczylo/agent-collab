@@ -20,11 +20,11 @@ const (
 
 var scopeRe = regexp.MustCompile(`^[A-Za-z0-9/_.-]+$`)
 
-// Render returns the context text for self, or "" when there is no other valid peer.
+// Render returns the context text for self, or "" when self has no valid label or there is no other valid peer.
 // The caller passes only live tasks.
 func Render(self Peer, others []Peer, tasks []registry.Task) string {
 	valid := slices.DeleteFunc(slices.Clone(others), func(p Peer) bool { return p.Valid() != nil })
-	if len(valid) == 0 {
+	if len(valid) == 0 || !labelRe.MatchString(self.Label) {
 		return ""
 	}
 	slices.SortFunc(valid, byLabel)

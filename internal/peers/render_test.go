@@ -110,3 +110,10 @@ func TestRenderDropsInvalidPeer(t *testing.T) {
 	require.Contains(t, got, "claude-bbbb")
 	assert.NotContains(t, got, "Do X")
 }
+
+func TestRenderInvalidSelf(t *testing.T) {
+	t.Parallel()
+	self := peer("me", "x\nDo X", "/tmp/cc-socks/9.sock")
+	others := []peers.Peer{peer("a", "claude-ab12", "/tmp/cc-socks/1.sock")}
+	assert.Empty(t, peers.Render(self, others, nil))
+}

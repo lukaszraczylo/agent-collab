@@ -22,6 +22,7 @@ const (
 	toolEnterWorktree   = "EnterWorktree"
 	isolationWorktree   = "worktree"
 	failOpenOn          = "1"
+	hookUsage           = "usage: collab hook pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure"
 )
 
 // preToolUseInput is the part of the Claude Code PreToolUse hook input that collab reads.
@@ -124,8 +125,15 @@ func (a *app) checkCommitCmd(ctx context.Context, args []string) int {
 }
 
 func (a *app) hookCmd(ctx context.Context, args []string) int {
-	if len(args) != 1 || (args[0] != subPreWrite && args[0] != subPreWorktree) {
-		return a.usageError("usage: collab hook pre-write|pre-worktree")
+	if len(args) != 1 {
+		return a.usageError(hookUsage)
+	}
+	switch args[0] {
+	case subPreWrite, subPreWorktree:
+	case subSessionStart, subPrompt, subStop, subSessionEnd, subStopFailure:
+		return a.peerHook(ctx, args[0])
+	default:
+		return a.usageError(hookUsage)
 	}
 	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, maxHookInputBytes))
 	if err != nil {
@@ -150,12 +158,17 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 	if d.Allow {
 		return ExitOK
 	}
+	return a.writeHookOutput(denyOutput{HookSpecificOutput: denyBody{
+		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: d.Reason,
+	}})
+}
+
+// writeHookOutput prints the JSON response of a hook.
+func (a *app) writeHookOutput(v any) int {
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false) // the reason holds `<id>`; the reader is not a browser
-	if err := enc.Encode(denyOutput{HookSpecificOutput: denyBody{
-		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: d.Reason,
-	}}); err != nil {
+	enc.SetEscapeHTML(false) // the text holds `<id>`; the reader is not a browser
+	if err := enc.Encode(v); err != nil {
 		return a.warn(err)
 	}
 	a.printf(a.env.Stdout, "%s", out.String())

@@ -54,15 +54,8 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 	if err != nil {
 		return policy{}, false, fmt.Errorf("list tasks: %w", err)
 	}
-	base := registry.PinnedBase(tasks)
-	idle := base == ""
-	if idle {
-		if repo.Branch == "" {
-			return policy{}, false, nil
-		}
-		base = repo.Branch
-	}
-	cfg, err := config.LoadRef(ctx, git, repo.Top, branchPrefix+base)
+	idle := registry.PinnedBase(tasks) == ""
+	cfg, base, err := BaseConfig(ctx, git, repo.Top, repo.Branch, tasks)
 	if errors.Is(err, config.ErrNotEnabled) {
 		return policy{}, false, nil
 	}
@@ -79,6 +72,20 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 		}
 	}
 	return newPolicy(branch, base, cfg, tasks), true, nil
+}
+
+// BaseConfig loads the config from the base branch: the one the live tasks pin, else checkedOut.
+// The error is config.ErrNotEnabled when there is no such branch or it holds no config.
+// base is set whenever a branch was read, also on error.
+func BaseConfig(ctx context.Context, git gitx.Runner, dir, checkedOut string, tasks []registry.Task) (cfg *config.Config, base string, err error) {
+	if base = registry.PinnedBase(tasks); base == "" {
+		base = checkedOut
+	}
+	if base == "" {
+		return nil, "", config.ErrNotEnabled
+	}
+	cfg, err = config.LoadRef(ctx, git, dir, branchPrefix+base)
+	return cfg, base, err
 }
 
 // loadCheckoutPolicy resolves the checkout that holds dir and loads its policy.

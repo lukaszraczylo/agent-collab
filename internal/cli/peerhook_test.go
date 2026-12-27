@@ -1,0 +1,270 @@
+package cli_test
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/lukaszraczylo/agent-collab/internal/cli"
+)
+
+type session struct {
+	h                  *harness
+	id, config, socket string
+}
+
+// newSession listens on a socket named after this process, so the store sees the session as running.
+func newSession(t *testing.T, h *harness, id, account string) session {
+	t.Helper()
+	// A unix socket path has a short length limit, which t.TempDir can exceed.
+	dir, err := os.MkdirTemp("/tmp", "peer")
+	require.NoError(t, err)
+	socket := filepath.Join(dir, strconv.Itoa(os.Getpid())+".sock")
+	l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socket)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, l.Close())
+		assert.NoError(t, os.RemoveAll(dir))
+	})
+	return session{h: h, id: id, config: filepath.Join(t.TempDir(), account), socket: socket}
+}
+
+func (s session) optIn() session {
+	s.h.gitIn(s.h.repo.Dir, "config", "--add", "collab.peers", s.config)
+	return s
+}
+
+// hookIn runs a peer hook for the session from dir with the given raw stdin.
+func (s session) hookIn(dir, event, stdin string) result {
+	s.h.t.Helper()
+	s.h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = s.socket
+	s.h.env["CLAUDE_CONFIG_DIR"] = s.config
+	return s.h.cli(dir, stdin, "hook", event)
+}
+
+func (s session) input(cwd, errType string) string {
+	s.h.t.Helper()
+	data, err := json.Marshal(map[string]string{"session_id": s.id, "cwd": cwd, "error": errType})
+	require.NoError(s.h.t, err)
+	return string(data)
+}
+
+func (s session) hook(event string) result {
+	s.h.t.Helper()
+	return s.h.mustOK(s.hookIn(s.h.repo.Dir, event, s.input(s.h.repo.Dir, "")))
+}
+
+func (s session) fail(errType string) {
+	s.h.t.Helper()
+	r := s.h.mustOK(s.hookIn(s.h.repo.Dir, "stop-failure", s.input(s.h.repo.Dir, errType)))
+	assert.Empty(s.h.t, r.out)
+}
+
+// context returns the additional context of a hook that printed one for the named event.
+func (s session) context(event, name string) string {
+	s.h.t.Helper()
+	r := s.hook(event)
+	var got struct {
+		HookSpecificOutput map[string]string `json:"hookSpecificOutput"`
+	}
+	require.NoError(s.h.t, json.Unmarshal([]byte(r.out), &got), "stdout: %q\nstderr: %s", r.out, r.err)
+	assert.Equal(s.h.t, name, got.HookSpecificOutput["hookEventName"])
+	return got.HookSpecificOutput["additionalContext"]
+}
+
+func (s session) start() string {
+	s.h.t.Helper()
+	return s.context("session-start", "SessionStart")
+}
+
+func (s session) prompt() string {
+	s.h.t.Helper()
+	return s.context("prompt", "UserPromptSubmit")
+}
+
+func (s session) record() string {
+	return filepath.Join(s.h.repo.Dir, ".git", "collab", "peers", s.id+".json")
+}
+
+func twoSessions(t *testing.T) (h *harness, a, b session) {
+	t.Helper()
+	h = newCollab(t)
+	a = newSession(t, h, "aaaa1111", ".claude-one").optIn()
+	b = newSession(t, h, "bbbb2222", ".claude-two").optIn()
+	return h, a, b
+}
+
+func TestPeerHookSecondSessionSeesFirst(t *testing.T) {
+	_, a, b := twoSessions(t)
+	r := a.hook("session-start")
+	assert.Empty(t, r.out, "no peers yet")
+
+	got := b.start()
+	assert.Contains(t, got, "you are claude-two-bbbb")
+	assert.Contains(t, got, "claude-one-aaaa at uds:"+a.socket)
+	assert.NotContains(t, got, b.socket)
+	assert.Empty(t, b.hook("prompt").out, "session-start already gave this context")
+}
+
+func TestPeerHookThreeAccounts(t *testing.T) {
+	h, a, b := twoSessions(t)
+	c := newSession(t, h, "cccc3333", ".claude-three").optIn()
+	a.hook("session-start")
+	b.hook("session-start")
+
+	third := c.start()
+	assert.Contains(t, third, a.socket)
+	assert.Contains(t, third, b.socket)
+
+	first := a.prompt()
+	assert.Contains(t, first, b.socket)
+	assert.Contains(t, first, c.socket)
+
+	assert.Empty(t, c.hook("session-end").out)
+	left := a.prompt()
+	assert.Contains(t, left, b.socket)
+	assert.NotContains(t, left, c.socket)
+}
+
+func TestPeerHookNotOptedIn(t *testing.T) {
+	t.Run("account not listed", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one")
+		for _, event := range []string{"session-start", "prompt", "stop", "session-end", "stop-failure"} {
+			r := a.hook(event)
+			assert.Empty(t, r.out, event)
+			assert.Empty(t, r.err, event)
+		}
+		assert.NoDirExists(t, filepath.Dir(a.record()))
+	})
+	t.Run("collab not enabled", func(t *testing.T) {
+		h := newHarness(t, "", nil)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		r := a.hook("session-start")
+		assert.Empty(t, r.out)
+		assert.Empty(t, r.err)
+		assert.NoDirExists(t, filepath.Dir(a.record()))
+	})
+	t.Run("no messaging socket", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		a.socket = ""
+		for _, event := range []string{"session-start", "prompt"} {
+			r := a.hook(event)
+			assert.Empty(t, r.out, event)
+			assert.Empty(t, r.err, event)
+		}
+		assert.NoFileExists(t, a.record())
+	})
+}
+
+func TestPeerHookPromptOnlyOnChange(t *testing.T) {
+	h, a, b := twoSessions(t)
+	a.hook("session-start")
+	b.hook("session-start")
+
+	assert.Contains(t, a.prompt(), b.socket)
+	assert.Empty(t, a.hook("prompt").out)
+
+	h.start("t1", "pkg/a")
+	assert.Contains(t, a.prompt(), "- t1 ")
+
+	h.mustOK(h.base("abandon", "t1"))
+	assert.NotContains(t, a.prompt(), "t1", "an abandoned task claims nothing")
+
+	b.hook("session-end")
+	assert.Empty(t, a.hook("prompt").out)
+	b.hook("session-start")
+	assert.Contains(t, a.prompt(), b.socket, "a peer that returns is announced again")
+}
+
+func TestPeerHookStopFailureMarks(t *testing.T) {
+	_, a, b := twoSessions(t)
+	a.hook("session-start")
+	b.hook("session-start")
+
+	for _, errType := range []string{"rate_limit", "billing_error", "authentication_failed", "account_on_hold"} {
+		a.fail(errType)
+		assert.Contains(t, b.prompt(), "(unavailable: "+errType+")")
+		assert.Empty(t, a.hook("stop").out)
+		assert.NotContains(t, b.prompt(), "unavailable")
+	}
+
+	a.fail("server_error")
+	assert.Empty(t, b.hook("prompt").out)
+
+	a.fail("rate_limit")
+	assert.NotContains(t, b.start(), "server_error")
+	assert.NotContains(t, a.start(), "unavailable")
+	assert.NotContains(t, b.start(), "unavailable", "session-start clears the mark")
+}
+
+func TestPeerHookSessionEndRemoves(t *testing.T) {
+	h, a, b := twoSessions(t)
+	a.hook("session-start")
+	b.hook("session-start")
+	require.FileExists(t, a.record())
+
+	// An entry must be able to leave after the opt-in is withdrawn.
+	h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.peers")
+	r := a.hook("session-end")
+	assert.Empty(t, r.out)
+	assert.Empty(t, r.err)
+	assert.NoFileExists(t, a.record())
+}
+
+func TestPeerHookFailsOpen(t *testing.T) {
+	events := []string{"session-start", "prompt", "stop", "session-end", "stop-failure"}
+	check := func(t *testing.T, r result, warns bool) {
+		t.Helper()
+		assert.Equal(t, cli.ExitOK, r.code)
+		assert.Empty(t, r.out)
+		if warns {
+			assert.Regexp(t, `^collab: warning: [^\n]+\n$`, r.err)
+		} else {
+			assert.Empty(t, r.err)
+		}
+	}
+
+	t.Run("non-repo dir", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		dir := t.TempDir()
+		for _, event := range events {
+			check(t, a.hookIn(dir, event, a.input(dir, "rate_limit")), false)
+		}
+	})
+	t.Run("bad JSON", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		for _, event := range events {
+			check(t, a.hookIn(h.repo.Dir, event, "{"), false)
+		}
+	})
+	t.Run("peers path is a regular file", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		dir := filepath.Dir(a.record())
+		require.NoError(t, os.MkdirAll(filepath.Dir(dir), dirMode))
+		require.NoError(t, os.WriteFile(dir, nil, fileMode))
+		for _, event := range events {
+			check(t, a.hookIn(h.repo.Dir, event, a.input(h.repo.Dir, "rate_limit")), true)
+		}
+	})
+	t.Run("corrupt own record", func(t *testing.T) {
+		h := newCollab(t)
+		a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+		require.NoError(t, os.MkdirAll(filepath.Dir(a.record()), dirMode))
+		require.NoError(t, os.WriteFile(a.record(), []byte("{"), fileMode))
+		for _, event := range []string{"prompt", "stop", "stop-failure"} {
+			check(t, a.hookIn(h.repo.Dir, event, a.input(h.repo.Dir, "rate_limit")), true)
+		}
+	})
+}

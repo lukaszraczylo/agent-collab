@@ -183,13 +183,18 @@ func commandDocs() map[string]commandDoc {
 			},
 		},
 		"hook": {
-			synopsis: "pre-write|pre-worktree",
-			about: "Claude Code PreToolUse hook. It reads the hook JSON on stdin and prints a deny response on stdout. " +
+			synopsis: "pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure",
+			about: "Claude Code hooks. Each reads the hook JSON on stdin. " +
+				"pre-write and pre-worktree are PreToolUse hooks that print a deny response on stdout. " +
 				"pre-write (Edit, Write) denies a write outside the scope. " +
 				"pre-worktree (Agent, Bash, EnterWorktree) denies a worktree made outside `collab start` in an enabled repository: " +
 				"an agent call with worktree isolation, a new EnterWorktree, and `git worktree add` without --detach. " +
-				"It changes nothing on disk and fails open on an internal error.",
-			exits: []exitText{{text: "allowed, denied with a JSON response, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
+				"The PreToolUse hooks change nothing on disk. " +
+				"The others tell the sessions of a repository about each other, for the accounts listed in `git config collab.peers`. " +
+				"session-start (SessionStart) and prompt (UserPromptSubmit) record the session and print the other sessions and their claimed paths; " +
+				"prompt prints only when that text changed. stop-failure (StopFailure) marks the session as unavailable, stop (Stop) clears the mark " +
+				"and session-end (SessionEnd) removes the record. Every hook fails open on an internal error.",
+			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},
 		"version": {
 			synopsis: "",
