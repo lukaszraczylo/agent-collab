@@ -158,7 +158,7 @@ The limit applies as follows:
 
 ## Status line
 
-`collab statusline` shows the state of the repository in the Claude Code status line, for example `collab: 1 rejected | landing fix-login gates 3m | queue 2 | 3 tasks | sessions 2 busy 1 idle`. It shows only non-zero parts. It fits the terminal width minus 4 columns and drops the last parts first. The parts are: rejected, conflicting and held tasks, the landing in progress, the queue, waiting offers, live tasks and sessions. It changes nothing. Outside a `collab` repository, it prints nothing.
+`collab statusline` shows the state of the repository in the Claude Code status line, for example `collab: 1 rejected | landing fix-login gates 3m | queue 2 | 3 tasks | sessions 2 busy 1 idle`. It shows only non-zero parts. It fits the terminal width minus 4 columns and drops the last parts first. The parts are: rejected, conflicting and held tasks, the landing in progress, unreadable tasks, the queue, waiting offers, live tasks and sessions. It changes nothing. Outside a `collab` repository, it prints nothing.
 
 To install it, run `collab statusline install`. It writes `.claude/settings.local.json` of the main checkout. With `--global`, it writes `settings.json` of `CLAUDE_CONFIG_DIR`, else `$HOME/.claude`, for all repositories. It keeps the other keys, and another status line stays unless you pass `--force`. It adds this key:
 

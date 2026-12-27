@@ -27,6 +27,8 @@ archives:
     files:
       - LICENSE
       - README.md
+      - docs/*.md
+      - docs/assets/logo.svg
 
 checksum:
   name_template: "agent-collab-checksums.txt"

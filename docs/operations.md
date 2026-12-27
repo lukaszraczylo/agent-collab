@@ -260,12 +260,16 @@ To opt out, set `DO_NOT_TRACK=1`, `OSS_TELEMETRY_DISABLED=1` or `AGENT_COLLAB_DI
 
 ## Upgrading
 
-These changes came after release v0.31.3:
+Release v0.31.3 does not have these features. They are new after it:
 
-- `collab` sets no default limit on spawned sessions or offers. To set a limit, use the [`handoff`](reference.md#configuration-keys) key.
-- [Extra gates](running.md#gates) are new. A task that requests one has record format version 2, which an older binary refuses.
-- The [account list](setup.md#limit-the-accounts-that-can-take-work) now applies to handoff, spawn and the session list.
-- `collab statusline install` is new.
+- [Session peers](sessions.md#session-peers)
+- [Session handoff](sessions.md#session-handoff)
+- [Session spawn](sessions.md#session-spawn)
+- The [account list](setup.md#limit-the-accounts-that-can-take-work) for handoff, spawn and the session list
+- [`collab statusline`](setup.md#status-line) and `collab statusline install`
+- [Extra gates](running.md#gates)
+
+A task that requests an extra gate has record format version 2, which an older binary refuses.
 
 ### Upgrading to 0.20
 

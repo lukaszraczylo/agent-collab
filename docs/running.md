@@ -24,7 +24,7 @@ This page follows a task from `start` to the base branch. The [command table](re
    collab verify
    ```
 
-5. Queue the task. The worktree must be clean.
+5. Queue the task. `submit` needs a clean worktree with the task branch checked out. The queue order follows the order of `submit`.
 
    ```sh
    collab submit
@@ -276,7 +276,7 @@ A task needs an extra gate in two cases:
 collab: unknown extra gate "nope": .collab.yaml defines bench
 ```
 
-`verify`, `land` and `require_green` run the `gates` first, then the extra gates in name order. The extra gate names and commands come from the base branch. If a task names a gate that the base config no longer defines, `land` rejects the task. A name starts with a letter or a digit and holds only letters, digits, `_`, `.` and `-`.
+`verify` and `land` run the `gates` first, then the extra gates in name order. `require_green` runs no gate. It makes `submit` look for a green record of the same gate list. The extra gate names and commands come from the base branch. If a task names a gate that the base config no longer defines, `land` rejects the task. A name starts with a letter or a digit and holds only letters, digits, `_`, `.` and `-`.
 
 `collab status` shows only the requested names, as `<id>: extra gates <names>`. It does not show the names that `gate_paths` adds.
 
