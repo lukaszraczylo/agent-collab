@@ -167,7 +167,7 @@ The session name comes from the configuration directory and the start of the ses
 
 ### Opt in
 
-Do these two steps for each account. Before that, commit `.collab.yaml` on the base branch.
+Do these two steps once per clone for each account. Before that, commit `.collab.yaml` on the base branch.
 
 1. Add the five session hooks from [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) to the settings of the account.
 2. In the clone, add the configuration directory of the account to `collab.peers`:
@@ -192,6 +192,8 @@ The [`PreToolUse` install locations](#install) also apply to the session hooks. 
 | `SessionEnd` | `collab hook session-end` | Removes the record. |
 
 `session-start` and `prompt` record only a session that has a messaging socket, in `CLAUDE_CODE_MESSAGING_SOCKET`.
+
+A session that is already open learns of a new session only at its next prompt.
 
 The session hooks always exit 0. On an error, such as a `.collab.yaml` that does not parse, they print a warning.
 
