@@ -349,3 +349,17 @@ func TestPeerEligible(t *testing.T) {
 		})
 	}
 }
+
+// kill(2) refuses a signal to the process of another user with EPERM, which proves that it runs.
+func TestLiveKeepsProcessOfAnotherUser(t *testing.T) {
+	t.Parallel()
+	socket := sockPath(t, 1)
+	listen(t, socket)
+	store := peers.NewStore(t.TempDir())
+	require.NoError(t, store.Put(peer("a", "claude-ab12", socket)))
+
+	live, err := store.Live()
+
+	require.NoError(t, err)
+	assert.Len(t, live, 1)
+}

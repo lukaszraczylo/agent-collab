@@ -93,7 +93,11 @@ func NewStore(commonDir string) *Store {
 func socketAlive(p Peer) bool {
 	pid, err := strconv.Atoi(strings.TrimSuffix(filepath.Base(p.Socket), socketSuffix))
 	// kill(2) treats zero and negative ids as process groups.
-	if err != nil || pid <= 0 || syscall.Kill(pid, 0) != nil {
+	if err != nil || pid <= 0 {
+		return false
+	}
+	// EPERM means that the process of another user runs.
+	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
 		return false
 	}
 	info, err := os.Stat(p.Socket)
