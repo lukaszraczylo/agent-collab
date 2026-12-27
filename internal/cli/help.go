@@ -228,7 +228,9 @@ func commandDocs() map[string]commandDoc {
 				"The calling and the new account must be listed in `git config collab.spawn`, `collab.peers` and `collab.handoff`. " +
 				"The new session gets these flags of the calling one: --dangerously-skip-permissions, --allow-dangerously-skip-permissions, " +
 				"--permission-mode, --model, --effort, --settings and --add-dir. " +
-				"A spawned session cannot spawn or hand off, and a clone holds at most 2 of them. " +
+				"It refuses a caller that restricts its session, for example with --disallowedTools or --safe-mode, " +
+				"and a command that does not run under the claude process of its session. " +
+				"A spawned session cannot spawn or hand off. A clone holds at most 2 of them and starts at most 6 in an hour. " +
 				"It needs a recorded session and never answers a prompt of the new one.",
 			exits: []exitText{exitOKText, {text: "error, for example no Rex or tmux terminal", code: ExitError}},
 		},

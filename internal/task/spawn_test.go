@@ -2,7 +2,10 @@ package task_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -193,4 +196,98 @@ func TestAbandonClosesAnUnboundOffer(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, task.OfferWithdrawn, h.offers(t)["a"].State)
+}
+
+func (h *handoffFixture) reserve(self peers.Peer) (task.Spawn, error) {
+	return task.ReserveSpawn(context.Background(), h.Deps, self, workAccount)
+}
+
+func TestSpawnHourlyCap(t *testing.T) {
+	h := newHandoffFixture(t)
+	h.running()
+	sender := h.peer(1, 0)
+	_, _, err := h.spawn(sender, "a")
+	require.NoError(t, err)
+	for i := range 5 {
+		h.now = h.now.Add(6 * time.Minute)
+		s, err := h.reserve(sender)
+		require.NoError(t, err, i)
+		require.NoError(t, task.CancelSpawn(context.Background(), h.Deps, s.Token))
+	}
+
+	h.now = h.now.Add(6 * time.Minute)
+	_, err = h.reserve(h.peer(2, 0))
+	require.ErrorIs(t, err, task.ErrRateLimited, "the cap is per clone and counts cancelled spawns")
+	_, _, err = h.spawn(h.peer(2, 0), "b")
+	require.ErrorIs(t, err, task.ErrRateLimited)
+	assert.False(t, exists(h.offerPath("b")))
+
+	h.now = h.now.Add(time.Hour)
+	_, err = h.reserve(sender)
+	require.NoError(t, err)
+}
+
+func TestSpawnLateBindPastTheLimit(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender := h.peer(1, 0)
+	var spawns []task.Spawn
+	for range 2 {
+		s, err := h.reserve(sender)
+		require.NoError(t, err)
+		spawns = append(spawns, s)
+	}
+	h.now = h.now.Add(6 * time.Minute)
+	for range 2 {
+		s, err := h.reserve(sender)
+		require.NoError(t, err)
+		spawns = append(spawns, s)
+	}
+	var sockets []string
+	for i, s := range spawns[:3] {
+		child := h.child(i + 2)
+		sockets = append(sockets, child.Socket)
+		h.running(sockets...)
+		assert.True(t, h.bind(t, s.Token, child), "a late session past the limit is still marked")
+	}
+
+	_, err := h.reserve(sender)
+
+	require.ErrorIs(t, err, task.ErrSpawnLimit)
+}
+
+func TestSpawnedProcess(t *testing.T) {
+	h := newHandoffFixture(t)
+	child := h.child(2)
+	s, err := h.reserve(h.peer(1, 0))
+	require.NoError(t, err)
+	h.running(child.Socket)
+	require.True(t, h.bind(t, s.Token, child))
+
+	got, err := task.SpawnedProcess(h.Deps, []int{77, 2})
+	require.NoError(t, err)
+	assert.True(t, got)
+	got, err = task.SpawnedProcess(h.Deps, []int{77})
+	require.NoError(t, err)
+	assert.False(t, got)
+}
+
+func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender := h.peer(1, 0)
+	dir := filepath.Join(h.Common, "collab", "spawns")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, strings.Repeat("a", 32)+".json")
+	require.NoError(t, os.WriteFile(path, []byte("{"), 0o600))
+	require.NoError(t, os.Chtimes(path, h.now, h.now))
+
+	_, err := h.reserve(sender)
+	require.NoError(t, err, "one of two places is free")
+	_, err = h.reserve(sender)
+	require.ErrorIs(t, err, task.ErrSpawnLimit)
+	assert.FileExists(t, path)
+
+	h.now = h.now.Add(25 * time.Hour)
+	_, err = h.reserve(sender)
+	require.NoError(t, err)
+	assert.NoFileExists(t, path)
 }

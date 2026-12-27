@@ -1,0 +1,96 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
+	"github.com/lukaszraczylo/agent-collab/internal/spawn"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
+)
+
+const (
+	// maxLineage bounds the walk up the process tree.
+	maxLineage     = 64
+	claudeName     = "claude"
+	claudeVersions = "/claude/versions/"
+	nodeName       = "node"
+)
+
+var errNotCaller = errors.New("this command does not run under the claude process of its session")
+
+// caller is the claude process that a command runs under. It is read while the command is
+// still a descendant of that process, so a detached launch can take it along.
+type caller struct {
+	args []string
+}
+
+// verifyCaller walks up from this process to the one that names the socket of self, because a
+// session can set the socket variable to that of a peer. It marks self as spawned when collab
+// started that process or one above it.
+func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Peer) (caller, error) {
+	want, ok := peers.PID(self.Socket)
+	if !ok {
+		return caller{}, fmt.Errorf("%w: the socket %q names no process", errNotCaller, self.Socket)
+	}
+	var (
+		found   caller
+		lineage []int
+	)
+	for pid, depth := a.env.PID, 0; pid > 1 && depth < maxLineage; depth++ {
+		parent, args, err := a.process(ctx, pid)
+		if err != nil {
+			// The processes above the claude one can belong to another user.
+			if found.args != nil {
+				break
+			}
+			return caller{}, fmt.Errorf("%w: %w", errNotCaller, err)
+		}
+		if pid == want && depth > 0 && isClaude(args) {
+			found.args = args
+		}
+		lineage = append(lineage, pid)
+		pid = parent
+	}
+	if found.args == nil {
+		return caller{}, fmt.Errorf("%w: process %d is not a claude above this command", errNotCaller, want)
+	}
+	spawned, err := task.SpawnedProcess(a.taskDeps(commonDir), lineage)
+	if err != nil {
+		return caller{}, err
+	}
+	// The variable and the record cover a session that the process tree no longer shows.
+	self.Spawned = self.Spawned || spawned || a.env.Getenv(spawn.SpawnEnv) != ""
+	return found, nil
+}
+
+// process returns the parent and the argv of pid, split at spaces.
+func (a *app) process(ctx context.Context, pid int) (parent int, args []string, err error) {
+	out, err := a.env.Exec.Output(ctx, "ps", "-ww", "-o", "ppid=,args=", "-p", strconv.Itoa(pid))
+	if err != nil {
+		return 0, nil, err
+	}
+	fields := strings.Fields(out)
+	if len(fields) < 2 {
+		return 0, nil, fmt.Errorf("ps shows no process %d", pid)
+	}
+	if parent, err = strconv.Atoi(fields[0]); err != nil {
+		return 0, nil, fmt.Errorf("read the parent of process %d: %w", pid, err)
+	}
+	return parent, fields[1:], nil
+}
+
+// isClaude reports whether args is the command line of Claude Code.
+func isClaude(args []string) bool {
+	switch name := filepath.Base(args[0]); {
+	case name == claudeName, strings.Contains(args[0], claudeVersions):
+		return true
+	case name == nodeName && len(args) > 1:
+		return strings.Contains(args[1], claudeName)
+	}
+	return false
+}

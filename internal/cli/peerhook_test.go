@@ -27,10 +27,16 @@ type session struct {
 // newSession listens on a socket named after this process, so the store sees the session as running.
 func newSession(t *testing.T, h *harness, id, account string) session {
 	t.Helper()
+	return newSessionAt(t, h, id, account, os.Getpid())
+}
+
+// newSessionAt names the socket after pid, which must run.
+func newSessionAt(t *testing.T, h *harness, id, account string, pid int) session {
+	t.Helper()
 	// A unix socket path has a short length limit, which t.TempDir can exceed.
 	dir, err := os.MkdirTemp("/tmp", "peer")
 	require.NoError(t, err)
-	socket := filepath.Join(dir, strconv.Itoa(os.Getpid())+".sock")
+	socket := filepath.Join(dir, strconv.Itoa(pid)+".sock")
 	l, err := (&net.ListenConfig{}).Listen(context.Background(), "unix", socket)
 	require.NoError(t, err)
 	t.Cleanup(func() {

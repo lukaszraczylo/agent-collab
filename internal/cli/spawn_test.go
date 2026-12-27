@@ -1,7 +1,9 @@
 package cli_test
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,19 +20,39 @@ import (
 
 const rexBlock = "block:1"
 
-// fakeExec answers ps and records the pane commands; it starts nothing.
+// collabPID stands for the collab process of a test.
+const collabPID = 1 << 30
+
+// fakeExec answers ps and records the pane commands; it starts nothing. Unless procs says
+// otherwise, collab runs directly under the claude process that names the socket in env.
 type fakeExec struct {
 	err      error
-	ps       string
+	env      map[string]string
+	procs    map[int]string // pid to "ppid args"
+	ps       string         // argv of the claude process
 	launches [][]string
 }
 
 func (f *fakeExec) Output(_ context.Context, name string, args ...string) (string, error) {
-	if name == "ps" {
-		return f.ps + "\n", nil
+	if name != "ps" {
+		f.launches = append(f.launches, append([]string{name}, args...))
+		return "", f.err
 	}
-	f.launches = append(f.launches, append([]string{name}, args...))
-	return "", f.err
+	pid, err := strconv.Atoi(args[len(args)-1])
+	if err != nil {
+		return "", err
+	}
+	if line, ok := f.procs[pid]; ok {
+		return line + "\n", nil
+	}
+	socket := strings.TrimSuffix(filepath.Base(f.env["CLAUDE_CODE_MESSAGING_SOCKET"]), ".sock")
+	switch {
+	case pid == collabPID:
+		return socket + " collab\n", nil
+	case strconv.Itoa(pid) == socket:
+		return "    1 " + cmp.Or(f.ps, "claude") + "\n", nil
+	}
+	return "", errors.New("no such process")
 }
 
 func (s session) spawnOptIn() session {
@@ -43,8 +65,9 @@ func spawnSetup(t *testing.T) (h *harness, f *fakeExec, a, b session) {
 	t.Helper()
 	h, a, b = twoSessions(t)
 	a.handoff().spawnOptIn().hook("session-start")
-	b.handoff().spawnOptIn()
-	f = &fakeExec{ps: "/x/claude --dangerously-skip-permissions --model opus"}
+	// Another live pid, so the spawned session is another process than its sender.
+	b = newSessionAt(t, h, b.id, ".claude-two", os.Getppid()).optIn().handoff().spawnOptIn()
+	f = &fakeExec{env: h.env, ps: "/x/claude --dangerously-skip-permissions --model opus"}
 	h.exec = f
 	h.env["REX_BLOCK"] = rexBlock
 	return h, f, a, b
@@ -153,7 +176,7 @@ func TestHandoffSpawnRefusals(t *testing.T) {
 func TestHandoffWithoutSpawnOptInKeepsItsAnswer(t *testing.T) {
 	h, a, _ := twoSessions(t)
 	a.handoff().hook("session-start")
-	f := &fakeExec{}
+	f := &fakeExec{env: h.env}
 	h.exec = f
 	h.env["TMUX"] = "x"
 
@@ -196,25 +219,68 @@ func TestSpawnCommand(t *testing.T) {
 	assert.Equal(t, cli.ExitError, r.code)
 }
 
-func TestSpawnReadsTheFlagsOfTheCaller(t *testing.T) {
-	h, _, a, b := spawnSetup(t)
-	var pids []string
-	h.exec = execFunc(func(name string, args []string) {
-		if name == "ps" {
-			pids = append(pids, args[len(args)-1])
-		}
-	})
+func TestSpawnAndHandoffNeedTheCallersClaudeProcess(t *testing.T) {
+	socketPID := os.Getpid()
+	for name, procs := range map[string]map[int]string{
+		"socket of another session": {collabPID: "4000 zsh", 4000: "1 claude --dangerously-skip-permissions"},
+		"ancestor is not claude":    {socketPID: "1 /bin/zsh -c claude"},
+		"collab is the socket pid":  {collabPID: "1 collab"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, f, a, b := spawnSetup(t)
+			f.procs = procs
+			b.hook("session-start")
+			h.wait()
 
-	h.mustOK(a.run("", "spawn", b.config))
-
-	assert.Equal(t, []string{strconv.Itoa(os.Getpid())}, pids, "the pid that names the socket")
+			for _, args := range [][]string{
+				{"spawn", b.config},
+				{"handoff", "one", "--scope", "pkg/one", "--brief", "-"},
+			} {
+				r := a.run(secretBrief, args...)
+				assert.Equal(t, cli.ExitError, r.code, args)
+				assert.Contains(t, r.err, "claude process", args)
+			}
+			assert.Empty(t, f.launches)
+			assert.NoFileExists(t, h.offerFile("one"))
+		})
+	}
 }
 
-type execFunc func(name string, args []string)
+func TestSpawnAcceptsTheClaudeProcessUnderShells(t *testing.T) {
+	for _, argv := range []string{
+		"claude", "/x/.local/share/claude/versions/2.1.0 --model opus", "node /x/claude/cli.js",
+	} {
+		h, f, a, b := spawnSetup(t)
+		shell := collabPID + 1
+		f.procs = map[int]string{
+			collabPID:   strconv.Itoa(shell) + " collab",
+			shell:       strconv.Itoa(os.Getpid()) + " /bin/zsh -c x",
+			os.Getpid(): "1 " + argv,
+		}
 
-func (f execFunc) Output(_ context.Context, name string, args ...string) (string, error) {
-	f(name, args)
-	return "claude", nil
+		h.mustOK(a.run("", "spawn", b.config))
+
+		assert.Len(t, f.launches, 1, argv)
+	}
+}
+
+func TestSpawnedMarkFollowsTheProcess(t *testing.T) {
+	h, f, a, b := spawnSetup(t)
+	h.mustOK(a.offer("one"))
+	b.startSpawned(f.launches[0])
+	p := b.peer()
+	p.Spawned = false
+	data, err := json.Marshal(p)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(b.record(), data, fileMode))
+
+	r := b.run("", "spawn", a.config)
+	assert.Contains(t, r.err, "collab started this session", "the record lost its mark")
+
+	f.procs = map[int]string{os.Getpid(): strconv.Itoa(os.Getppid()) + " claude", os.Getppid(): "1 claude"}
+	r = a.run("", "spawn", b.config)
+	assert.Contains(t, r.err, "collab started this session", "a claude started inside a spawned one")
+	assert.Len(t, f.launches, 1)
 }
 
 func TestPeerHookRecordsWithoutAnAbsoluteAccount(t *testing.T) {

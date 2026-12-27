@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -53,6 +54,8 @@ type Env struct {
 	Ping func(version string)
 	// Dir is the working directory.
 	Dir string
+	// PID is this process, where the walk to the calling session starts; 0 means os.Getpid.
+	PID int
 }
 
 type app struct {
@@ -113,6 +116,9 @@ func (e Env) withDefaults() Env {
 	}
 	if e.Exec == nil {
 		e.Exec = spawn.Exec{}
+	}
+	if e.PID == 0 {
+		e.PID = os.Getpid()
 	}
 	return e
 }

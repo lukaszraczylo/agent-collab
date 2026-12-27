@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,9 @@ const (
 	maxSpawnSize  = 4 << 10
 	spawnTokenLen = 16
 	maxSpawned    = 2
+	// spawnRate bounds the sessions of a clone that are started in spawnRateSpan.
+	spawnRate     = 6
+	spawnRateSpan = time.Hour
 	// spawnKept is how long an unbound record can still mark a late session as spawned.
 	spawnKept = 24 * time.Hour
 	// spawnLabel names the owner of a task until its new session records itself.
@@ -116,6 +120,10 @@ func HandoffSpawn(ctx context.Context, d Deps, dir string, in HandoffInput, self
 		if err := d.publish(offer, out.Scope); err != nil {
 			return errors.Join(err, d.removeSpawn(rec.Token))
 		}
+		if err := d.journalSpawn(in.ID); err != nil {
+			_, cerr := d.closeOffer(offer, OfferLost)
+			return errors.Join(err, cerr, d.removeSpawn(rec.Token))
+		}
 		spawn = Spawn{Token: rec.Token, Account: account}
 		return nil
 	})
@@ -139,8 +147,11 @@ func ReserveSpawn(ctx context.Context, d Deps, self peers.Peer, account string) 
 		if err != nil {
 			return err
 		}
+		if err := d.journalSpawn(""); err != nil {
+			return errors.Join(err, d.removeSpawn(rec.Token))
+		}
 		spawn = Spawn{Token: rec.Token, Account: account}
-		return d.journal(EventSpawned, "", nil)
+		return nil
 	})
 	if err != nil {
 		return Spawn{}, err
@@ -234,9 +245,106 @@ func CancelSpawn(ctx context.Context, d Deps, token string) error {
 	})
 }
 
-// checkSpawnLimit counts the spawned sessions that run or can still start, drops the records
-// that are over, and returns the accounts of those not yet bound.
+// SpawnedProcess reports whether one of pids is a session that collab started.
+func SpawnedProcess(d Deps, pids []int) (bool, error) {
+	tokens, err := d.spawnTokens()
+	if err != nil {
+		return false, err
+	}
+	for _, token := range tokens {
+		// A record that cannot be read names no process; it still counts against the limit.
+		rec, err := d.readSpawn(token)
+		if err != nil || rec.Session == "" {
+			continue
+		}
+		if pid, ok := peers.PID(rec.Socket); ok && slices.Contains(pids, pid) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkSpawnLimit applies the hourly cap, counts the spawned sessions that run or can still
+// start, drops the records that are over, and returns the accounts of those not yet bound.
 func (d Deps) checkSpawnLimit() (pending []string, err error) {
+	if err := d.checkSpawnRate(); err != nil {
+		return nil, err
+	}
+	tokens, err := d.spawnTokens()
+	if err != nil {
+		return nil, err
+	}
+	running := d.Running
+	if running == nil {
+		running = peers.Running
+	}
+	live := 0
+	for _, token := range tokens {
+		rec, err := d.readSpawn(token)
+		var over, counts bool
+		switch {
+		case err != nil:
+			// It can stand for a running session, so only its age ends it.
+			age, serr := d.spawnFileAge(token)
+			if serr != nil {
+				return nil, errors.Join(err, serr)
+			}
+			over = age > spawnKept
+			counts = !over
+		case rec.Session != "":
+			counts = running(rec.Socket)
+			over = !counts
+		default:
+			age := d.now().Sub(rec.CreatedAt)
+			over = age > spawnKept
+			if counts = age <= acceptWindow; counts {
+				pending = append(pending, rec.Account)
+			}
+		}
+		if counts {
+			live++
+		}
+		if over {
+			if err := d.removeSpawn(token); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if live >= maxSpawned {
+		return nil, fmt.Errorf("%w: %d spawned sessions", ErrSpawnLimit, live)
+	}
+	return pending, nil
+}
+
+// checkSpawnRate counts in the journal, which keeps the spawns that already ended.
+func (d Deps) checkSpawnRate() error {
+	entries, err := d.Reg.Entries()
+	if err != nil {
+		return fmt.Errorf("read journal: %w", err)
+	}
+	since := d.now().Add(-spawnRateSpan)
+	n := 0
+	for _, e := range entries {
+		if e.Event == EventSpawned && e.Time.After(since) {
+			n++
+		}
+	}
+	if n >= spawnRate {
+		return fmt.Errorf("%w: %d spawns in the last %s", ErrRateLimited, n, spawnRateSpan)
+	}
+	return nil
+}
+
+// journalSpawn stamps the entry with d.now, the clock that the spawn cap reads.
+func (d Deps) journalSpawn(id string) error {
+	if err := d.Reg.Journal(registry.Entry{Time: d.now(), Event: EventSpawned, Task: id}); err != nil {
+		return fmt.Errorf("journal %s: %w", EventSpawned, err)
+	}
+	return nil
+}
+
+// spawnTokens lists the spawn records.
+func (d Deps) spawnTokens() ([]string, error) {
 	dir, err := d.spawnsPath()
 	if err != nil {
 		return nil, err
@@ -245,41 +353,26 @@ func (d Deps) checkSpawnLimit() (pending []string, err error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("list %s: %w", dir, err)
 	}
-	running := d.Running
-	if running == nil {
-		running = peers.Running
-	}
-	live := 0
+	var tokens []string
 	for _, e := range entries {
-		token, ok := strings.CutSuffix(e.Name(), offerSuffix)
-		if !ok || !spawnTokenRe.MatchString(token) {
-			continue
-		}
-		rec, err := d.readSpawn(token)
-		if err != nil {
-			return nil, err
-		}
-		age := d.now().Sub(rec.CreatedAt)
-		over := age > spawnKept
-		if rec.Session != "" {
-			over = !running(rec.Socket)
-		}
-		switch {
-		case over:
-			if err := d.removeSpawn(token); err != nil {
-				return nil, err
-			}
-		case rec.Session != "":
-			live++
-		case age <= acceptWindow:
-			live++
-			pending = append(pending, rec.Account)
+		if token, ok := strings.CutSuffix(e.Name(), offerSuffix); ok && spawnTokenRe.MatchString(token) {
+			tokens = append(tokens, token)
 		}
 	}
-	if live >= maxSpawned {
-		return nil, fmt.Errorf("%w: %d spawned sessions", ErrSpawnLimit, live)
+	return tokens, nil
+}
+
+// spawnFileAge is the age of a record whose content does not give one.
+func (d Deps) spawnFileAge(token string) (time.Duration, error) {
+	dir, err := d.spawnsPath()
+	if err != nil {
+		return 0, err
 	}
-	return pending, nil
+	info, err := os.Lstat(filepath.Join(dir, token+offerSuffix))
+	if err != nil {
+		return 0, fmt.Errorf("read spawn: %w", err)
+	}
+	return d.now().Sub(info.ModTime()), nil
 }
 
 func (d Deps) newSpawn(account, id string) (spawnRecord, error) {

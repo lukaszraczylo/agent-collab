@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/peers"
@@ -36,8 +34,8 @@ type spawner struct {
 }
 
 // newSpawner checks everything a spawn needs, so that a refusal leaves no task behind.
-// self is the session whose process supplies the flags.
-func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer) (spawner, error) {
+// from is the verified process that supplies the flags.
+func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer, from caller) (spawner, error) {
 	if self.Spawned {
 		return spawner{}, task.ErrSpawned
 	}
@@ -56,15 +54,7 @@ func (a *app) newSpawner(ctx context.Context, repo gitx.Repo, self peers.Peer) (
 	if s.launcher, err = spawn.Terminal(a.env.Getenv, a.env.Exec); err != nil {
 		return spawner{}, err
 	}
-	pid, ok := peers.PID(self.Socket)
-	if !ok {
-		return spawner{}, fmt.Errorf("%w: the socket %q names no process", spawn.ErrArgv, self.Socket)
-	}
-	args, err := a.env.Exec.Output(ctx, "ps", "-ww", "-o", "args=", "-p", strconv.Itoa(pid))
-	if err != nil {
-		return spawner{}, fmt.Errorf("%w: %w", spawn.ErrArgv, err)
-	}
-	s.flags, err = spawn.Flags(strings.Fields(args))
+	s.flags, err = spawn.Flags(from.args)
 	return s, err
 }
 
@@ -84,14 +74,14 @@ func (s spawner) open(ctx context.Context, deps task.Deps, sp task.Spawn, prompt
 
 // spawnOffer offers the task to a new session, because noPeer says that no session is idle.
 func (a *app) spawnOffer(ctx context.Context, deps task.Deps, in task.HandoffInput, self peers.Peer, live []peers.Peer,
-	noPeer error,
+	from caller, noPeer error,
 ) int {
 	const fallback = "do the work yourself in this session"
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
 		return a.fail(fmt.Errorf("locate repository: %w", err))
 	}
-	s, err := a.newSpawner(ctx, repo, self)
+	s, err := a.newSpawner(ctx, repo, self, from)
 	switch {
 	case errors.Is(err, errNoSpawnOptIn):
 		return a.fail(fmt.Errorf("%w; %s", noPeer, fallback))
@@ -141,8 +131,11 @@ func (a *app) spawnSession(ctx context.Context, account string) error {
 	if err != nil {
 		return err
 	}
-	self.Spawned = self.Spawned || a.env.Getenv(spawn.SpawnEnv) != ""
-	s, err := a.newSpawner(ctx, repo, self)
+	from, err := a.verifyCaller(ctx, repo.CommonDir, &self)
+	if err != nil {
+		return err
+	}
+	s, err := a.newSpawner(ctx, repo, self, from)
 	if err != nil {
 		return err
 	}

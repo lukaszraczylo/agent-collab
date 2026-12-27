@@ -89,9 +89,10 @@ func newHarness(t *testing.T, cfg string, files map[string]string) *harness {
 		installHook(t, repo)
 	}
 	env := append(slices.Clone(repo.Env), "GIT_EDITOR=true")
+	vars := map[string]string{"USER": testUser}
 	return &harness{
 		t: t, repo: repo, git: gitx.Exec{Env: env}, sh: cmdx.Sh{Env: repo.Env},
-		clock: &stepClock{}, env: map[string]string{"USER": testUser}, exec: &fakeExec{},
+		clock: &stepClock{}, env: vars, exec: &fakeExec{env: vars},
 	}
 }
 
@@ -124,7 +125,7 @@ func (h *harness) run(ctx context.Context, dir, stdin string, args ...string) re
 	var out, errb bytes.Buffer
 	code := cli.Run(ctx, cli.Env{
 		Git: h.git, Sh: h.sh, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb,
-		Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now, Exec: h.exec,
+		Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now, Exec: h.exec, PID: collabPID,
 	}, args)
 	return result{code: code, out: out.String(), err: errb.String()}
 }
