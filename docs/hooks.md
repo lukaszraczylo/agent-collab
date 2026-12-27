@@ -241,11 +241,12 @@ Do these steps for each account that sends or receives a task. `collab handoff` 
 
 | Command | Who runs it | Effect |
 |---|---|---|
-| `collab handoff <id> --scope <prefix> --brief <file\|->` | Sender | Claims the scope, creates the task for one peer and prints the peer address and the message to send. |
+| `collab handoff <id> --scope <prefix> [--brief <file\|->]` | Sender | Claims the scope, creates the task for one peer and prints the peer address and the message to send. |
+| `collab handoff <id> [--brief <file\|->]` | Sender | [Carries on](#carry-on-a-task) a task that the sender holds. |
 | `collab handoff accept <id>` | Receiver | Prints a warning about the brief, the brief, the worktree and the address of the sender. |
-| `collab handoff decline <id>` | Receiver | Releases the task and keeps its worktree. |
+| `collab handoff decline <id>` | Receiver | Releases the task, or returns a carried task to the sender. It keeps the worktree. |
 
-The brief holds 1 to 8000 bytes of UTF-8. `--scope` can occur more than one time. Each command finds the calling session by `CLAUDE_CODE_MESSAGING_SOCKET`, so it works only inside a recorded session.
+`--brief` is optional. A brief that you give holds 1 to 8000 bytes of UTF-8. Without a brief, the offer tells the receiver to ask the sender with `SendMessage`, and to read `git status` and `git log <base>..HEAD`. `--scope` can occur more than one time. Each command finds the calling session by `CLAUDE_CODE_MESSAGING_SOCKET`, so it works only inside a recorded session.
 
 The sender must start its own task before it edits files. The guard hooks deny edits in the base checkout while a task is live.
 
@@ -259,6 +260,18 @@ These limits apply to the sender:
 
 - A session makes a maximum of 6 offers in one hour.
 - A session with an open offer for itself cannot send an offer. An accepted offer stays open until the task lands or `collab` releases it.
+
+### Carry on a task
+
+`collab handoff <id>` without `--scope` offers a task that your session holds. The task must be active. For a queued task, run `collab unsubmit <id>` first.
+
+The task keeps its worktree, its branch, its commits and its uncommitted files. The receiver becomes the owner, and `collab hook pre-write` denies your edits in that worktree. `accept` tells the receiver to run `git status` and `git log <base>..HEAD` first.
+
+A session that received a task cannot offer it again.
+
+If the offer closes as `declined`, `expired` or `lost`, the task goes back to you and stays active. You can edit it again, and the receiver cannot.
+
+An older `collab` binary on the same clone does not know this form. It can abandon a carried task, but it does not remove files. Update each binary that uses the clone.
 
 ### Session states
 
@@ -292,7 +305,7 @@ The text never holds the brief. Only `collab handoff accept` prints it.
 
 ### What releases a task
 
-A release sets the task to `abandoned`. It never removes the worktree, the branch or a commit.
+A release sets the task to `abandoned`. A [carried task](#carry-on-a-task) goes back to its sender instead. A release never removes the worktree, the branch or a commit.
 
 | Offer state | Cause |
 |---|---|
@@ -394,7 +407,7 @@ The stop failures `rate_limit`, `billing_error`, `authentication_failed` and `ac
 
 The tasks that move are the offers that the session accepted and the tasks that it owns. A task from `collab start` without `--owner` and without `$COLLAB_OWNER` is owned by its session.
 
-`collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`.
+`collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`. A carried task still goes back to its sender if the new session does not take it. A takeover counts the carry as one of the two moves of the task.
 
 The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
 

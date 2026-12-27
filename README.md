@@ -253,9 +253,10 @@ Then run `collab land` from the base checkout.
 | `collab peers` | List the sessions and their states. |
 | `collab peers away` | Stop new offers to this session. |
 | `collab peers back` | Permit offers to this session again. |
-| `collab handoff <id> --scope <prefix> --brief <file\|->` | Offer a new task to an idle session. |
+| `collab handoff <id> --scope <prefix> [--brief <file\|->]` | Offer a new task to an idle session. |
+| `collab handoff <id> [--brief <file\|->]` | Offer a task that you hold, so that the other session carries it on. |
 | `collab handoff accept <id>` | Take an offer. |
-| `collab handoff decline <id>` | Refuse an offer and release the task. |
+| `collab handoff decline <id>` | Refuse an offer. A new task is released, and a carried task goes back to its sender. |
 
 If you run `collab abandon` on a handed-off task, send the printed stop message to the receiver.
 
@@ -727,7 +728,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
 | `peers [away\|back]` | List the sessions of the repository and their states. `away` and `back` stop and allow handoffs to the calling session. See [Session states](docs/hooks.md#session-states). |
-| `handoff <id> --scope <prefix> --brief <file\|->` | Create a task and offer it to an idle session. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](docs/hooks.md#session-handoff). |
+| `handoff <id> [--scope <prefix>] [--brief <file\|->]` | Create a task and offer it to an idle session. Without `--scope`, offer a task that you hold. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](docs/hooks.md#session-handoff). |
 | `spawn <config dir>` | Open a session of another account in a new pane. See [Session spawn](docs/hooks.md#session-spawn). |
 | `retire --session <id>` | End a finished spawned session. The stop hook starts it. |
 | `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |

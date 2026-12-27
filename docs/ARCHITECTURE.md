@@ -96,6 +96,8 @@ The Lean model `lean4/Collab/Landing.lean` covers these windows. Its theorem `Co
 
 An offer reserves a task for one session. The task is a normal task whose owner is the label of the receiver. The offer is a second file, `offers/<task id>.json`, with the states `offered`, `accepted`, `declined`, `expired`, `lost`, `withdrawn` and `done`.
 
+A carried offer has a task that the sender already held (`internal/task/carry.go`). Its `previous` field holds the owner before the offer. When the offer closes as `declined`, `expired` or `lost`, `collab` gives the task back to that owner and does not abandon it. `collab` writes the offer before the task record. If the second write does not occur, a reap closes the offer and the task stays with the sender.
+
 All offer operations run under the registry lock (`internal/task/handoff.go`). No process watches the offers. `Reap` runs inside `collab handoff`, `collab status` and three session hooks (`internal/cli/handoffcmd.go`, `reapOffers`). `Abandon` closes an offer as `withdrawn` under the same lock. The write guard reads that state (`internal/hook/write.go`, `releasedTask`).
 
 `Reap` treats a session that is not in the live list as gone. Thus a caller that cannot read the list must not call it.
