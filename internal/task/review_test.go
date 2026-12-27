@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,52 @@ func TestSyncDoesNotMoveOtherBranches(t *testing.T) {
 	require.True(t, got.Rebased)
 
 	assert.Equal(t, before, f.RunIn(tk.Worktree, "rev-parse", "keep"))
+}
+
+// A takeover moves a task that was not carried, so the offer has no previous owner.
+func TestMovedTaskRefusesItsFormerHolder(t *testing.T) {
+	h := newHandoffFixture(t)
+	former := h.peer(1, 0)
+	tk, err := task.Start(context.Background(), h.Deps, h.Dir,
+		task.StartInput{ID: "a", Owner: former.Label, Socket: former.Socket, Scope: []string{"a/"}})
+	require.NoError(t, err)
+	h.commitIn(t, tk.Worktree, "work", map[string]string{"a/x.txt": "x\n"})
+	_, _, err = task.MoveTask(context.Background(), h.Deps, "a", former,
+		func(registry.Task) string { return "take over" },
+		func(string, []string) (string, bool) { return "/acc", true })
+	require.NoError(t, err)
+
+	_, err = task.Submit(context.Background(), as(h.Deps, former), h.Dir, task.SubmitInput{ID: "a"})
+	require.ErrorIs(t, err, task.ErrState)
+	_, err = task.Sync(context.Background(), as(h.Deps, former), h.Dir, "a")
+	require.ErrorIs(t, err, task.ErrState)
+	assert.ErrorContains(t, err, "moved to another session")
+}
+
+func TestCarryRefusesSyncAndRetryOfFormerHolder(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	tk, wip := h.held(t, sender, "a")
+	require.NoError(t, os.Remove(wip))
+	h.commitIn(t, tk.Worktree, "work", map[string]string{"a/x.txt": "x\n"})
+	h.Write("f.txt", "two\n")
+	h.Commit("base moves", "f.txt")
+	head := h.RunIn(tk.Worktree, "rev-parse", "HEAD")
+	_, _, err := h.carry(sender, "a", receiver)
+	require.NoError(t, err)
+
+	_, err = task.Sync(context.Background(), as(h.Deps, sender), h.Dir, "a")
+	require.ErrorIs(t, err, task.ErrState)
+	_, err = task.Retry(context.Background(), as(h.Deps, sender), h.Dir, task.RetryInput{
+		ID:     "a",
+		Verify: func(context.Context, string) (bool, error) { t.Error("verify ran"); return false, nil },
+	})
+	require.ErrorIs(t, err, task.ErrState)
+	assert.Equal(t, head, h.RunIn(tk.Worktree, "rev-parse", "HEAD"))
+
+	got, err := task.Sync(context.Background(), as(h.Deps, receiver), h.Dir, "a")
+	require.NoError(t, err)
+	assert.True(t, got.Rebased)
 }
 
 // A linear rebase does not replay a merge commit.

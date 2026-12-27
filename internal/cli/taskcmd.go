@@ -181,7 +181,9 @@ func (a *app) syncCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	res, err := task.Sync(ctx, a.taskDeps(commonDir), a.env.Dir, id)
+	deps := a.taskDeps(commonDir)
+	deps.Caller, deps.CallerSocket = a.callerSession(commonDir), a.env.Getenv(messagingSocketEnv)
+	res, err := task.Sync(ctx, deps, a.env.Dir, id)
 	if err != nil {
 		return a.fail(err)
 	}
