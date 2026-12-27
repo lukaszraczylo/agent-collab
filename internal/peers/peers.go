@@ -194,7 +194,7 @@ func (s *Store) Live() ([]Peer, error) {
 	return live, nil
 }
 
-// records reads each record file. It skips files that do not decode or that name another session.
+// records reads each record file. It skips files that cannot be read or decoded, or that name another session.
 func (s *Store) records() ([]Peer, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -210,7 +210,7 @@ func (s *Store) records() ([]Peer, error) {
 			continue
 		}
 		p, err := s.read(id)
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errBadRecord) {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) || errors.Is(err, errBadRecord) {
 			continue
 		}
 		if err != nil {
@@ -225,6 +225,14 @@ var errBadRecord = errors.New("bad peer record")
 
 // read decodes a record and rejects one that names another session.
 func (s *Store) read(sessionID string) (Peer, error) {
+	info, err := os.Lstat(s.path(sessionID))
+	if err != nil {
+		return Peer{}, fmt.Errorf("read peer: %w", err)
+	}
+	// Opening a FIFO blocks, and a symlink can point to one.
+	if !info.Mode().IsRegular() {
+		return Peer{}, fmt.Errorf("%w: not a regular file", errBadRecord)
+	}
 	data, err := os.ReadFile(s.path(sessionID)) // #nosec G304 -- validID admits no path separator
 	if err != nil {
 		return Peer{}, fmt.Errorf("read peer: %w", err)

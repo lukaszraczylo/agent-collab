@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -266,4 +267,61 @@ func TestFileModes(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want, info.Mode().Perm(), path)
 	}
+}
+
+func TestGetRejectsNonRegularRecord(t *testing.T) {
+	t.Parallel()
+	for name, create := range map[string]func(t *testing.T, path string){
+		"fifo": func(t *testing.T, path string) {
+			require.NoError(t, syscall.Mkfifo(path, 0o600))
+		},
+		"symlink to a valid record": func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "target")
+			writeRecord(t, target, peer("abc", "alpha", "/tmp/1.sock"))
+			require.NoError(t, os.Symlink(target, path))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			require.NoError(t, os.MkdirAll(peersDir(dir), 0o700))
+			create(t, record(dir, "abc"))
+
+			done := make(chan error, 1)
+			go func() {
+				_, ok, err := peers.NewStore(dir).Get("abc")
+				assert.False(t, ok)
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.ErrorContains(t, err, "bad peer record")
+			case <-time.After(5 * time.Second):
+				// A writer releases the blocked reader, so the test can end.
+				w, err := os.OpenFile(record(dir, "abc"), os.O_WRONLY|syscall.O_NONBLOCK, 0)
+				require.NoError(t, err)
+				require.NoError(t, w.Close())
+				require.Error(t, <-done)
+				t.Fatal("Get opened a non-regular file")
+			}
+		})
+	}
+}
+
+func TestUnreadableRecordIsSkipped(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files of mode 000")
+	}
+	dir := t.TempDir()
+	s := peers.NewStore(dir)
+	writeRecord(t, record(dir, "locked"), peer("locked", "alpha", liveSocket(t)))
+	require.NoError(t, os.Chmod(record(dir, "locked"), 0))
+
+	require.NoError(t, s.Put(peer("good", "bravo", liveSocket(t))))
+	got, err := s.Live()
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, "good", got[0].SessionID)
+	assert.FileExists(t, record(dir, "locked"))
 }
