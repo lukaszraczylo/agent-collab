@@ -339,7 +339,7 @@ func adoptedCommits(entries []registry.Entry) map[string]bool {
 func overlapping(paths, protected []string) []string {
 	var out []string
 	for _, p := range paths {
-		if slices.ContainsFunc(protected, func(q string) bool { return scope.Overlap(p, q) }) {
+		if slices.ContainsFunc(protected, func(q string) bool { return scope.Overlap(strings.ToLower(p), strings.ToLower(q)) }) {
 			out = append(out, p)
 		}
 	}

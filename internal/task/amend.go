@@ -131,7 +131,7 @@ func requireApproved(t registry.Task, added, protected []string) error {
 	}
 	for _, a := range added {
 		for _, p := range protected {
-			if scope.Overlap(a, p) {
+			if scope.Overlap(strings.ToLower(a), strings.ToLower(p)) {
 				return fmt.Errorf("%w %s: needs coordinator approval: rerun with --allow-protected", ErrProtected, p)
 			}
 		}

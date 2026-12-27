@@ -184,3 +184,20 @@ func TestSyncRefusesToDropMergeCommitContent(t *testing.T) {
 		})
 	}
 }
+
+// A case-insensitive file system stores Lean4 and lean4 in one directory.
+func TestProtectedPathsMatchInAnyLetterCase(t *testing.T) {
+	f := newFixture(t, protectConfig)
+	f.start(t, "a", "pkg/a")
+
+	_, err := amend(f, task.AmendInput{ID: "a", Add: []string{"LEAN4"}})
+	require.ErrorIs(t, err, task.ErrProtected)
+
+	ic := newFixture(t, intakeConfig)
+	dir := ic.remote(t)
+	ic.remoteBranch(t, dir, "feat/prot", map[string]string{"Lean4/m.lean": "m\n"})
+	got, err := ic.intake(task.IntakeInput{})
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	assert.Equal(t, []string{"Lean4/m.lean"}, got[0].Protected)
+}
