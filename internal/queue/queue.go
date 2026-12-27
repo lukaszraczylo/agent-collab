@@ -533,6 +533,9 @@ func (l *lander) prepare(ctx context.Context, wt string, t registry.Task, cfg *c
 	if err != nil || v != nil {
 		return v, "", err
 	}
+	if v, err := l.checkMerges(ctx, wt, cfg, baseTip, t.SubmittedSHA); err != nil || v != nil {
+		return v, "", err
+	}
 	if err := l.mark.phase(PhaseChecks); err != nil {
 		return nil, "", err
 	}

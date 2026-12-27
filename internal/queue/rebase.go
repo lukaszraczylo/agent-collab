@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/cmdx"
 	"github.com/lukaszraczylo/agent-collab/internal/config"
+	"github.com/lukaszraczylo/agent-collab/internal/diffx"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
@@ -17,6 +18,10 @@ import (
 const maxRebaseStops = 1000
 
 const noRebaseMessage = "No rebase in progress"
+
+// mergeLostFormat names no `collab sync`, because a sync drops the same content.
+const mergeLostFormat = "a merge commit holds changes that land would drop: %s; " +
+	"replace the branch commits with plain ones (git reset --soft $(git merge-base HEAD %s), then git commit) and submit again"
 
 // stop is the state of a rebase after one step: a verdict that ends the task, or the error of
 // the next step (nil when the rebase finished).
@@ -43,6 +48,39 @@ func (l *lander) rebase(ctx context.Context, wt string, cfg *config.Config, base
 		err = s.next
 	}
 	return nil, nil
+}
+
+// checkMerges rejects a task whose merge commits hold content that the linear rebase did not
+// keep. It compares the rebased tree with a merge of the submitted tip into baseTip; generated
+// paths are rebuilt, so they do not count.
+func (l *lander) checkMerges(ctx context.Context, wt string, cfg *config.Config, baseTip, submitted string) (*verdict, error) {
+	merges, err := l.git(ctx, wt, "rev-list", "--min-parents=2", baseTip+".."+submitted)
+	if err != nil {
+		return nil, fmt.Errorf("list merge commits: %w", err)
+	}
+	if merges == "" {
+		return nil, nil
+	}
+	// Exit 1 means the merge conflicts; the tree it prints then differs in the conflicted files.
+	out, err := l.git(ctx, wt, "merge-tree", "--write-tree", "--no-messages", baseTip, submitted)
+	if err != nil && gitx.ExitCode(err) != exitNegative {
+		return nil, fmt.Errorf("merge %s into %s: %w", submitted, baseTip, err)
+	}
+	merged, _, _ := strings.Cut(out, "\n")
+	names, err := diffx.Names(ctx, l.o.Git, wt, merged, headRef)
+	if err != nil {
+		return nil, err
+	}
+	var lost []string
+	for _, p := range names {
+		if _, generated := coveringEntries(cfg, []string{p}); !generated {
+			lost = append(lost, p)
+		}
+	}
+	if len(lost) == 0 {
+		return nil, nil
+	}
+	return rejectedBy(capHead(fmt.Sprintf(mergeLostFormat, strings.Join(lost, pathSep), l.base), MaxDetailBytes)), nil
 }
 
 // resolveStop handles one failed rebase step.
