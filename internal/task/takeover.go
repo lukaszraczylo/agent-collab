@@ -112,7 +112,7 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 			return err
 		}
 		stored, former := err == nil, prev.Former
-		if len(former) >= maxMoves {
+		if prev.moves() >= maxMoves {
 			return fmt.Errorf("%w: task %q", ErrMoved, id)
 		}
 		next := Offer{From: self.SessionID, FromLabel: self.Label, Socket: self.Socket}
@@ -135,7 +135,11 @@ func MoveTask(ctx context.Context, d Deps, id string, self peers.Peer, brief fun
 		before := t
 		t.Owner, t.Socket = spawnLabel+rec.Token[:spawnLabelLen], ""
 		next.CreatedAt, next.Task, next.ToLabel, next.Brief = d.now(), id, t.Owner, brief(t)
+		if slices.Contains(prev.Returned, self.SessionID) {
+			former = without(former, self.SessionID)
+		}
 		next.State, next.Spawn, next.Former = OfferOffered, rec.Token, append(former, self.SessionID)
+		next.Returned = without(prev.Returned, self.SessionID)
 		next.FormerSockets = append(prev.FormerSockets, self.Socket)
 		next.Previous = old.Previous
 		// The brief of a takeover is fixed text; only that of a handoff is original.

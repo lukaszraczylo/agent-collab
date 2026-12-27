@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,6 +71,8 @@ type Offer struct {
 	Former []string `json:"former,omitempty"`
 	// FormerSockets finds a former holder again after /clear gave it a new session id.
 	FormerSockets []string `json:"former_sockets,omitempty"`
+	// Returned lists the Former sessions that gave a carried task back, which is not a move.
+	Returned []string `json:"returned,omitempty"`
 }
 
 // Open reports whether the offer still reserves its task for the receiver.
@@ -98,7 +101,7 @@ func (o Offer) valid() error {
 	if o.Previous != "" && (peers.Peer{SessionID: o.From, Label: o.Previous, Socket: o.Socket}).Valid() != nil {
 		return errors.New("invalid previous owner")
 	}
-	for _, id := range o.Former {
+	for _, id := range slices.Concat(o.Former, o.Returned) {
 		if (peers.Peer{SessionID: id, Label: o.FromLabel, Socket: o.Socket}).Valid() != nil {
 			return errors.New("invalid former session")
 		}
@@ -121,6 +124,29 @@ func (o Offer) valid() error {
 // which gives it a new session id.
 func (o Offer) ReceivedBy(session, socket string) bool {
 	return session != "" && o.To == session || socket != "" && o.ToSocket == socket
+}
+
+// moves counts how often the task went to another session.
+func (o Offer) moves() int {
+	n := 0
+	for _, id := range o.Former {
+		if !slices.Contains(o.Returned, id) {
+			n++
+		}
+	}
+	return n
+}
+
+// giveBack records a carried task that returned to its sender: the receiver becomes a former holder.
+func (o *Offer) giveBack() {
+	o.Former, o.Returned = without(o.Former, o.From), without(o.Returned, o.From)
+	o.FormerSockets = without(o.FormerSockets, o.Socket)
+	if o.To != "" && !slices.Contains(o.Former, o.To) {
+		o.Former, o.Returned = append(o.Former, o.To), append(o.Returned, o.To)
+	}
+	if o.ToSocket != "" && !slices.Contains(o.FormerSockets, o.ToSocket) {
+		o.FormerSockets = append(o.FormerSockets, o.ToSocket)
+	}
 }
 
 // returned reports whether a carried task went back to its sender.

@@ -42,6 +42,7 @@ func (d Deps) carry(t registry.Task, o Offer) (Offer, registry.Task, error) {
 	o.CreatedAt, o.Task, o.State, o.Previous = d.now(), t.ID, OfferOffered, t.Owner
 	o.Former = append(without(prev.Former, o.From), o.From)
 	o.FormerSockets = append(without(prev.FormerSockets, o.Socket), o.Socket)
+	o.Returned = without(prev.Returned, o.From)
 	before := t
 	t.Owner, t.Socket = o.ToLabel, ""
 	if err := d.writeOffer(o); err != nil {

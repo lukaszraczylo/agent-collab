@@ -382,7 +382,7 @@ func (d Deps) closeOffer(o Offer, state OfferState) (Offer, error) {
 		}
 		scope = t.Scope
 		if o.Previous != "" {
-			o.Former, o.FormerSockets = without(o.Former, o.From), without(o.FormerSockets, o.Socket)
+			o.giveBack()
 		}
 	}
 	o.State, o.ClosedAt = state, d.now()

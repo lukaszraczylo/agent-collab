@@ -253,3 +253,71 @@ func TestCarrySubmitRefusesFormerHolder(t *testing.T) {
 	assert.Equal(t, registry.StateActive, h.get(t, "a").State)
 	require.NoError(t, submit(receiver))
 }
+
+// A receiver that gave a carried task back stays denied when the task goes to another session.
+func TestCarryAgainDeniesReturnedReceiver(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, first, second := h.peer(1, 0), h.peer(2, time.Hour), h.peer(3, time.Hour)
+	h.held(t, sender, "a")
+	_, _, err := h.carry(sender, "a", first)
+	require.NoError(t, err)
+	_, _, err = task.Accept(context.Background(), h.Deps, "a", first)
+	require.NoError(t, err)
+	_, err = task.Decline(context.Background(), h.Deps, "a", first)
+	require.NoError(t, err)
+
+	o, _, err := h.carry(sender, "a", second)
+	require.NoError(t, err)
+
+	assert.True(t, o.MovedFrom(first.SessionID, first.Socket))
+	assert.True(t, o.MovedFrom("session-cleared", first.Socket))
+	assert.False(t, o.MovedFrom(second.SessionID, second.Socket))
+}
+
+func TestTakeoverAfterReturnDeniesReturnedReceiver(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	h.held(t, sender, "a")
+	move := func() (task.Offer, task.Spawn, error) {
+		return task.MoveTask(context.Background(), h.Deps, "a", sender,
+			func(registry.Task) string { return "take over" },
+			func(string, []string) (string, bool) { return "/acc", true })
+	}
+	for range 2 {
+		_, _, err := h.carry(sender, "a", receiver)
+		require.NoError(t, err)
+		_, err = task.Decline(context.Background(), h.Deps, "a", receiver)
+		require.NoError(t, err)
+	}
+
+	o, _, err := move()
+	require.NoError(t, err, "returned receivers are not moves")
+
+	assert.True(t, o.MovedFrom(receiver.SessionID, receiver.Socket))
+}
+
+// A returned receiver that later moves the task on counts as a move.
+func TestReturnedReceiverThatMovesCounts(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	tk, _ := h.held(t, sender, "a")
+	_, _, err := h.carry(sender, "a", receiver)
+	require.NoError(t, err)
+	_, err = task.Decline(context.Background(), h.Deps, "a", receiver)
+	require.NoError(t, err)
+	tk.Owner, tk.Socket = receiver.Label, receiver.Socket
+	h.put(t, tk)
+	holder := receiver
+	move := func() error {
+		o, _, err := task.MoveTask(context.Background(), h.Deps, "a", holder,
+			func(registry.Task) string { return "take over" },
+			func(string, []string) (string, bool) { return "/acc", true })
+		holder = h.peer(3, 0)
+		holder.Label = o.ToLabel
+		return err
+	}
+
+	require.NoError(t, move())
+	require.NoError(t, move())
+	require.ErrorIs(t, move(), task.ErrMoved)
+}
