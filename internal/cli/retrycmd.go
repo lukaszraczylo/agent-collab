@@ -28,7 +28,9 @@ func (a *app) retryCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	res, err := task.Retry(ctx, a.taskDeps(commonDir), a.env.Dir, in)
+	deps := a.taskDeps(commonDir)
+	deps.Caller, deps.CallerSocket = a.callerSession(commonDir), a.env.Getenv(messagingSocketEnv)
+	res, err := task.Retry(ctx, deps, a.env.Dir, in)
 	if err != nil {
 		return a.fail(err)
 	}

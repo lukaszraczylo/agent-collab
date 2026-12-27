@@ -312,9 +312,10 @@ func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	usable := map[string]bool{}
+	usable, sockets := map[string]bool{}, map[string]bool{}
 	for _, p := range live {
 		usable[p.SessionID] = p.Unavailable == ""
+		sockets[p.Socket] = p.Unavailable == ""
 	}
 	var failed []error
 	for _, o := range offers {
@@ -323,7 +324,9 @@ func (d Deps) reapLocked(live []peers.Peer) (closed []Offer, bad, err error) {
 		}
 		// The list of a spawned receiver can be older than its record, so only time closes its offer.
 		starting := o.Spawn != "" && o.State == OfferOffered && d.now().Sub(o.CreatedAt) <= acceptWindow
-		state, err := d.verdict(o, !starting && !usable[o.To])
+		// /clear gives the receiver of a carried task a new session id on the same socket.
+		cleared := o.Previous != "" && sockets[o.ToSocket]
+		state, err := d.verdict(o, !starting && !cleared && !usable[o.To])
 		if err == nil && state != "" {
 			var c Offer
 			if c, err = d.closeOffer(o, state); err == nil {

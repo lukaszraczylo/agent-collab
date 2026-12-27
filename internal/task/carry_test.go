@@ -217,3 +217,39 @@ func TestHandoffWithoutBrief(t *testing.T) {
 	assert.Contains(t, o.Brief, "uds:"+sender.Socket)
 	assert.Empty(t, o.Previous)
 }
+
+// /clear gives the receiver a new session id on the same socket.
+func TestCarrySurvivesClearInReceiver(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	h.held(t, sender, "a")
+	_, _, err := h.carry(sender, "a", receiver)
+	require.NoError(t, err)
+	_, _, err = task.Accept(context.Background(), h.Deps, "a", receiver)
+	require.NoError(t, err)
+
+	cleared := receiver
+	cleared.SessionID = "session-cleared"
+	assert.Empty(t, h.reap(t, cleared))
+	assert.Equal(t, receiver.Label, h.get(t, "a").Owner)
+}
+
+func TestCarrySubmitRefusesFormerHolder(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
+	tk, wip := h.held(t, sender, "a")
+	require.NoError(t, os.Remove(wip))
+	h.commitIn(t, tk.Worktree, "work", map[string]string{"a/x.txt": "x\n"})
+	_, _, err := h.carry(sender, "a", receiver)
+	require.NoError(t, err)
+	submit := func(p peers.Peer) error {
+		d := h.Deps
+		d.Caller, d.CallerSocket = p.SessionID, p.Socket
+		_, err := task.Submit(context.Background(), d, h.Dir, task.SubmitInput{ID: "a"})
+		return err
+	}
+
+	require.ErrorIs(t, submit(sender), task.ErrState)
+	assert.Equal(t, registry.StateActive, h.get(t, "a").State)
+	require.NoError(t, submit(receiver))
+}

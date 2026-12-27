@@ -56,6 +56,23 @@ func (d Deps) carry(t registry.Task, o Offer) (Offer, registry.Task, error) {
 	return o, t, nil
 }
 
+// requireHolder refuses a caller that a carried task moved away from, because another session works on it.
+func (d Deps) requireHolder(id string) error {
+	if d.CommonDir == "" || d.Caller == "" && d.CallerSocket == "" {
+		return nil
+	}
+	o, err := d.readOffer(id)
+	switch {
+	case errors.Is(err, registry.ErrNotFound):
+		return nil
+	case err != nil:
+		return err
+	case o.Previous != "" && o.MovedFrom(d.Caller, d.CallerSocket):
+		return fmt.Errorf("%w: task %q moved to another session", ErrState, id)
+	}
+	return nil
+}
+
 // without returns a copy of list that does not hold v.
 func without(list []string, v string) []string {
 	return slices.DeleteFunc(slices.Clone(list), func(s string) bool { return s == v })

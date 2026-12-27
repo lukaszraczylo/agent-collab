@@ -46,6 +46,9 @@ func Submit(ctx context.Context, d Deps, dir string, in SubmitInput) (registry.T
 		if err := requireSubmittable(t); err != nil {
 			return err
 		}
+		if err := d.requireHolder(id); err != nil {
+			return err
+		}
 		cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
 		if err != nil {
 			return err

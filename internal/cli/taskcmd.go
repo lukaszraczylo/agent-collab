@@ -136,7 +136,9 @@ func (a *app) submitCmd(ctx context.Context, args []string) int {
 	if len(pos) == 1 {
 		in.ID = pos[0]
 	}
-	t, err := task.Submit(ctx, a.taskDeps(commonDir), a.env.Dir, in)
+	deps := a.taskDeps(commonDir)
+	deps.Caller, deps.CallerSocket = a.callerSession(commonDir), a.env.Getenv(messagingSocketEnv)
+	t, err := task.Submit(ctx, deps, a.env.Dir, in)
 	if err != nil {
 		return a.fail(err)
 	}

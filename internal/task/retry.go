@@ -47,6 +47,10 @@ func Retry(ctx context.Context, d Deps, dir string, in RetryInput) (RetryResult,
 	if err != nil {
 		return RetryResult{}, err
 	}
+	// Before the sync, which would rebase under the session that carries the task.
+	if err := d.requireHolder(id); err != nil {
+		return RetryResult{}, err
+	}
 	step := func(s RetryStage) {
 		if in.Step != nil {
 			in.Step(s)

@@ -267,7 +267,7 @@ These limits apply to the sender:
 
 The task keeps its worktree, its branch, its commits and its uncommitted files. The receiver becomes the owner, and `collab hook pre-write` denies your edits in that worktree. `accept` tells the receiver to run `git status` and `git log <base>..HEAD` first.
 
-A session that received a task cannot offer it again.
+A session that received a task cannot offer it again. While another session carries the task, `collab submit` and `collab retry` refuse your session. A `/clear` in the receiver does not release a carried task.
 
 If the offer closes as `declined`, `expired` or `lost`, the task goes back to you and stays active. You can edit it again, and the receiver cannot.
 
