@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
@@ -38,6 +39,8 @@ type peerHookInput struct {
 	SessionID string `json:"session_id"`
 	Cwd       string `json:"cwd"`
 	Error     string `json:"error"`
+	// BackgroundTasks is the work that still runs when the Stop hook fires.
+	BackgroundTasks []json.RawMessage `json:"background_tasks"`
 }
 
 type contextOutput struct {
@@ -91,31 +94,44 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 	case subSessionEnd:
 		return s.store.Remove(s.in.SessionID)
 	case subStop:
-		return a.markPeer(s, "")
+		return a.stopPeer(ctx, s)
 	}
-	optedIn, err := peers.OptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
-	if err != nil || !optedIn {
+	tasks, enabled, err := a.peersEnabled(ctx, s)
+	if err != nil || !enabled {
 		return err
 	}
-	tasks, err := openRegistry(s.repo.CommonDir).List()
-	if err != nil {
-		return fmt.Errorf("list tasks: %w", err)
-	}
-	err = a.baseEnabled(ctx, s, tasks)
-	if errors.Is(err, config.ErrNotEnabled) {
-		return nil
-	}
+	handoff, err := peers.HandoffOptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
 	if err != nil {
 		return err
 	}
 	if event == subStopFailure {
 		switch s.in.Error {
-		case "rate_limit", "billing_error", "authentication_failed", "account_on_hold":
-			return a.markPeer(s, s.in.Error)
+		case "rate_limit", "billing_error", "authentication_failed", "account_on_hold", "oauth_org_not_allowed":
+			return a.markPeer(s, s.in.Error, handoff)
 		}
 		return nil
 	}
-	return a.announcePeers(event, s, tasks)
+	return a.announcePeers(event, s, tasks, handoff)
+}
+
+// peersEnabled reports whether the account opted in and the base branch holds the config, and lists the tasks.
+func (a *app) peersEnabled(ctx context.Context, s peerSession) ([]registry.Task, bool, error) {
+	optedIn, err := peers.OptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
+	if err != nil || !optedIn {
+		return nil, false, err
+	}
+	tasks, err := openRegistry(s.repo.CommonDir).List()
+	if err != nil {
+		return nil, false, fmt.Errorf("list tasks: %w", err)
+	}
+	err = a.baseEnabled(ctx, s, tasks)
+	if errors.Is(err, config.ErrNotEnabled) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return tasks, true, nil
 }
 
 // baseEnabled succeeds when the base branch holds the config.
@@ -129,20 +145,45 @@ func (a *app) baseEnabled(ctx context.Context, s peerSession, tasks []registry.T
 	return err
 }
 
-// markPeer sets or clears the failure of a session that has a record.
-func (a *app) markPeer(s peerSession, failure string) error {
+// markPeer records the failure of a session that has a record.
+func (a *app) markPeer(s peerSession, failure string, handoff bool) error {
 	p, ok, err := s.store.Get(s.in.SessionID)
-	if err != nil || !ok || p.Unavailable == failure {
+	if err != nil || !ok {
 		return err
 	}
-	p.Unavailable, p.UpdatedAt = failure, a.env.Now()
+	p.Unavailable, p.Handoff, p.UpdatedAt = failure, handoff, a.env.Now()
 	return s.store.Put(p)
+}
+
+// stopPeer clears the failure of a session that has a record, and marks it idle when no background task runs.
+// It writes even when the handoff check fails, with handoff off.
+func (a *app) stopPeer(ctx context.Context, s peerSession) error {
+	p, ok, err := s.store.Get(s.in.SessionID)
+	if err != nil || !ok {
+		return err
+	}
+	handoff, handoffErr := a.handoffAllowed(ctx, s)
+	now := a.env.Now()
+	p.Unavailable, p.Handoff, p.UpdatedAt, p.IdleSince = "", handoff, now, time.Time{}
+	if len(s.in.BackgroundTasks) == 0 {
+		p.IdleSince = now
+	}
+	return errors.Join(handoffErr, s.store.Put(p))
+}
+
+// handoffAllowed reports whether every opt-in that handoff needs holds.
+func (a *app) handoffAllowed(ctx context.Context, s peerSession) (bool, error) {
+	_, enabled, err := a.peersEnabled(ctx, s)
+	if err != nil || !enabled {
+		return false, err
+	}
+	return peers.HandoffOptedIn(ctx, a.env.Git, s.dir, peers.ConfigDir(a.env.Getenv))
 }
 
 // announcePeers records the session and prints the context about the others.
 // prompt prints it only when it differs from what the session got last.
 // Both events void an earlier list that no longer holds: after compaction the session still has it.
-func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) error {
+func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task, handoff bool) error {
 	socket := a.env.Getenv(messagingSocketEnv)
 	if socket == "" {
 		return nil
@@ -155,10 +196,16 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) 
 	case ok && event == subPrompt:
 		self = p
 	case ok:
-		self.Shown = p.Shown
+		self.Shown, self.Away = p.Shown, p.Away
 	}
 	self.Label = peers.Label(peers.ConfigDir(a.env.Getenv), s.in.SessionID)
-	self.Socket, self.UpdatedAt = socket, a.env.Now()
+	now := a.env.Now()
+	self.Socket, self.UpdatedAt, self.Handoff = socket, now, handoff
+	// A new session waits for its user; a prompt makes it busy.
+	self.IdleSince = time.Time{}
+	if event == subSessionStart {
+		self.IdleSince = now
+	}
 	// Put first: it drops an earlier record of this socket, which must not show as a peer.
 	if err := s.store.Put(self); err != nil {
 		return err

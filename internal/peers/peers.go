@@ -23,6 +23,8 @@ const (
 	recordSuffix = ".json"
 	socketSuffix = ".sock"
 	tmpPattern   = ".tmp-*"
+	// idleBeforeEligible is how long a session stays idle before it can get a handoff.
+	idleBeforeEligible = 60 * time.Second
 )
 
 // Record fields reach the context of other sessions, so each one has a closed character set.
@@ -36,11 +38,20 @@ var (
 // Peer is the record of one session.
 type Peer struct {
 	UpdatedAt   time.Time `json:"updated_at"`
+	IdleSince   time.Time `json:"idle_since,omitzero"` // zero while the session works
 	SessionID   string    `json:"session_id"`
 	Label       string    `json:"label"`
 	Socket      string    `json:"socket"`
 	Unavailable string    `json:"unavailable,omitempty"` // StopFailure error, empty when usable
 	Shown       string    `json:"shown,omitempty"`       // hash of the context last given to this session
+	Away        bool      `json:"away,omitempty"`        // set by the user, kept across session starts
+	Handoff     bool      `json:"handoff,omitempty"`     // the account opted in to handoff
+}
+
+// Eligible reports whether the session can get a handoff at now.
+func (p Peer) Eligible(now time.Time) bool {
+	return p.Handoff && !p.Away && p.Unavailable == "" &&
+		!p.IdleSince.IsZero() && now.Sub(p.IdleSince) >= idleBeforeEligible
 }
 
 // Valid reports the first field that breaks its character set.

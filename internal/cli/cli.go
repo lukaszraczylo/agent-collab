@@ -131,6 +131,7 @@ func commands() map[string]handler {
 		"check-write":  (*app).checkWriteCmd,
 		"check-commit": (*app).checkCommitCmd,
 		"hook":         (*app).hookCmd,
+		"peers":        (*app).peersCmd,
 		"version":      (*app).versionCmd,
 	}
 }
@@ -166,6 +167,7 @@ Commands:
   hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
   hook session-start|prompt|stop|session-end|stop-failure
                           Claude Code session hooks that tell sessions about each other; read JSON on stdin
+  peers [away|back]       list the sessions of this repository; away and back stop and allow handoffs to this session
   version                 print the version
   help                    print this text
 

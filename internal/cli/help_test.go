@@ -52,6 +52,7 @@ func TestCommandHelp(t *testing.T) {
 		{name: "check-write"},
 		{name: "check-commit"},
 		{name: "hook"},
+		{name: "peers"},
 		{name: "version"},
 		{name: "help"},
 	}

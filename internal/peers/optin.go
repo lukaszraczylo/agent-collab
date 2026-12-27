@@ -10,7 +10,8 @@ import (
 )
 
 const (
-	optInKey = "collab.peers"
+	optInKey   = "collab.peers"
+	handoffKey = "collab.handoff"
 	// gitUnsetKey is the exit code of git config for a key that has no value.
 	gitUnsetKey      = 1
 	configDirEnv     = "CLAUDE_CONFIG_DIR"
@@ -30,12 +31,23 @@ func ConfigDir(getenv func(string) string) string {
 
 // OptedIn reports whether the git config of dir lists configDir for peer messages.
 func OptedIn(ctx context.Context, git gitx.Runner, dir, configDir string) (bool, error) {
-	out, err := git.Run(ctx, dir, "config", "--get-all", optInKey)
+	return listed(ctx, git, dir, optInKey, configDir)
+}
+
+// HandoffOptedIn reports whether the git config of dir lists configDir for session handoff.
+// Handoff also needs OptedIn, which this does not check.
+func HandoffOptedIn(ctx context.Context, git gitx.Runner, dir, configDir string) (bool, error) {
+	return listed(ctx, git, dir, handoffKey, configDir)
+}
+
+// listed reports whether the multi-value git config key holds configDir.
+func listed(ctx context.Context, git gitx.Runner, dir, key, configDir string) (bool, error) {
+	out, err := git.Run(ctx, dir, "config", "--get-all", key)
 	if gitx.ExitCode(err) == gitUnsetKey {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read %s: %w", optInKey, err)
+		return false, fmt.Errorf("read %s: %w", key, err)
 	}
 	want := filepath.Clean(configDir)
 	for entry := range strings.SplitSeq(out, "\n") {

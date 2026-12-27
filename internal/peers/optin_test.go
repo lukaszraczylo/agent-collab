@@ -80,3 +80,22 @@ func TestConfigDirDefault(t *testing.T) {
 	assert.Equal(t, "/h/.claude", peers.ConfigDir(env(map[string]string{"HOME": "/h"})))
 	assert.Equal(t, "/x/.claude-a", peers.ConfigDir(env(map[string]string{"HOME": "/h", "CLAUDE_CONFIG_DIR": "/x/.claude-a/"})))
 }
+
+func TestHandoffOptedIn(t *testing.T) {
+	t.Parallel()
+	git, dir := isolatedRepo(t, "/h/.claude")
+	got, err := peers.HandoffOptedIn(t.Context(), git, dir, "/h/.claude")
+	require.NoError(t, err)
+	assert.False(t, got, "collab.peers alone does not opt in to handoff")
+
+	_, err = git.Run(t.Context(), dir, "config", "--add", "collab.handoff", "/h/.claude/")
+	require.NoError(t, err)
+	got, err = peers.HandoffOptedIn(t.Context(), git, dir, "/h/.claude")
+	require.NoError(t, err)
+	assert.True(t, got)
+
+	cause := errors.New("exec: git not found")
+	got, err = peers.HandoffOptedIn(t.Context(), failingGit{cause}, dir, "/h/.claude")
+	require.ErrorIs(t, err, cause)
+	assert.False(t, got)
+}

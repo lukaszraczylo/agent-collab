@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/lukaszraczylo/agent-collab/internal/cli"
+	"github.com/lukaszraczylo/agent-collab/internal/peers"
 )
 
 type session struct {
@@ -325,4 +326,140 @@ func TestPeerHookFailsOpen(t *testing.T) {
 			check(t, a.hookIn(h.repo.Dir, event, a.input(h.repo.Dir, "rate_limit")), true)
 		}
 	})
+}
+
+func (s session) handoff() session {
+	s.h.gitIn(s.h.repo.Dir, "config", "--add", "collab.handoff", s.config)
+	return s
+}
+
+func (s session) peer() peers.Peer {
+	s.h.t.Helper()
+	data, err := os.ReadFile(s.record())
+	require.NoError(s.h.t, err)
+	var p peers.Peer
+	require.NoError(s.h.t, json.Unmarshal(data, &p))
+	return p
+}
+
+// stopWith runs the stop hook with background_tasks holding n entries.
+func (s session) stopWith(n int) {
+	s.h.t.Helper()
+	data, err := json.Marshal(map[string]any{"session_id": s.id, "cwd": s.h.repo.Dir, "background_tasks": make([]struct{}, n)})
+	require.NoError(s.h.t, err)
+	r := s.h.mustOK(s.hookIn(s.h.repo.Dir, "stop", string(data)))
+	assert.Empty(s.h.t, r.out)
+	assert.Empty(s.h.t, r.err)
+}
+
+func TestPeerHookIdleState(t *testing.T) {
+	_, a, _ := twoSessions(t)
+	a.handoff().hook("session-start")
+	assert.False(t, a.peer().IdleSince.IsZero(), "a new session is idle")
+	assert.True(t, a.peer().Handoff)
+
+	a.hook("prompt")
+	assert.True(t, a.peer().IdleSince.IsZero(), "a prompt makes it busy")
+
+	a.hook("stop")
+	first := a.peer().IdleSince
+	assert.False(t, first.IsZero(), "stop without background_tasks")
+
+	a.stopWith(1)
+	assert.True(t, a.peer().IdleSince.IsZero(), "a background task keeps it busy")
+
+	a.stopWith(0)
+	assert.True(t, a.peer().IdleSince.After(first), "empty background_tasks")
+}
+
+func TestPeerHookRefreshesHandoff(t *testing.T) {
+	h, a, _ := twoSessions(t)
+	a.hook("session-start")
+	assert.False(t, a.peer().Handoff, "off by default")
+
+	for _, event := range []string{"prompt", "stop", "session-start"} {
+		a.handoff().hook(event)
+		assert.True(t, a.peer().Handoff, event)
+		h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.handoff")
+		a.hook(event)
+		assert.False(t, a.peer().Handoff, event)
+	}
+
+	a.handoff().fail("rate_limit")
+	assert.True(t, a.peer().Handoff)
+	h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.handoff")
+	a.fail("rate_limit")
+	assert.False(t, a.peer().Handoff, "an unchanged mark still refreshes")
+
+	a.handoff().hook("stop")
+	require.True(t, a.peer().Handoff)
+	h.gitIn(h.repo.Dir, "config", "--unset-all", "collab.peers")
+	a.hook("stop")
+	assert.False(t, a.peer().Handoff, "handoff needs collab.peers too")
+}
+
+func TestPeerHookStopFailureOrgNotAllowed(t *testing.T) {
+	_, a, _ := twoSessions(t)
+	a.hook("session-start")
+	a.fail("oauth_org_not_allowed")
+	assert.Equal(t, "oauth_org_not_allowed", a.peer().Unavailable)
+}
+
+func TestPeerHookKeepsAway(t *testing.T) {
+	h, a, _ := twoSessions(t)
+	a.hook("session-start")
+	h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = a.socket
+	h.mustOK(h.base("peers", "away"))
+	for _, event := range []string{"prompt", "stop", "session-start"} {
+		a.hook(event)
+		assert.True(t, a.peer().Away, event)
+	}
+	a.fail("rate_limit")
+	assert.True(t, a.peer().Away)
+}
+
+func TestPeersCommand(t *testing.T) {
+	h, a, b := twoSessions(t)
+	assert.Equal(t, "no sessions\n", h.mustOK(h.base("peers")).out)
+
+	a.handoff().hook("session-start")
+	b.hook("session-start")
+	b.hook("prompt")
+
+	row := func(label, state, handoff string) string {
+		return `(?m)^` + label + ` +` + state + ` +` + handoff + `$`
+	}
+	list := func() string {
+		r := h.mustOK(h.base("peers"))
+		assert.Empty(t, r.err)
+		return r.out
+	}
+	out := list()
+	assert.Regexp(t, `(?m)^SESSION +STATE +HANDOFF$`, out)
+	assert.Regexp(t, row("claude-one-aaaa", "idle", "yes"), out)
+	assert.Regexp(t, row("claude-two-bbbb", "busy", "no"), out)
+
+	h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = b.socket
+	h.mustOK(h.base("peers", "away"))
+	out = list()
+	assert.Regexp(t, row("claude-two-bbbb", "away", "no"), out)
+	assert.Regexp(t, row("claude-one-aaaa", "idle", "yes"), out)
+	assert.False(t, a.peer().Away, "away changes the caller only")
+
+	h.mustOK(h.base("peers", "back"))
+	assert.Regexp(t, row("claude-two-bbbb", "busy", "no"), list())
+
+	b.fail("rate_limit")
+	assert.Regexp(t, row("claude-two-bbbb", "unavailable", "no"), list())
+
+	for name, socket := range map[string]string{"outside a session": "", "no record for the socket": "/tmp/none/1.sock"} {
+		h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = socket
+		for _, sub := range []string{"away", "back"} {
+			r := h.base("peers", sub)
+			assert.Equal(t, cli.ExitError, r.code, name)
+			assert.Regexp(t, `^collab: [^\n]+\n$`, r.err, name)
+		}
+	}
+	assert.Equal(t, cli.ExitError, h.base("peers", "gone").code)
+	assert.Equal(t, cli.ExitError, h.base("peers", "away", "back").code)
 }

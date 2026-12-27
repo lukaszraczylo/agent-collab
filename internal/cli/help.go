@@ -193,8 +193,17 @@ func commandDocs() map[string]commandDoc {
 				"The others tell the sessions of a repository about each other, for the accounts listed in `git config collab.peers`. " +
 				"session-start (SessionStart) and prompt (UserPromptSubmit) record the session and print the other sessions and their claimed paths; " +
 				"prompt prints only when that text changed. stop-failure (StopFailure) marks the session as unavailable, stop (Stop) clears the mark " +
+				"and marks the session idle when no background task runs, " +
 				"and session-end (SessionEnd) removes the record. Every hook fails open on an internal error.",
 			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
+		},
+		"peers": {
+			synopsis: "[away|back]", flagged: true,
+			about: "Lists the sessions that the session hooks recorded for this repository: the label, the state (idle, busy, away or unavailable) " +
+				"and whether the account opted in to handoff (`git config collab.handoff`). " +
+				"`away` marks the calling session as not available for a handoff, and `back` removes the mark. " +
+				"Both find the calling session by CLAUDE_CODE_MESSAGING_SOCKET, so they work only inside a recorded session.",
+			exits: []exitText{exitOKText, {text: "error, for example away outside a recorded session", code: ExitError}},
 		},
 		"version": {
 			synopsis: "",
