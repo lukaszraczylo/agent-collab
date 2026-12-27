@@ -188,10 +188,12 @@ func (s *Store) Live() ([]Peer, error) {
 		}
 		live = append(live, p)
 	}
-	slices.SortFunc(live, func(a, b Peer) int {
-		return cmp.Or(cmp.Compare(a.Label, b.Label), cmp.Compare(a.SessionID, b.SessionID))
-	})
+	slices.SortFunc(live, byLabel)
 	return live, nil
+}
+
+func byLabel(a, b Peer) int {
+	return cmp.Or(cmp.Compare(a.Label, b.Label), cmp.Compare(a.SessionID, b.SessionID))
 }
 
 // records reads each record file. It skips files that cannot be read or decoded, or that name another session.
