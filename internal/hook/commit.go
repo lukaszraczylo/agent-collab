@@ -17,9 +17,9 @@ const (
 )
 
 // CheckCommit decides whether the staged changes in the worktree at dir may be committed.
-// It starts no git process unless the nearest checkout opted in with .collab.yaml.
+// It starts no git process unless the nearest checkout opted in with .collab.yaml or the clone has collab state.
 func CheckCommit(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
-	p, top, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
+	p, top, enabled, err := loadGitHookPolicy(ctx, git, open, dir)
 	if be, ok := asBroken(err); ok {
 		return commitBroken(ctx, git, be)
 	}
@@ -58,9 +58,9 @@ func commitBroken(ctx context.Context, git gitx.Runner, be *brokenConfigError) (
 
 // CheckMerge decides whether git may create a merge commit in the worktree at dir.
 // It runs for git's pre-merge-commit hook; a fast-forward merge runs no hook, so it cannot see one.
-// It starts no git process unless the nearest checkout opted in with .collab.yaml.
+// It starts no git process unless the nearest checkout opted in with .collab.yaml or the clone has collab state.
 func CheckMerge(ctx context.Context, git gitx.Runner, open Opener, dir string) (Decision, error) {
-	p, _, enabled, err := loadCheckoutPolicy(ctx, git, open, dir)
+	p, _, enabled, err := loadGitHookPolicy(ctx, git, open, dir)
 	if be, ok := asBroken(err); ok {
 		return be.decide("merge"), nil
 	}
