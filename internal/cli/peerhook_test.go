@@ -165,6 +165,36 @@ func TestPeerHookNotOptedIn(t *testing.T) {
 	})
 }
 
+func TestPeerHookReadsConfigFromBase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		baseCfg, branchCfg string
+		enabled, warns     bool
+	}{
+		"only the checked-out branch holds the file": {branchCfg: configYAML},
+		"the named base does not exist":              {branchCfg: "base: nowhere\n", warns: true},
+		"the base holds the file":                    {baseCfg: configYAML, enabled: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, tc.baseCfg, nil)
+			h.gitIn(h.repo.Dir, "checkout", "-b", "feature")
+			if tc.branchCfg != "" {
+				h.commitIn(h.repo.Dir, "add config", map[string]string{".collab.yaml": tc.branchCfg})
+			}
+			a := newSession(t, h, "aaaa1111", ".claude-one").optIn()
+			b := newSession(t, h, "bbbb2222", ".claude-two").optIn()
+			a.hook("session-start")
+			if tc.enabled {
+				assert.Contains(t, b.start(), a.socket)
+				return
+			}
+			r := b.hook("session-start")
+			assert.Empty(t, r.out)
+			assert.Equal(t, tc.warns, r.err != "", r.err)
+			assert.NoDirExists(t, filepath.Dir(a.record()))
+		})
+	}
+}
+
 func TestPeerHookPromptOnlyOnChange(t *testing.T) {
 	h, a, b := twoSessions(t)
 	a.hook("session-start")

@@ -98,7 +98,7 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 	if err != nil {
 		return fmt.Errorf("list tasks: %w", err)
 	}
-	_, _, err = hook.BaseConfig(ctx, a.env.Git, s.dir, s.repo.Branch, tasks)
+	err = a.baseEnabled(ctx, s, tasks)
 	if errors.Is(err, config.ErrNotEnabled) {
 		return nil
 	}
@@ -113,6 +113,17 @@ func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) erro
 		return nil
 	}
 	return a.announcePeers(event, s, tasks)
+}
+
+// baseEnabled succeeds when the base branch holds the config.
+// With no live task the checked-out copy only names the base, so the copy on that branch decides.
+func (a *app) baseEnabled(ctx context.Context, s peerSession, tasks []registry.Task) error {
+	cfg, base, err := hook.BaseConfig(ctx, a.env.Git, s.dir, s.repo.Branch, tasks)
+	if err != nil || registry.PinnedBase(tasks) != "" || cfg.Base == base {
+		return err
+	}
+	_, _, err = hook.BaseConfig(ctx, a.env.Git, s.dir, cfg.Base, nil)
+	return err
 }
 
 // markPeer sets or clears the failure of a session that has a record.
