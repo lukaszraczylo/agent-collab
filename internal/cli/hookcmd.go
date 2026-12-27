@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path/filepath"
 
@@ -16,13 +17,15 @@ const (
 	hookEventPreToolUse = "PreToolUse"
 	decisionDeny        = "deny"
 	maxHookInputBytes   = 1 << 20
-	subPreWrite         = "pre-write"
-	subPreWorktree      = "pre-worktree"
-	toolBash            = "Bash"
-	toolEnterWorktree   = "EnterWorktree"
-	isolationWorktree   = "worktree"
-	failOpenOn          = "1"
-	hookUsage           = "usage: collab hook pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure"
+	// A Write call carries the whole file, so the guard input has a higher limit.
+	maxToolInputBytes = 64 << 20
+	subPreWrite       = "pre-write"
+	subPreWorktree    = "pre-worktree"
+	toolBash          = "Bash"
+	toolEnterWorktree = "EnterWorktree"
+	isolationWorktree = "worktree"
+	failOpenOn        = "1"
+	hookUsage         = "usage: collab hook pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure"
 )
 
 // preToolUseInput is the part of the Claude Code PreToolUse hook input that collab reads.
@@ -136,9 +139,12 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 	default:
 		return a.usageError(hookUsage)
 	}
-	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, maxHookInputBytes))
+	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, maxToolInputBytes+1))
 	if err != nil {
 		return a.warn(err)
+	}
+	if len(data) > maxToolInputBytes {
+		return a.denyTool(fmt.Sprintf("denied: the hook input is over %d MiB, so collab cannot check it", maxToolInputBytes>>20))
 	}
 	var in preToolUseInput
 	if json.Unmarshal(data, &in) != nil {
@@ -159,8 +165,12 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 	if d.Allow {
 		return ExitOK
 	}
+	return a.denyTool(d.Reason)
+}
+
+func (a *app) denyTool(reason string) int {
 	return a.writeHookOutput(denyOutput{HookSpecificOutput: denyBody{
-		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: d.Reason,
+		HookEventName: hookEventPreToolUse, PermissionDecision: decisionDeny, PermissionDecisionReason: reason,
 	}})
 }
 

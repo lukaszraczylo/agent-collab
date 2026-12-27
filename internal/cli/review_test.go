@@ -1,9 +1,11 @@
 package cli_test
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -11,6 +13,17 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/cli"
 )
+
+func (s session) hookWith(event string, extra map[string]any) result {
+	s.h.t.Helper()
+	in := map[string]any{"session_id": s.id, "cwd": s.h.repo.Dir}
+	for k, v := range extra {
+		in[k] = v
+	}
+	data, err := json.Marshal(in)
+	require.NoError(s.h.t, err)
+	return s.h.mustOK(s.hookIn(s.h.repo.Dir, event, string(data)))
+}
 
 func TestTakeoverLaunchFailureKeepsAnOwnedTask(t *testing.T) {
 	h, f, _, b, _ := takeoverSetup(t)
@@ -68,6 +81,20 @@ func TestASpawnedSessionStaysWhileItsTaskIsQueued(t *testing.T) {
 	h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = b.socket
 	assert.Equal(t, []string{"retire", "--session", b.id, "--after", "2m0s"}, f.detached[0][2:])
 	assert.Contains(t, b.retire().out, "ended session")
+}
+
+func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
+	h := newCollab(t)
+	h.start("one", "pkg/one")
+	data, err := json.Marshal(map[string]any{
+		"tool_name": "Write", "cwd": h.repo.Dir,
+		"tool_input": map[string]string{"content": strings.Repeat("x", 2<<20), "file_path": filepath.Join(h.repo.Dir, "shared.txt")},
+	})
+	require.NoError(t, err)
+
+	r := h.mustOK(h.cli(h.repo.Dir, string(data), "hook", "pre-write"))
+
+	assert.Contains(t, r.out, `"deny"`)
 }
 
 func TestFormerHolderCannotSync(t *testing.T) {
