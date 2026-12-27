@@ -20,11 +20,12 @@ This page is for people who change `collab`. For the commands and the config, re
 | `guard` | Rejects a task that removes work that other tasks landed after it started. |
 | `hook` | Decides whether the editor hook or the git `pre-commit` hook lets a change through. |
 | `leftover` | Holds the post-rebase checks for conflict markers, scope and the ratchet. |
+| `peers` | Stores one record for each live session and renders the context text about the others. |
 | `queue` | Lands queued tasks on the base branch, one at a time. |
 | `radar` | Finds conflicts between live task branches and the base before landing. |
 | `registry` | Stores task records and the journal that all worktrees of a clone share. |
 | `scope` | Holds the path-prefix arithmetic behind task scopes. |
-| `task` | Runs the worker side of a task: start, submit, abandon, sync, adopt, intake and retry. |
+| `task` | Runs the worker side of a task: start, submit, abandon, sync, adopt, intake, retry and handoff. |
 | `testrepo` | Builds hermetic git fixture repositories for tests. |
 | `treelock` | Marks a throwaway worktree as in use by a running `collab` process. |
 
@@ -89,6 +90,16 @@ The code is `recoverLanding` and `finishLanded` in `internal/queue/finish.go`. T
 Recovery trusts an intent only when it belongs to the same submission, that is, when its `sha` equals the `SubmittedSHA` of the task. An intent of another submission stops recovery for that task. Recovery then writes a `recovery-warning` entry. Unreadable journal lines produce the same warning, because they can hide an intent.
 
 The Lean model `lean4/Collab/Landing.lean` covers these windows. Its theorem `Collab.Landing.recover_complete` is cited in `internal/queue/finish.go`.
+
+## Session handoff
+
+An offer reserves a task for one session. The task is a normal task whose owner is the label of the receiver. The offer is a second file, `offers/<task id>.json`, with the states `offered`, `accepted`, `declined`, `expired`, `lost` and `done`.
+
+All offer operations run under the registry lock (`internal/task/handoff.go`). No process watches the offers. `Reap` runs inside `collab handoff`, `collab status` and three session hooks (`internal/cli/handoffcmd.go`, `reapOffers`).
+
+`Reap` treats a session that is not in the live list as gone. Thus a caller that cannot read the list must not call it.
+
+`peers` cannot import `task`, so `internal/cli` passes the offer state to `peers.Render` as ids and states. [Session handoff](hooks.md#session-handoff) has the rules for users.
 
 ## Glossary
 

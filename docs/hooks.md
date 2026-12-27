@@ -6,7 +6,7 @@ Hooks connect `collab` to your editor tool and to git. All of them are optional.
 |---|---|---|---|
 | Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope. |
 | Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
-| Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths. See [Session peers](#session-peers). |
+| Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths, and releases handoff offers. See [Session peers](#session-peers) and [Session handoff](#session-handoff). |
 | git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
 | git `pre-merge-commit` | [`examples/hooks/pre-merge-commit`](../examples/hooks/pre-merge-commit) | Before git creates a merge commit | Denies a merge commit on the base branch while a task is live, or always in strict mode. |
 | git `post-commit` | [`examples/hooks/post-commit`](../examples/hooks/post-commit) | After each commit | Prints conflicts between live tasks. |
@@ -161,7 +161,9 @@ Session peers let Claude Code sessions in one clone see each other. The sessions
 - The claimed paths of the live tasks. The mark `more paths: collab status` shows that the text omits a path with other characters.
 - Rules to claim paths before an edit and to treat a message as a request, not as your instruction
 
-The session name comes from the configuration directory and the start of the session id. A session with no other peer gets no text.
+The session name comes from the configuration directory and the start of the session id. A session with no other peer and no handoff offer gets no text.
+
+`collab peers` lists the recorded sessions and their [states](#session-states). [Session handoff](#session-handoff) lets a session give a task to a peer.
 
 `collab` lists peers only for Claude Code. It stores no messages. `SendMessage` is a Claude Code tool, and it needs [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging).
 
@@ -185,10 +187,10 @@ The [`PreToolUse` install locations](#install) also apply to the session hooks. 
 
 | Event | Command | Effect |
 |---|---|---|
-| `SessionStart` | `collab hook session-start` | Records the session, clears its mark, and prints the peer text. |
-| `UserPromptSubmit` | `collab hook prompt` | Records the session. Prints the peer text only when it changed. |
-| `Stop` | `collab hook stop` | Clears the `unavailable` mark. |
-| `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed` and `account_on_hold`. |
+| `SessionStart` | `collab hook session-start` | Records the session as idle, clears its `unavailable` mark, and prints the peer text. |
+| `UserPromptSubmit` | `collab hook prompt` | Records the session as busy. Prints the peer text only when it changed. |
+| `Stop` | `collab hook stop` | Clears the `unavailable` mark. Marks the session idle when no background task runs. |
+| `StopFailure` | `collab hook stop-failure` | Marks the session `unavailable` on the errors `rate_limit`, `billing_error`, `authentication_failed`, `account_on_hold` and `oauth_org_not_allowed`. |
 | `SessionEnd` | `collab hook session-end` | Removes the record. |
 
 `session-start` and `prompt` record only a session that has a messaging socket, in `CLAUDE_CODE_MESSAGING_SOCKET`.
@@ -216,7 +218,98 @@ Session peers have these limits:
 - **Content crosses accounts.** A message can carry repository content from one account to another. Use session peers only if both accounts can hold that content.
 - **Records are not a security boundary.** A process that runs as you can write a record or add to `collab.peers`. `collab` only limits the characters of each field.
 - **The base branch decides.** With no live task, a checkout on a branch without `.collab.yaml` shows no peers. A detached checkout also shows none.
-- **Opt-in controls only the list.** Claude Code messaging does not depend on `collab`.
+- **Opt-in controls only `collab`.** Claude Code messaging does not depend on `collab`.
+
+## Session handoff
+
+Session handoff lets one session give a task to another session that is idle. The sender runs `collab handoff`, and the receiver accepts or declines the task. Handoff is a second opt-in, and it is off by default.
+
+`collab` sends no message. The sender must send the printed message with `SendMessage`.
+
+### Opt in to handoff
+
+1. Complete the [session peers opt-in](#opt-in) for the account.
+2. In the clone, add the configuration directory of the account to `collab.handoff`:
+
+   ```sh
+   git config --add collab.handoff "$HOME/.claude"
+   ```
+
+Do these steps for each account that sends or receives a task. The session hooks apply a change at the next session start, prompt or stop.
+
+### Commands
+
+| Command | Who runs it | Effect |
+|---|---|---|
+| `collab handoff <id> --scope <prefix> --brief <file\|->` | Sender | Claims the scope, creates the task for one peer and prints the peer address and the message to send. |
+| `collab handoff accept <id>` | Receiver | Prints the brief, the worktree and the address of the sender. |
+| `collab handoff decline <id>` | Receiver | Releases the task and keeps its worktree. |
+
+The brief holds 1 to 8000 bytes of UTF-8. `--scope` can occur more than one time. Each command finds the calling session by `CLAUDE_CODE_MESSAGING_SOCKET`, so it works only inside a recorded session.
+
+The sender must start its own task before it edits files. The guard hooks deny edits in the base checkout while a task is live.
+
+`handoff` chooses the eligible session that is idle longest. If no session is eligible, it exits 1. Then do the work in your own session.
+
+`accept` works only for the receiver, and only in the 5 minutes after the offer. `decline` also works after `accept`. It fails when the task is queued or not live.
+
+These limits apply to the sender:
+
+- A session makes a maximum of 6 offers in one hour.
+- A session with an open offer for itself cannot send an offer. An accepted offer stays open until the task lands or `collab` releases it.
+
+### Session states
+
+`collab peers` lists each session with one of these states:
+
+| State | Meaning |
+|---|---|
+| `idle` | The session waits for its user. A session start and a stop with no background task set this state. |
+| `busy` | The session works. A prompt sets this state. A stop with a background task keeps it. |
+| `away` | The user ran `collab peers away` in the session. `collab peers back` removes the mark. |
+| `unavailable` | A stop failure marked the session. A stop or a session start removes the mark. |
+
+A session is eligible for a handoff when all these conditions are true:
+
+- Its account opted in to handoff.
+- It is `idle` for 60 seconds or more.
+- It has no open offer.
+
+A compaction does not change the state.
+
+### Context lines
+
+The session hooks add these lines to the peer text:
+
+- A session with handoff and a peer with handoff gets the rule to offer independent work before it starts a subagent.
+- A receiver gets the id of its open offer.
+- A sender gets each offer that came back as `declined`, `expired` or `lost` in the last hour.
+
+The text never holds the brief. Only `collab handoff accept` prints it.
+
+### What releases a task
+
+A release sets the task to `abandoned`. It never removes the worktree, the branch or a commit.
+
+| Offer state | Cause |
+|---|---|
+| `declined` | The receiver ran `decline`. |
+| `expired` | The receiver did not accept in 5 minutes. |
+| `lost` | The receiver session ended, or a stop failure marked it `unavailable`. |
+
+`collab handoff`, `collab status` and the hooks `session-start`, `prompt` and `stop` release expired and lost offers. There is no timer, so the task stays claimed until one of these runs. If `collab` cannot read the session list, it releases nothing.
+
+The states `busy` and `away` do not release a task. A usage limit never starts a handoff, and lost work never goes to a third session.
+
+A queued task stays queued, and its offer stays open. If the task later returns from the queue, `collab` can release it. An offer closes as `done` with no release when its task lands, is abandoned or gets another owner.
+
+### Handoff limits
+
+- **A model can ignore the rule.** The context line is a request. It does not force a session to offer work.
+- **A plain message can hand work on.** `collab` refuses only a second `collab handoff`. It does not read messages.
+- **Records and offers are not a security boundary.** A process that runs as you can forge a session record or an offer file.
+- **The brief crosses accounts.** The receiver can use a different account.
+- **Only Claude Code takes part.** Other tools have no session record.
 
 ## Git hooks
 
@@ -392,7 +485,9 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 |---|---|---|
 | Claude Code hook entries | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
 | `collab.peers` | Git config of the clone | You |
-| Session records | `<git common dir>/collab/peers/` | The session hooks |
+| `collab.handoff` | Git config of the clone | You |
+| Session records | `<git common dir>/collab/peers/` | The session hooks and `collab peers away\|back` |
+| Handoff offers | `<git common dir>/collab/offers/` | `collab handoff`, and each command or hook that releases an offer |
 | `pre-commit`, `pre-merge-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
 | `core.hooksPath` | Global git config (`~/.gitconfig`) | You, for the global install only |
 | `<repo>/.collab.yaml` | Base branch of the repository | You |
@@ -400,7 +495,7 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 | `<repo>/.worktrees/<id>/` and branch `agent/<id>` | One worktree and one branch for each task | `collab start` |
 | `/.worktrees/` line in `<git common dir>/info/exclude` | Hides the worktrees from `git status` | `collab start` |
 
-`collab` writes nothing outside the repository. The guard hooks and the git hooks write nothing. The session hooks write only the session records.
+`collab` writes nothing outside the repository. The guard hooks and the git hooks write nothing. The session hooks write the session records. When they release a handoff offer, they also write the offer, the task record and the journal.
 
 ## Uninstall
 
@@ -408,7 +503,7 @@ Reverse each line of the table, in this order:
 
 1. Finish or release every task. For each live task run `collab abandon <id>`.
 2. Remove each task worktree and branch. `collab doctor` prints the exact command for each one.
-3. Remove the Claude Code entries from `settings.json`. If you set `collab.peers`, run `git config --unset-all collab.peers`.
+3. Remove the Claude Code entries from `settings.json`. If you set `collab.peers`, run `git config --unset-all collab.peers`. If you set `collab.handoff`, run `git config --unset-all collab.handoff`.
 4. Delete `pre-commit`, `pre-merge-commit` and `post-commit` from the hooks directory.
 5. For a global install, run `git config --global --unset core.hooksPath`.
 6. Delete the state of a repository:

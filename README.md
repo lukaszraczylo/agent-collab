@@ -87,6 +87,8 @@ The optional editor and git hooks are in [docs/hooks.md](docs/hooks.md).
 
 The optional session hooks show Claude Code sessions in one clone to each other, also across accounts. Each account must opt in. See [Session peers](docs/hooks.md#session-peers).
 
+With a second opt-in, a session can give a task to an idle session. See [Session handoff](docs/hooks.md#session-handoff).
+
 ## Quickstart: your first two parallel tasks
 
 This quickstart uses a scratch repository. It needs no hooks.
@@ -607,6 +609,8 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
+| `peers [away\|back]` | List the sessions of the repository and their states. `away` and `back` stop and allow handoffs to the calling session. See [Session states](docs/hooks.md#session-states). |
+| `handoff <id> --scope <prefix> --brief <file\|->` | Create a task and offer it to an idle session. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](docs/hooks.md#session-handoff). |
 | `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [docs/hooks.md](docs/hooks.md). |
 | `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [docs/hooks.md](docs/hooks.md). |
 | `hook session-start\|prompt\|stop\|session-end\|stop-failure` | Claude Code session hooks. They keep the session record and list the other sessions. They never deny. See [Session peers](docs/hooks.md#session-peers). |
@@ -874,6 +878,7 @@ State lives under `<git common dir>/collab/`. Every worktree of the clone shares
 
 - `tasks/<id>.json` holds one record per task. The `version` field holds the record format version.
 - `peers/<session id>.json` holds one record per Claude Code session that uses [session peers](docs/hooks.md#session-peers).
+- `offers/<task id>.json` holds one [handoff](docs/hooks.md#session-handoff) offer, with its brief. The file mode is 0600.
 - `journal.jsonl` holds one JSON line per event. Each line has the keys `time`, `event`, `task`, `v` (the format version) and `fields`. See [Journal events and fields](#journal-events-and-fields).
 - `registry.lock` and `land.lock` serialise writers and landings. Each file holds the pid of the process that holds the lock.
 - `ratchet/` holds the ratchet cache. Ratchet runs made by an older `collab` can leave directories there.
@@ -934,7 +939,9 @@ Every value in `fields` is a string. Durations are seconds with one decimal plac
 | `scope-changed` | `scope add`, `scope rm` | `added`, `removed`, `scope` |
 | `protect-approved` | `start --allow-protected`, `scope add --allow-protected` | `owner` |
 | `queue-moved` | `queue move` | `position`, `from`, `to` |
-| `abandoned` | `abandon` | none |
+| `abandoned` | `abandon`, and a handoff release | none |
+| `handoff-offered`, `handoff-accepted` | `handoff`, `handoff accept` | `from`, `from_session`, `to`, `to_session`, `scope` |
+| `handoff-declined`, `handoff-expired`, `handoff-lost` | `handoff decline`, and each command or hook that releases an offer | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `verified` | `verify` | `head`, `base_tip`, `phase` |
 | `landing-started` | `land` | `sha` |
 | `landing-intent` | `land`, before the fast-forward | `sha`, `head`, `base_before` |
