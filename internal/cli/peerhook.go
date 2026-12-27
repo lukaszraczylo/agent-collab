@@ -28,6 +28,8 @@ const (
 	hookEventPrompt       = "UserPromptSubmit"
 
 	messagingSocketEnv = "CLAUDE_CODE_MESSAGING_SOCKET"
+
+	noPeersText = "collab: no other session is active. The earlier peer list is void."
 )
 
 // peerHookInput is the part of the Claude Code session hook input that collab reads.
@@ -137,7 +139,7 @@ func (a *app) markPeer(s peerSession, failure string) error {
 }
 
 // announcePeers records the session and prints the context about the others.
-// prompt prints it only when it differs from what the session got last.
+// prompt prints it only when it differs from what the session got last, and voids a list that no longer holds.
 func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) error {
 	socket := a.env.Getenv(messagingSocketEnv)
 	if socket == "" {
@@ -178,8 +180,15 @@ func (a *app) announcePeers(event string, s peerSession, tasks []registry.Task) 
 			return err
 		}
 	}
-	if text == "" || (event == subPrompt && unchanged) {
+	if event == subPrompt && unchanged {
 		return nil
+	}
+	if text == "" {
+		// session-start starts from an empty record, so only prompt can have a list to void.
+		if event != subPrompt {
+			return nil
+		}
+		text = noPeersText
 	}
 	name := hookEventPrompt
 	if event == subSessionStart {

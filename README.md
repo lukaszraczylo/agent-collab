@@ -613,7 +613,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `version` | Print the version. |
 | `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
-The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [docs/hooks.md](docs/hooks.md#a-broken-collabyaml). All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
+The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the guard hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [docs/hooks.md](docs/hooks.md#a-broken-collabyaml). All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
 
 ## Exit codes
 

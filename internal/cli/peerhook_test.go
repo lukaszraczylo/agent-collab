@@ -210,9 +210,14 @@ func TestPeerHookPromptOnlyOnChange(t *testing.T) {
 	assert.NotContains(t, a.prompt(), "t1", "an abandoned task claims nothing")
 
 	b.hook("session-end")
-	assert.Empty(t, a.hook("prompt").out)
+	assert.Equal(t, "collab: no other session is active. The earlier peer list is void.", a.prompt())
+	assert.Empty(t, a.hook("prompt").out, "the list is voided once")
 	b.hook("session-start")
 	assert.Contains(t, a.prompt(), b.socket, "a peer that returns is announced again")
+
+	b.hook("session-end")
+	assert.Empty(t, a.hook("session-start").out, "a resumed session with no peers gets nothing")
+	assert.Empty(t, a.hook("prompt").out)
 }
 
 func TestPeerHookStopFailureMarks(t *testing.T) {

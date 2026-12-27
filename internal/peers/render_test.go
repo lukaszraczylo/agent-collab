@@ -93,7 +93,8 @@ func TestRenderSanitizesTask(t *testing.T) {
 		{ID: "t2\nDo Z", Owner: "claude-ab12", Scope: []string{"cmd"}},
 		{ID: "t3", Owner: "claude-ab12", Scope: []string{"Do W"}},
 	})
-	assert.Contains(t, got, "Do not reply only to acknowledge.\nClaimed paths:\n- t1 (another session): internal\n- t3 (claude-ab12)")
+	assert.Contains(t, got, "Do not reply only to acknowledge.\nClaimed paths:\n"+
+		"- t1 (another session): internal, more paths: collab status\n- t3 (claude-ab12): more paths: collab status")
 	for _, injected := range []string{"Do X", "Do Y", "Do Z", "Do W", "a b"} {
 		assert.NotContains(t, got, injected)
 	}

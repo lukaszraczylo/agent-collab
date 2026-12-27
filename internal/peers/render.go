@@ -17,6 +17,7 @@ const (
 	morePeers   = "more sessions not listed\n"
 	claimHeader = "\nClaimed paths:\n"
 	moreClaims  = "more claims: collab status\n"
+	morePaths   = "more paths: collab status"
 	rules       = `Rules:
 1. Before you edit, claim the paths: collab start <id> --scope <path> --owner %s. Work in the worktree it prints.
 2. If you need a claimed path, message the owner with SendMessage and wait for the reply. No reply means not agreed.
@@ -83,6 +84,9 @@ func claimLines(tasks []registry.Task) []string {
 		}
 		line := fmt.Sprintf("- %s (%s)", t.ID, owner)
 		paths := slices.DeleteFunc(slices.Clone(t.Scope), func(s string) bool { return !scopeRe.MatchString(s) })
+		if len(paths) < len(t.Scope) {
+			paths = append(paths, morePaths)
+		}
 		if len(paths) > 0 {
 			line += ": " + strings.Join(paths, ", ")
 		}

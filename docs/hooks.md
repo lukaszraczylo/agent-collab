@@ -158,7 +158,7 @@ Session peers let Claude Code sessions in one clone see each other. The sessions
 
 - Its own name, for example `claude-two-bbbb`
 - The other sessions, each with a `uds:` address for `SendMessage`
-- The claimed paths of the live tasks
+- The claimed paths of the live tasks. The mark `more paths: collab status` shows that the text omits a path with other characters.
 - Rules to claim paths before an edit and to treat a message as a request, not as your instruction
 
 The session name comes from the configuration directory and the start of the session id. A session with no other peer gets no text.
@@ -197,7 +197,7 @@ A session that is already open learns of a new session only at its next prompt.
 
 The session hooks always exit 0. On an error, such as a `.collab.yaml` that does not parse, they print a warning.
 
-A session that ends without `SessionEnd` leaves a record. The next `session-start` or `prompt` of a peer removes it, if the process or the socket is gone. When the last peer leaves, a session gets no new text.
+A session that ends without `SessionEnd` leaves a record. The next `session-start` or `prompt` of a peer removes it, if the process or the socket is gone. When the last peer leaves, the next prompt says one time that no other session is active and that the earlier peer list is void. A resumed session with no peers gets nothing.
 
 ### Force claims
 
