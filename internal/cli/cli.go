@@ -147,6 +147,7 @@ func commands() map[string]handler {
 		"handoff":      (*app).handoffCmd,
 		"spawn":        (*app).spawnCmd,
 		"retire":       (*app).retireCmd,
+		"statusline":   (*app).statuslineCmd,
 		"version":      (*app).versionCmd,
 	}
 }
@@ -174,6 +175,7 @@ Commands:
   verify [--ahead] [<id>] run the checks and gates now and record the result; --ahead builds on the landing in progress
   land [--wait] [<id>...] land the queued tasks, or only the named ones in that order
   status [--json] [--all] list tasks and the queue
+  statusline              one line about the repository, for the Claude Code status line
   radar [--quiet]         list conflicts between live tasks
   doctor                  list leftovers and the command that clears each
   check-write <path>      editor hook: exit 2 when the write is denied

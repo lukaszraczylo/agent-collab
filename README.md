@@ -724,6 +724,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `land [--wait] [<id>...]` | Land every queued task, or only the named tasks in the order given. A task that is unknown, repeated or not queued is an error before any landing. |
 | `status [--json] [--all]` | List live tasks with their base branch, and the queue. `--all` adds landed and abandoned tasks. It shows the landing in progress, the config warnings, the tasks with approval for protected paths, and the waived revert-guard findings. It ends with a line when commits reached the base outside `land`. `--json` adds them as `unjournalled_commits`. |
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
+| `statusline` | Print one line about the repository, for the Claude Code status line. See [Status line](#status-line). |
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
 | `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope, and a commit from a session that the task moved away from. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
@@ -738,6 +739,22 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
 The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the guard hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [docs/hooks.md](docs/hooks.md#a-broken-collabyaml). All other commands fail closed. [docs/hooks.md](docs/hooks.md) shows how to install the hooks.
+
+### Status line
+
+`collab statusline` shows the state of the repository in the Claude Code status line, for example `collab: 1 rejected | landing fix-login gates 3m | queue 2 | 3 tasks | sessions 2 busy 1 idle`. It shows only non-zero parts. It fits the terminal width minus 4 columns and drops the last parts first. It changes nothing. Outside a `collab` repository, it prints nothing.
+
+To use it, add this key to `settings.json`:
+
+```json
+"statusLine": {
+  "type": "command",
+  "command": "collab statusline",
+  "refreshInterval": 5
+}
+```
+
+The `refreshInterval` value is in seconds. It updates the line while the session is idle. If you set `padding`, the line can wrap on a narrow terminal.
 
 ## Exit codes
 

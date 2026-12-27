@@ -204,6 +204,16 @@ func commandDocs() map[string]commandDoc {
 				"Every hook fails open on an internal error.",
 			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},
+		"statusline": {
+			about: "Prints one line about the repository of the session directory, for the Claude Code status line. " +
+				"It reads the status line JSON on stdin and uses workspace.current_dir, else the working directory. " +
+				"The line shows only non-zero parts: rejected, conflicting and held tasks, the landing in progress with its age, " +
+				"the queue length, the offers that wait, the live tasks and the sessions by state. " +
+				"It fits COLUMNS minus 4 and drops the last parts first. " +
+				"Outside a collab repository it prints nothing. It changes nothing and takes no lock. " +
+				"To use it, add to settings.json: \"statusLine\": {\"type\": \"command\", \"command\": \"collab statusline\", \"refreshInterval\": 5}",
+			exits: []exitText{{text: "done, also when there is nothing to print", code: ExitOK}, {text: "usage error", code: ExitError}},
+		},
 		"peers": {
 			synopsis: "[away|back]", flagged: true,
 			about: "Lists the sessions that the session hooks recorded for this repository: the label, the state (idle, busy, away or unavailable) " +
@@ -268,12 +278,12 @@ func pingExempt(name string, args []string) bool {
 	if name == "radar" {
 		return slices.Contains(args, "--quiet")
 	}
-	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", "retire"}, name)
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", "retire", "statusline"}, name)
 }
 
 // versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.
 func versionExempt(name string) bool {
-	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand, "doctor"}, name)
+	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand, "doctor", "statusline"}, name)
 }
 
 // wantsHelp reports whether args ask for help; a "--" ends the search.
