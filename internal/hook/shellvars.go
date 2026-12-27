@@ -28,14 +28,17 @@ func literalVars(commands []shellCommand) map[string]string {
 	for _, command := range commands {
 		words := command.words
 		for i, word := range words {
-			name, value, _ := strings.Cut(word, "=")
-			switch {
-			case isAssignment(word):
+			if isAssignment(word) {
+				name, value, appends := assigned(word)
 				changed[name]++
-				if onlyAssignments(words) && !strings.Contains(value, "$") {
+				if !appends && onlyAssignments(words) && !strings.Contains(value, "$") {
 					values[name] = value
 				}
-			case i > 0 && slices.Contains([]string{"for", "read", "unset"}, words[0]):
+				continue
+			}
+			// commandWords finds the builtin after a keyword or an assignment, as in `while IFS= read`.
+			if program := commandWords(words); i > 0 && len(program) > 0 &&
+				slices.Contains([]string{"for", "read", "unset"}, program[0]) {
 				changed[word]++
 			}
 		}
@@ -48,6 +51,13 @@ func literalVars(commands []shellCommand) map[string]string {
 	return values
 }
 
+// assigned splits an assignment word. appends is true for `name+=value`.
+func assigned(word string) (name, value string, appends bool) {
+	name, value, _ = strings.Cut(word, "=")
+	name, appends = strings.CutSuffix(name, "+")
+	return name, value, appends
+}
+
 func onlyAssignments(words []string) bool {
 	return !slices.ContainsFunc(words, func(w string) bool { return !isAssignment(w) })
 }
@@ -57,7 +67,7 @@ func (v shellVars) assign(command shellCommand) {
 		return
 	}
 	for _, word := range command.words {
-		name, _, _ := strings.Cut(word, "=")
+		name, _, _ := assigned(word)
 		v.seen[name] = true
 		v.set[name] = command.certain
 	}

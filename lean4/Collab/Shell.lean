@@ -9,13 +9,15 @@ without `--detach` that the shell would run as a simple command, and `shellVars`
 assignment only when the command line shows that it runs.
 
 Omitted: quotes, heredocs, `cd` tracking and directory resolution, including the variable
-expansion of `internal/hook/shellvars.go`. The model states which commands are certain, which is
+expansion of `internal/hook/shellvars.go`, and the groups and `runs`/`chained` marks that only the
+`cd` tracking reads. The model states which commands are certain, which is
 what `shellVars.assign` reads.
 -/
 
 namespace Collab.Shell
 
-/-- What stands between the previous command and the next one (`joint`). -/
+/-- What stands between the previous command and the next one (`joint`). `cond` is both `&&` and
+`||`: certainty does not tell them apart. -/
 inductive Joint where
   | list | cond | pipe | word
   deriving DecidableEq
@@ -148,14 +150,14 @@ def lex : List Char → Lex → Lex
     else if c = ';' then lex rest t.endCommand.endList
     else if c = '&' then lex rest (t.background (s.redir || rest.head? == some '>'))
     else if c = '|' then lex rest (t.bar s.redir)
-    else if c = '(' then lex rest { t.endCommand with nest := '(' :: t.nest, before := .list }
+    else if c = '(' then lex rest { t.endCommand with nest := '(' :: t.nest }
     else if c = ')' then lex rest t.closeParen
     else if c = '`' then lex rest t.backquoted
     else if c = '}' then
       lex rest { t.put c with nest := if t.nest.head? = some '{' then t.nest.tail else t.nest }
     else if c = '#' ∧ s.inWord = false ∧ s.nest.head? ≠ some '{' then
       lex (skipComment (s.nest.contains '`') false rest) t
-    else if c = '<' then lex rest { t.endWord with redir := true }
+    else if c = '<' ∧ s.nest.head? ≠ some '{' then lex rest { t.endWord with redir := true }
     else if c = '>' then lex rest { t.put c with redir := true }
     else lex rest (t.put c)
   termination_by l => l.length
@@ -172,11 +174,11 @@ def certainty (src : String) : List Bool := (commands src).map (·.certain)
 def lead : List String :=
   ["{", "!", "if", "elif", "while", "until", "then", "do", "else", "time", "command", "exec"]
 
-/-- `isAssignment`. -/
+/-- `isAssignment`: `name=value` or `name+=value`. -/
 def isAssignment (w : String) : Bool :=
   match w.toList.splitOn '=' with
   | name :: _ :: _ =>
-    match name with
+    match (if name.getLast? = some '+' then name.dropLast else name) with
     | [] => false
     | c :: cs => (c = '_' || c.isAlpha) && cs.all (fun r => r = '_' || r.isAlphanum)
   | _ => false
@@ -272,6 +274,12 @@ theorem parameter_hash_detected : detects "echo ${v:- #}; git worktree add ../x"
 
 /-- The lexer joins a continued word before any test of it. -/
 theorem split_word_detected : detects "git work\\\ntree add ../x" = true := by decide +kernel
+
+theorem appending_prefix_detected : detects "D+=x git worktree add ../x" = true := by
+  decide +kernel
+
+theorem parameter_heredoc_operator_detected :
+    detects "echo ${v:-<<x}\ngit worktree add ../x" = true := by decide +kernel
 
 /-! ### Which assignments `shellVars` may trust -/
 

@@ -30,6 +30,8 @@ func TestWorktreeAddDetection(t *testing.T) {
 		"echo `true # note`; git worktree add ../x": true,
 		"echo ${v:- #}; git worktree add ../x":      true,
 		"git work\\\ntree add ../x":                 true,
+		"D+=x git worktree add ../x":                true,
+		"echo ${v:-<<x}\ngit worktree add ../x":     true,
 	} {
 		assert.Equal(t, detected, len(hook.WorktreeAddDirs(command, "/repo")) > 0, "%q", command)
 	}
@@ -46,8 +48,21 @@ func TestAssignmentTrust(t *testing.T) {
 		`D=/x | cat; git -C "$D" worktree add w`:    "/repo/$D",
 		`D=/x & git -C "$D" worktree add w`:         "/repo/$D",
 		`{ D=/x; }; git -C "$D" worktree add w`:     "/repo/$D",
+		`D=/x; D+=/y; git -C "$D" worktree add w`:   "/repo/$D",
 	} {
 		assert.Equal(t, []string{dir}, hook.WorktreeAddDirs(command, "/repo"), "%q", command)
+	}
+}
+
+// The model omits `cd` tracking, so no theorem covers these.
+func TestDirectoryTracking(t *testing.T) {
+	t.Parallel()
+	for command, dirs := range map[string][]string{
+		`cd /n && git worktree add w`:        {"/n"},
+		`(cd /n); git worktree add w`:        {"/repo"},
+		`false && cd /n; git worktree add w`: {"/repo", "/n"},
+	} {
+		assert.Equal(t, dirs, hook.WorktreeAddDirs(command, "/repo"), "%q", command)
 	}
 }
 

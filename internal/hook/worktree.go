@@ -113,10 +113,11 @@ func enabled(ctx context.Context, git gitx.Runner, open Opener, dir string) (boo
 // which resolves below the current directory and keeps the guard on.
 func WorktreeAddDirs(command, cwd string) []string {
 	var dirs []string
-	dir := cwd
+	at := newLocation(cwd)
 	commands := shellCommands(command)
 	vars := shellVars{values: literalVars(commands), set: map[string]bool{}, seen: map[string]bool{}}
 	for _, c := range commands {
+		at.enter(c)
 		vars.assign(c)
 		words := commandWords(c.words)
 		if len(words) == 0 {
@@ -125,15 +126,80 @@ func WorktreeAddDirs(command, cwd string) []string {
 		switch {
 		case words[0] == cdBuiltin:
 			if len(words) > 1 {
-				dir = joinDir(dir, vars.expand(words[1]))
+				at.cd(vars.expand(words[1]), c.runs)
 			}
 		case isGit(words[0]):
-			if d, ok := worktreeAddDir(words[1:], dir, vars); ok {
-				dirs = append(dirs, d)
+			for _, dir := range at.dirs {
+				if d, ok := worktreeAddDir(words[1:], dir, vars); ok {
+					dirs = append(dirs, d)
+				}
 			}
 		}
 	}
 	return dirs
+}
+
+// maxDirs bounds the directories that uncertain cd commands can add up to.
+const maxDirs = 16
+
+// shellDirs is where the shell can be at one point of a command line.
+type shellDirs struct {
+	dirs []string
+	// stayed holds where the shell is when a cd of the current `&&` chain did not run.
+	stayed []string
+}
+
+// location follows the directory through a command line, one command at a time.
+type location struct {
+	shellDirs
+	// outer holds the directories to go back to when each open group ends.
+	outer  []shellDirs
+	groups []int
+}
+
+func newLocation(cwd string) *location {
+	return &location{shellDirs: shellDirs{dirs: []string{cwd}}}
+}
+
+// enter leaves and opens the groups of c and ends the `&&` chain that c does not continue.
+func (l *location) enter(c shellCommand) {
+	same := 0
+	for same < len(l.groups) && same < len(c.groups) && l.groups[same] == c.groups[same] {
+		same++
+	}
+	if same < len(l.groups) {
+		l.shellDirs = l.outer[same]
+		l.outer, l.groups = l.outer[:same], l.groups[:same]
+	}
+	if !c.chained {
+		l.dirs, l.stayed = union(l.stayed, l.dirs), nil
+	}
+	for _, id := range c.groups[same:] {
+		l.outer, l.groups = append(l.outer, l.shellDirs), append(l.groups, id)
+	}
+}
+
+// cd moves to target. A cd that may not run keeps the old directories, so the guard stays on there.
+func (l *location) cd(target string, runs bool) {
+	moved := make([]string, len(l.dirs))
+	for i, dir := range l.dirs {
+		moved[i] = joinDir(dir, target)
+	}
+	if !runs {
+		l.stayed = union(l.stayed, l.dirs)
+	}
+	l.dirs = union(nil, moved)
+}
+
+// union returns the directories of a, then the new ones of b, at most maxDirs of them.
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, dir := range b {
+		if len(out) < maxDirs && !slices.Contains(out, dir) {
+			out = append(out, dir)
+		}
+	}
+	return out
 }
 
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.
@@ -156,6 +222,7 @@ func isGit(word string) bool { return filepath.Base(word) == gitProgram }
 
 func isAssignment(word string) bool {
 	name, _, ok := strings.Cut(word, "=")
+	name = strings.TrimSuffix(name, "+")
 	if !ok || name == "" {
 		return false
 	}

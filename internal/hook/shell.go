@@ -24,8 +24,8 @@ type joint int
 const (
 	// jointList is the start of the line, `;`, a newline or `&`: the next command runs.
 	jointList joint = iota
-	// jointCond is `&&` or `||`.
-	jointCond
+	jointAnd
+	jointOr
 	jointPipe
 	// jointWord is `)`, a closing backquote or the `&` of a redirection: the next words can belong
 	// to the command before.
@@ -40,8 +40,14 @@ var compoundWords = []string{
 
 type shellCommand struct {
 	words []string
+	// groups identifies the open subshells and substitutions, outermost first.
+	groups []int
 	// certain is true when the command line shows that the command runs in the current shell.
 	certain bool
+	// runs is certain within the innermost group.
+	runs bool
+	// chained is true when the command runs only if the one before it did, or is part of it.
+	chained bool
 }
 
 // shellCommands splits a shell command line into simple commands.
@@ -62,6 +68,8 @@ type lexer struct {
 	commands []shellCommand
 	heredocs []heredoc
 	nest     []rune
+	groups   []int
+	opened   int
 	pos      int
 	// list is the index of the first command of the current and-or list.
 	list int
@@ -92,8 +100,14 @@ func (l *lexer) endCommand() bool {
 		return false
 	}
 	l.compound = l.compound || opensCompound(l.words)
-	certain := !l.compound && len(l.nest) == 0 && l.before == jointList
-	l.commands = append(l.commands, shellCommand{words: l.words, certain: certain})
+	runs := !l.compound && l.before == jointList
+	l.commands = append(l.commands, shellCommand{
+		words:   l.words,
+		groups:  slices.Clone(l.groups),
+		certain: runs && len(l.nest) == 0,
+		runs:    runs,
+		chained: l.before == jointAnd || l.before == jointWord,
+	})
 	l.words = nil
 	return true
 }
@@ -124,6 +138,7 @@ func (l *lexer) endList() {
 func (l *lexer) doubt(i int) {
 	for ; i < len(l.commands); i++ {
 		l.commands[i].certain = false
+		l.commands[i].runs = false
 	}
 }
 
@@ -134,7 +149,22 @@ func (l *lexer) top() rune {
 	return l.nest[len(l.nest)-1]
 }
 
-func (l *lexer) pop() { l.nest = l.nest[:len(l.nest)-1] }
+// open starts a subshell or a substitution.
+func (l *lexer) open(r rune) {
+	l.nest = append(l.nest, r)
+	l.opened++
+	l.groups = append(l.groups, l.opened)
+}
+
+// closeFrom ends the construct at nest index i and every construct inside it.
+func (l *lexer) closeFrom(i int) {
+	for _, r := range l.nest[i:] {
+		if r != parameter {
+			l.groups = l.groups[:len(l.groups)-1]
+		}
+	}
+	l.nest = l.nest[:i]
+}
 
 func (l *lexer) next(r rune) bool { return l.pos < len(l.src) && l.src[l.pos] == r }
 
@@ -160,7 +190,7 @@ func (l *lexer) step() {
 		l.endWord()
 	case '\n':
 		// A line that ends in an operator goes on in the next line.
-		if l.endCommand() || (l.before != jointCond && l.before != jointPipe) {
+		if l.endCommand() || (l.before != jointAnd && l.before != jointOr && l.before != jointPipe) {
 			l.endList()
 		}
 		l.skipHeredocs()
@@ -172,13 +202,13 @@ func (l *lexer) step() {
 	case '|':
 		l.bar()
 	case '(':
+		// The first command inside keeps the operator before the parenthesis.
 		l.endCommand()
-		l.nest = append(l.nest, subshell)
-		l.before = jointList
+		l.open(subshell)
 	case ')':
 		l.endCommand()
 		if l.top() == subshell {
-			l.pop()
+			l.closeFrom(len(l.nest) - 1)
 		}
 		l.before = jointWord
 	case '`':
@@ -190,10 +220,7 @@ func (l *lexer) step() {
 	case '#':
 		l.hash()
 	case '<':
-		if !l.heredocStart() {
-			l.endWord()
-		}
-		l.redirected = l.pos
+		l.less()
 	case '>':
 		l.put(r)
 		l.redirected = l.pos
@@ -205,8 +232,20 @@ func (l *lexer) step() {
 func (l *lexer) closeBrace() {
 	l.put('}')
 	if l.top() == parameter {
-		l.pop()
+		l.closeFrom(len(l.nest) - 1)
 	}
+}
+
+// less runs after one '<'. Inside `${...}` it is text and starts no heredoc.
+func (l *lexer) less() {
+	if l.top() == parameter {
+		l.put('<')
+		return
+	}
+	if !l.heredocStart() {
+		l.endWord()
+	}
+	l.redirected = l.pos
 }
 
 // hash runs after one '#'.
@@ -225,7 +264,7 @@ func (l *lexer) ampersand() {
 	switch {
 	case l.next('&'):
 		l.pos++
-		l.before = jointCond
+		l.before = jointAnd
 	case redirect:
 		l.before = jointWord
 	case !ended && l.before == jointPipe: // `|&`
@@ -246,7 +285,7 @@ func (l *lexer) bar() {
 	switch {
 	case l.next('|'):
 		l.pos++
-		l.before = jointCond
+		l.before = jointOr
 	case redirect: // `>|`
 		l.before = jointWord
 	default:
@@ -260,7 +299,7 @@ func (l *lexer) bar() {
 func (l *lexer) backquoted() {
 	if i := slices.Index(l.nest, backquote); i >= 0 {
 		l.endCommand()
-		l.nest = l.nest[:i]
+		l.closeFrom(i)
 		l.before = jointWord
 		return
 	}
@@ -268,8 +307,7 @@ func (l *lexer) backquoted() {
 	if l.endCommand() {
 		l.doubt(len(l.commands) - 1)
 	}
-	l.nest = append(l.nest, backquote)
-	l.before = jointList
+	l.open(backquote)
 }
 
 // dollar runs after one '$'. It opens `${`, where '#' starts no comment.
