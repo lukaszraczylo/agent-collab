@@ -235,14 +235,14 @@ Session handoff lets one session give a task to another session that is idle. Th
    git config --add collab.handoff "$HOME/.claude"
    ```
 
-Do these steps for each account that sends or receives a task. The session hooks apply a change at the next session start, prompt or stop.
+Do these steps for each account that sends or receives a task. `collab handoff` and `collab handoff accept` read both keys at each call. The session hooks apply a change to the context and the session record at the next session start, prompt or stop.
 
 ### Commands
 
 | Command | Who runs it | Effect |
 |---|---|---|
 | `collab handoff <id> --scope <prefix> --brief <file\|->` | Sender | Claims the scope, creates the task for one peer and prints the peer address and the message to send. |
-| `collab handoff accept <id>` | Receiver | Prints the brief, the worktree and the address of the sender. |
+| `collab handoff accept <id>` | Receiver | Prints a warning about the brief, the brief, the worktree and the address of the sender. |
 | `collab handoff decline <id>` | Receiver | Releases the task and keeps its worktree. |
 
 The brief holds 1 to 8000 bytes of UTF-8. `--scope` can occur more than one time. Each command finds the calling session by `CLAUDE_CODE_MESSAGING_SOCKET`, so it works only inside a recorded session.
@@ -251,7 +251,9 @@ The sender must start its own task before it edits files. The guard hooks deny e
 
 `handoff` chooses the eligible session that is idle longest. If no session is eligible, it exits 1. Then do the work in your own session.
 
-`accept` works only for the receiver, and only in the 5 minutes after the offer. `decline` also works after `accept`. It fails when the task is queued or not live.
+`accept` works only for the receiver, and only in the 5 minutes after the offer. `decline` also works after `accept`. It fails when the task is queued or not live. `decline` needs no opt-in, only a recorded session.
+
+The warning names the sender session. It says that the brief is not from your user. Each line of the brief starts with `| `, so the brief cannot imitate the lines after it.
 
 These limits apply to the sender:
 
@@ -281,8 +283,9 @@ A compaction does not change the state.
 
 The session hooks add these lines to the peer text:
 
-- A session with handoff and a peer with handoff gets the rule to offer independent work before it starts a subagent.
+- A session with handoff and a peer with handoff gets a rule. If its task has two or more independent parts, it keeps one and offers the others before it starts work. The rule also applies before it starts a subagent.
 - A receiver gets the id of its open offer.
+- A receiver gets the id of each task that `collab` withdrew as `expired` or `lost` in the last hour. The line tells it to stop work.
 - A sender gets each offer that came back as `declined`, `expired` or `lost` in the last hour.
 
 The text never holds the brief. Only `collab handoff accept` prints it.
@@ -302,6 +305,17 @@ A release sets the task to `abandoned`. It never removes the worktree, the branc
 The states `busy` and `away` do not release a task. A usage limit never starts a handoff, and lost work never goes to a third session.
 
 A queued task stays queued, and its offer stays open. If the task later returns from the queue, `collab` can release it. An offer closes as `done` with no release when its task lands, is abandoned or gets another owner.
+
+### Continue a released task
+
+The branch `agent/<id>` and the worktree stay, so a new offer or a new task needs a new id.
+
+1. Read the commits with `git log <base>..agent/<id>`.
+2. Read the uncommitted files with `git -C .worktrees/<id> status`.
+3. Commit the files that you want to keep.
+4. Run `collab adopt <new-id> --branch agent/<id> --scope <prefix>`.
+
+`adopt` takes only commits. It refuses a branch that has no commit of its own. To delete the old worktree and branch, run `collab abandon --remove <id>`. It refuses uncommitted changes and unlanded commits, unless you pass `--discard`.
 
 ### Handoff limits
 
@@ -486,7 +500,7 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 | Claude Code hook entries | `~/.claude/settings.json` or `<repo>/.claude/settings.json` | You |
 | `collab.peers` | Git config of the clone | You |
 | `collab.handoff` | Git config of the clone | You |
-| Session records | `<git common dir>/collab/peers/` | The session hooks and `collab peers away\|back` |
+| Session records | `<git common dir>/collab/peers/` | The session hooks and `collab peers away\|back`. `collab peers`, `collab handoff` and `collab status` delete the records of ended sessions. |
 | Handoff offers | `<git common dir>/collab/offers/` | `collab handoff`, and each command or hook that releases an offer |
 | `pre-commit`, `pre-merge-commit` and `post-commit` | `<repo>/.git/hooks/` (one repository) or the directory in `core.hooksPath` | You |
 | `core.hooksPath` | Global git config (`~/.gitconfig`) | You, for the global install only |
@@ -495,7 +509,7 @@ Fix it by installing the hook as described above. A chained hook passes the chec
 | `<repo>/.worktrees/<id>/` and branch `agent/<id>` | One worktree and one branch for each task | `collab start` |
 | `/.worktrees/` line in `<git common dir>/info/exclude` | Hides the worktrees from `git status` | `collab start` |
 
-`collab` writes nothing outside the repository. The guard hooks and the git hooks write nothing. The session hooks write the session records. When they release a handoff offer, they also write the offer, the task record and the journal.
+`collab` writes nothing outside the repository. The guard hooks and the git hooks write nothing. The session hooks write the session records. When they release a handoff offer, they also write the offer, the task record and the journal. `collab status` can do the same release, and it can delete the records of ended sessions.
 
 ## Uninstall
 
