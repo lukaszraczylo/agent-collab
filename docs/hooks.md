@@ -267,11 +267,11 @@ These limits apply to the sender:
 
 The task keeps its worktree, its branch, its commits and its uncommitted files. The receiver becomes the owner, and `collab hook pre-write` denies your edits in that worktree. `accept` tells the receiver to run `git status` and `git log <base>..HEAD` first.
 
-A session that received a task cannot offer it again. While another session carries the task, `collab sync`, `collab submit` and `collab retry` refuse your session. The same applies to a task that a takeover moved away from your session.
+A session that received a task cannot offer it again. While another session carries the task, `collab sync`, `collab submit`, `collab retry` and `collab check-commit` refuse your session. The same applies to a task that a takeover moved away from your session.
 
 A `/clear` in the receiver does not release an offer, for a new task or a carried one. The receiver can still accept or decline it.
 
-If the offer closes as `declined`, `expired` or `lost`, the task goes back to you and stays active. You can edit it again, and the receiver cannot.
+If the offer closes as `declined`, `expired` or `lost`, the task goes back to you and stays active. You can edit it again, and the receiver cannot. The receiver stays refused when you hand the task to another session.
 
 An older `collab` binary on the same clone does not know this form. It can abandon a carried task, but it does not remove files. Update each binary that uses the clone.
 
@@ -409,7 +409,7 @@ The stop failures `rate_limit`, `billing_error`, `authentication_failed` and `ac
 
 The tasks that move are the offers that the session accepted and the tasks that it owns. A task from `collab start` without `--owner` and without `$COLLAB_OWNER` is owned by its session.
 
-`collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`. A carried task still goes back to its sender if the new session does not take it. A takeover counts the carry as one of the two moves of the task.
+`collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`. A carried task still goes back to its sender if the new session does not take it. A takeover counts the carry as one of the two moves of the task. A carry that the receiver did not take, or gave back, does not count.
 
 The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
 
@@ -426,7 +426,7 @@ If no account can take a task, an offered task goes back to its sender. A task t
 
 Install `pre-commit`, `pre-merge-commit` and `post-commit` from [`examples/hooks/`](../examples/hooks/). All scripts are POSIX `sh`. All do nothing when `collab` is not on `PATH`.
 
-`pre-commit` runs `collab check-commit`. It exits 2 on denial, which stops the commit. On the base branch it allows a commit that git makes during a merge or a rebase.
+`pre-commit` runs `collab check-commit`. It exits 2 on denial, which stops the commit. On the base branch it allows a commit that git makes during a merge or a rebase. In a session with `CLAUDE_CODE_MESSAGING_SOCKET`, it denies a commit to a task that moved away from that session. `check-commit --merge` does the same for a merge commit. A terminal without the variable is not affected.
 
 `pre-merge-commit` runs `collab check-commit --merge`. It exits 2 on denial, which stops git from creating the merge commit. It stops a merge commit on the base branch while a task is live, or at any time in strict mode. It allows a merge on a task branch. A merge that `collab land` makes does not run it, because `land` only fast-forwards.
 

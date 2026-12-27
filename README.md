@@ -453,7 +453,7 @@ In a strict repository, a write in the base checkout is denied with this text:
 write to internal/login/login.go denied: this repository runs in strict mode: the base checkout (main) is integration-only; start work with `collab start <id> --scope <prefix>` and use the task worktree
 ```
 
-When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`.
+When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`. `land` does not remove a worktree whose `HEAD` is at a commit that did not land. It keeps the worktree and the task branch and records a note.
 
 `gate_timeout` limits the run time of each gate. The value is a duration such as `45m` or `90s`. A value of `0`, or no key, sets no limit. A negative value is an error. When a gate runs longer, `land` stops it and rejects the task with the detail `gate timed out after <limit>: <gate>`. The run then continues with the next task. The limit applies to the `gates` list only.
 
@@ -726,7 +726,7 @@ A refusal prints `skipped: <reason>`, and the command exits 3. An adopted branch
 | `radar [--quiet]` | List conflicts between live tasks, and tasks that fell behind. |
 | `doctor` | List leftovers and problems, with the command that clears each. It removes nothing. See [Reading `collab doctor`](#reading-collab-doctor). |
 | `check-write <path>` | Editor hook. Denies a write outside the task scope. See [docs/hooks.md](docs/hooks.md). |
-| `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
+| `check-commit [--merge]` | Git `pre-commit` hook. Denies a commit outside the task scope, and a commit from a session that the task moved away from. With `--merge`, the git `pre-merge-commit` hook: denies a merge commit on the base branch. See [docs/hooks.md](docs/hooks.md). |
 | `peers [away\|back]` | List the sessions of the repository and their states. `away` and `back` stop and allow handoffs to the calling session. See [Session states](docs/hooks.md#session-states). |
 | `handoff <id> [--scope <prefix>] [--brief <file\|->]` | Create a task and offer it to an idle session. Without `--scope`, offer a task that you hold. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](docs/hooks.md#session-handoff). |
 | `spawn <config dir>` | Open a session of another account in a new pane. See [Session spawn](docs/hooks.md#session-spawn). |
@@ -786,7 +786,7 @@ It ends with `<n> finding(s); collab doctor removes nothing`. It exits 3 when it
 
 Before it runs the gates, `land` refuses a base checkout that has tracked changes. It stops with exit 1 and moves nothing. See [The base checkout is dirty](#the-base-checkout-is-dirty).
 
-An untracked file in the base checkout can be in the way of a task. `land` then holds that task before the gates. The task stays queued, the run continues with the next task, and `land` exits 3. It journals `base-blocked` with the `paths` field. Move or remove the file, then run `collab land` again.
+An untracked or ignored file in the base checkout can be in the way of a task. An ignored file is in the way when the task adds a path that meets it. `land` then holds that task before the gates. The task stays queued, the run continues with the next task, and `land` exits 3. It journals `base-blocked` with the `paths` field. Move or remove the file, then run `collab land` again.
 
 The rebase does not replay merge commits. `land` rejects a task when a change that only a merge commit holds is lost. Replace the branch commits with plain ones and submit again.
 
@@ -806,7 +806,7 @@ The log holds the output of every gate of the task, each after a `== gate <n>/<t
 | `ratchet` | A new output line from a `ratchet` command, compared with the base tip. See below. | It ignores the exit code of the command. |
 | `gates` | A failure of the combined tree, for example a renamed symbol that another task still uses. The first failing gate, or the first gate that exceeds `gate_timeout`, rejects the task. | Only as strong as the gate commands. Without `gate_timeout`, a gate has no time limit. With `reuse_green: on`, a matching green record skips the gates. See [Reuse green records](#reuse-green-records). |
 
-A textual conflict during the rebase sets the task to `conflict`. Run `collab sync`, resolve the files, and submit again.
+A textual conflict during the rebase sets the task to `conflict`. Run `collab sync`, resolve the files, and submit again. If you merged the base branch into the task branch and resolved it, `collab sync` refuses that merge commit and prints the remedy.
 
 ### Revert guard
 
@@ -869,6 +869,7 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 - A gate that exceeds `gate_timeout` rejects that one task with the detail `gate timed out after <limit>: <gate>`. `land` continues with the next task.
 - If a land run stops with an error, or an interrupt (SIGINT, SIGTERM or SIGHUP) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
 - If the task branch moves after `submit`, `land` bounces the task. The task returns to `active`. For a moved tip, the detail reads `branch tip moved <old>..<new> after submit; run collab sync, re-run the gate, then collab submit`. The `bounced` journal entry holds the `old_tip`, the `new_tip` and a `cause`, and the new tip again in `tip`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
+- The task worktree can have a detached `HEAD` or another branch checked out. If that `HEAD` is at a commit that did not land, `land` keeps the worktree and the task branch and records a note with the commit.
 - After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
 ## Landing outcomes
@@ -914,7 +915,7 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 
 - Symptom: the task is `landed`, but its worktree or its `agent/<id>` branch still exists, and the journal has no `landed` entry for it.
 - Confirm: `collab doctor` prints `orphan-worktree` or `orphan-branch` for the task.
-- Action: run `collab land`. Before it lands queued tasks, it removes the worktree and the branch of each landed task whose landing intent has no `landed` entry, and writes that entry with `recovered` set to `true`.
+- Action: run `collab land`. Before it lands queued tasks, it removes the worktree and the branch of each landed task whose landing intent has no `landed` entry, and writes that entry with `recovered` set to `true`. It keeps both when the worktree `HEAD` is at a commit that did not land.
 - Covered by test: `TestLandFinishesLandedTaskAfterCrash` in `internal/queue/finishlanded_test.go`. The Lean model `lean4/Collab/Landing.lean` proves that one complete run finishes a landing after a crash at any step.
 
 ### `collab land` was killed earlier
@@ -994,7 +995,7 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 
 - Symptom: `collab land` ends with exit 3 and names the task.
 - Confirm: `collab status` shows the state. See [What each landing check catches](#what-each-landing-check-catches).
-- Action: run `collab sync`, fix the files, and run `collab submit` again. See [Run a task](#run-a-task) and [Revert guard](#revert-guard).
+- Action: run `collab sync`, fix the files, and run `collab submit` again. If you merged the base branch into the task branch and resolved it, `collab sync` refuses that merge commit and prints the remedy. See [Run a task](#run-a-task) and [Revert guard](#revert-guard).
 
 ## Where state lives
 
