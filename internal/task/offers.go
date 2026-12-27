@@ -39,6 +39,8 @@ const (
 	OfferExpired  OfferState = "expired"
 	OfferLost     OfferState = "lost"
 	OfferDone     OfferState = "done"
+	// OfferWithdrawn means that another session or a terminal abandoned the task.
+	OfferWithdrawn OfferState = "withdrawn"
 )
 
 // Offer hands one task from a session to another.
@@ -63,7 +65,7 @@ func (o Offer) Open() bool { return o.State == OfferOffered || o.State == OfferA
 // The error never quotes the file content.
 func (o Offer) valid() error {
 	switch o.State {
-	case OfferOffered, OfferAccepted, OfferDeclined, OfferExpired, OfferLost, OfferDone:
+	case OfferOffered, OfferAccepted, OfferDeclined, OfferExpired, OfferLost, OfferDone, OfferWithdrawn:
 	default:
 		return errors.New("unknown state")
 	}
@@ -79,6 +81,23 @@ func (o Offer) valid() error {
 		return errors.New("invalid brief length")
 	}
 	return nil
+}
+
+// Released reports whether the offer of t was taken from its receiver, who must not edit the worktree.
+func Released(d Deps, t registry.Task) (bool, error) {
+	o, err := d.readOffer(t.ID)
+	if errors.Is(err, registry.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch o.State {
+	case OfferWithdrawn, OfferExpired, OfferLost:
+		// A later task of the same id can have another owner.
+		return o.ToLabel == t.Owner, nil
+	}
+	return false, nil
 }
 
 // Offers returns every valid offer sorted by task id. It skips invalid files and returns

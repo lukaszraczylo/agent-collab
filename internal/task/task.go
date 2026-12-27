@@ -69,8 +69,12 @@ type Deps struct {
 	Reg registry.Registry
 	// Now supplies QueuedAt; nil means time.Now.
 	Now func() time.Time
+	// Notify receives each offer that Abandon withdraws, or the reason why it cannot withdraw one.
+	Notify func(Offer, error)
 	// CommonDir is the git common directory; only the offer operations need it.
 	CommonDir string
+	// Caller is the session id of the calling session, empty outside one.
+	Caller string
 }
 
 func (d Deps) now() time.Time {

@@ -15,11 +15,12 @@ import (
 
 // Journal events of an offer.
 const (
-	EventHandoffOffered  = "handoff-offered"
-	EventHandoffAccepted = "handoff-accepted"
-	EventHandoffDeclined = "handoff-declined"
-	EventHandoffExpired  = "handoff-expired"
-	EventHandoffLost     = "handoff-lost"
+	EventHandoffOffered   = "handoff-offered"
+	EventHandoffAccepted  = "handoff-accepted"
+	EventHandoffDeclined  = "handoff-declined"
+	EventHandoffExpired   = "handoff-expired"
+	EventHandoffLost      = "handoff-lost"
+	EventHandoffWithdrawn = "handoff-withdrawn"
 )
 
 const (
@@ -340,6 +341,37 @@ func (d Deps) closeOffer(o Offer, state OfferState) (Offer, error) {
 		return o, nil
 	}
 	return o, d.journalOffer(event, o, scope)
+}
+
+// withdraw closes the open offer of an abandoned task, so its receiver gets an order to stop.
+// The task is already abandoned, so a failure goes to Notify and does not fail the caller.
+func (d Deps) withdraw(t registry.Task) {
+	if d.CommonDir == "" {
+		return
+	}
+	o, err := d.readOffer(t.ID)
+	if errors.Is(err, registry.ErrNotFound) {
+		return
+	}
+	// The receiver that abandons its own task needs no order. A reap closes that offer as done.
+	if err == nil && (!o.Open() || o.ToLabel != t.Owner || o.To == d.Caller) {
+		return
+	}
+	if err == nil {
+		o.State, o.ClosedAt = OfferWithdrawn, d.now()
+		err = d.writeOffer(o)
+	}
+	if err != nil {
+		d.notify(Offer{}, err)
+		return
+	}
+	d.notify(o, d.journalOffer(EventHandoffWithdrawn, o, t.Scope))
+}
+
+func (d Deps) notify(o Offer, err error) {
+	if d.Notify != nil {
+		d.Notify(o, err)
+	}
 }
 
 // release abandons the offered task. A queued task stays queued; its worktree and branch always stay.

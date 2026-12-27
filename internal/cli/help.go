@@ -80,7 +80,9 @@ func commandDocs() map[string]commandDoc {
 				"The worktree and the branch stay on disk unless you pass --remove; `collab doctor` prints the commands that remove them. " +
 				"--remove deletes the worktree and the branch after the state change. " +
 				"It moves the ignored files that `keep` covers to <git common dir>/collab/kept/<id> first. " +
-				"It refuses uncommitted changes and commits that are not on the base branch; --discard drops them.",
+				"It refuses uncommitted changes and commits that are not on the base branch; --discard drops them. " +
+				"If another session holds the task as a handoff, it prints the message that tells that session to stop. " +
+				"The write guard then denies edits in that worktree.",
 			exits: []exitText{exitOKText, exitErrorText},
 		},
 		"scope": {
@@ -188,7 +190,7 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure",
 			about: "Claude Code hooks. Each reads the hook JSON on stdin. " +
 				"pre-write and pre-worktree are PreToolUse hooks that print a deny response on stdout. " +
-				"pre-write (Edit, Write) denies a write outside the scope. " +
+				"pre-write (Edit, Write) denies a write outside the scope, and in the worktree of a withdrawn, expired or lost handoff. " +
 				"pre-worktree (Agent, Bash, EnterWorktree) denies a worktree made outside `collab start` in an enabled repository: " +
 				"an agent call with worktree isolation, a new EnterWorktree, and `git worktree add` without --detach. " +
 				"The PreToolUse hooks change nothing on disk. " +

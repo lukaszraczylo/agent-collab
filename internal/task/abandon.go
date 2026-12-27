@@ -73,6 +73,8 @@ func Abandon(ctx context.Context, d Deps, _ string, id string) (out registry.Tas
 		if err := d.Reg.Put(t); err != nil {
 			return fmt.Errorf("store task %q: %w", id, err)
 		}
+		// Under the same lock, so no reap can close the offer as done first.
+		defer d.withdraw(t)
 		if err := d.journal(EventAbandoned, id, nil); err != nil {
 			return err
 		}

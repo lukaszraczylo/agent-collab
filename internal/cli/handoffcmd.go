@@ -23,6 +23,8 @@ const (
 
 	offerMessage = "collab handoff offer %[1]s: run \"collab handoff accept %[1]s\""
 	ownTaskNote  = "start your own task before you edit: the base checkout refuses edits while tasks are live"
+	stopOrder    = "collab handoff %s withdrawn: stop work on it now, do not edit or commit in its worktree, " +
+		"and reply when you stopped"
 	// closedNotice is how long the sender and the receiver are told about a released offer.
 	closedNotice = time.Hour
 
@@ -199,6 +201,40 @@ func (a *app) reapOffers(ctx context.Context, commonDir string) ([]task.Offer, e
 	return offers, err
 }
 
+// callerSession returns the session id of the calling session, or "" outside a recorded one.
+func (a *app) callerSession(commonDir string) string {
+	if a.env.Getenv(messagingSocketEnv) == "" {
+		return ""
+	}
+	live, err := peers.NewStore(commonDir).Live()
+	if err != nil {
+		a.warn(err)
+		return ""
+	}
+	self, err := a.ownRecord(live)
+	if err != nil {
+		return ""
+	}
+	return self.SessionID
+}
+
+// printStopOrder tells the caller which session to stop and what to send it.
+func (a *app) printStopOrder(commonDir string, o task.Offer) {
+	live, err := peers.NewStore(commonDir).Live()
+	if err != nil {
+		a.warn(err)
+	}
+	i := slices.IndexFunc(live, func(p peers.Peer) bool { return p.SessionID == o.To })
+	if i < 0 {
+		a.printf(a.env.Stdout, "%s: was handed to session %s, which has no record. If that session is open, tell it now:\n",
+			o.Task, o.ToLabel)
+	} else {
+		a.printf(a.env.Stdout, "%s: was handed to session %s. Tell it now: send this to uds:%s with SendMessage:\n",
+			o.Task, o.ToLabel, live[i].Socket)
+	}
+	a.printf(a.env.Stdout, stopOrder+"\n", o.Task)
+}
+
 // handoffNotes picks the offers that the context of session names.
 func handoffNotes(offers []task.Offer, session string, now time.Time) peers.Handoffs {
 	var h peers.Handoffs
@@ -208,7 +244,7 @@ func handoffNotes(offers []task.Offer, session string, now time.Time) peers.Hand
 		}
 		recent := now.Sub(o.ClosedAt) <= closedNotice
 		taken := o.State == task.OfferExpired || o.State == task.OfferLost
-		if o.To == session && taken && recent {
+		if o.To == session && (taken || o.State == task.OfferWithdrawn) && recent {
 			h.Withdrawn = append(h.Withdrawn, o.Task)
 		}
 		if o.From == session && (taken || o.State == task.OfferDeclined) && recent {

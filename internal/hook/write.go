@@ -12,6 +12,8 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
 
 const gitEntry = ".git"
@@ -31,6 +33,47 @@ func CheckWrite(ctx context.Context, git gitx.Runner, open Opener, path string) 
 	if err != nil {
 		return Decision{}, fmt.Errorf("discover %s: %w", candidate, err)
 	}
+	// Before the ignore rule: a removed worktree is an ignored path of the base checkout.
+	id, releasedErr := releasedTask(open, repo.CommonDir, resolved)
+	if id != "" {
+		return deny(fmt.Sprintf(
+			"write denied: task %q was withdrawn from its session. Stop work on it and do not edit its worktree", id)), nil
+	}
+	d, err := checkPolicy(ctx, git, open, repo, resolved)
+	if releasedErr != nil {
+		d.Warnings = append(d.Warnings, releasedErr.Error())
+	}
+	return d, err
+}
+
+// releasedTask returns the id of the task whose worktree holds path and was taken from a handoff receiver.
+func releasedTask(open Opener, commonDir, path string) (string, error) {
+	tasks, err := open(commonDir).List()
+	if err != nil {
+		return "", fmt.Errorf("list tasks: %w", err)
+	}
+	for _, t := range tasks {
+		if t.State != registry.StateAbandoned || t.Worktree == "" {
+			continue
+		}
+		worktree, err := resolvePath(t.Worktree)
+		if err != nil {
+			return "", err
+		}
+		if !within(worktree, path) {
+			continue
+		}
+		released, err := task.Released(task.Deps{CommonDir: commonDir}, t)
+		if err != nil || !released {
+			return "", err
+		}
+		return t.ID, nil
+	}
+	return "", nil
+}
+
+// checkPolicy judges the resolved path by the scope rules of the checkout.
+func checkPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Repo, resolved string) (Decision, error) {
 	rel, ok := relativeTo(repo.Top, resolved)
 	if repo.Top == "" || !ok || isGitPath(rel) || within(repo.CommonDir, resolved) {
 		return allow(), nil

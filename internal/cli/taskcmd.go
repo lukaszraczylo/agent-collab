@@ -203,10 +203,27 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 	if err != nil {
 		return a.fail(err)
 	}
-	if *remove {
-		return a.abandonRemove(ctx, commonDir, pos[0], *discard)
+	deps := a.taskDeps(commonDir)
+	deps.Caller = a.callerSession(commonDir)
+	var withdrawn []task.Offer
+	deps.Notify = func(o task.Offer, err error) {
+		if err != nil {
+			a.warn(fmt.Errorf("withdraw handoff: %w", err))
+		}
+		if o.Task != "" {
+			withdrawn = append(withdrawn, o)
+		}
 	}
-	t, err := task.Abandon(ctx, a.taskDeps(commonDir), a.env.Dir, pos[0])
+	// A failure after the abandon still leaves a receiver to stop.
+	defer func() {
+		for _, o := range withdrawn {
+			a.printStopOrder(commonDir, o)
+		}
+	}()
+	if *remove {
+		return a.abandonRemove(ctx, deps, pos[0], *discard)
+	}
+	t, err := task.Abandon(ctx, deps, a.env.Dir, pos[0])
 	if err != nil {
 		return a.fail(err)
 	}
@@ -215,8 +232,8 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-func (a *app) abandonRemove(ctx context.Context, commonDir, id string, discard bool) int {
-	t, rm, err := task.Remove(ctx, a.taskDeps(commonDir), a.env.Dir, id, discard)
+func (a *app) abandonRemove(ctx context.Context, deps task.Deps, id string, discard bool) int {
+	t, rm, err := task.Remove(ctx, deps, a.env.Dir, id, discard)
 	if err != nil {
 		return a.fail(err)
 	}

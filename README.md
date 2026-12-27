@@ -256,6 +256,8 @@ Then run `collab land` from the base checkout.
 | `collab handoff accept <id>` | Take an offer. |
 | `collab handoff decline <id>` | Refuse an offer and release the task. |
 
+If you run `collab abandon` on a handed-off task, send the printed stop message to the receiver.
+
 Run `away`, `back` and `handoff` inside a session. [Session handoff](docs/hooks.md#session-handoff) describes the time limits, the states and the release of a task.
 
 ### Turn it off
@@ -1043,6 +1045,7 @@ Every value in `fields` is a string. Durations are seconds with one decimal plac
 | `protect-approved` | `start --allow-protected`, `scope add --allow-protected` | `owner` |
 | `queue-moved` | `queue move` | `position`, `from`, `to` |
 | `abandoned` | `abandon`, and a handoff release | none |
+| `handoff-withdrawn` | `abandon` of a handed-off task by another caller | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `handoff-offered`, `handoff-accepted` | `handoff`, `handoff accept` | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `handoff-declined`, `handoff-expired`, `handoff-lost` | `handoff decline`, and each command or hook that releases an offer | `from`, `from_session`, `to`, `to_session`, `scope` |
 | `verified` | `verify` | `head`, `base_tip`, `phase` |

@@ -4,7 +4,7 @@ Hooks connect `collab` to your editor tool and to git. All of them are optional.
 
 | Hook | File | Runs | Does |
 |---|---|---|---|
-| Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope. |
+| Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope, and in the worktree of a [withdrawn handoff](#stop-a-receiver). |
 | Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
 | Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths, and releases handoff offers. See [Session peers](#session-peers) and [Session handoff](#session-handoff). |
 | git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. |
@@ -285,7 +285,7 @@ The session hooks add these lines to the peer text:
 
 - A session with handoff and a peer with handoff gets a rule. If its task has two or more independent parts, it keeps one and offers the others before it starts work. The rule also applies before it starts a subagent.
 - A receiver gets the id of its open offer.
-- A receiver gets the id of each task that `collab` withdrew as `expired` or `lost` in the last hour. The line tells it to stop work.
+- A receiver gets the id of each task that `collab` closed as `withdrawn`, `expired` or `lost` in the last hour. The line tells it to stop work.
 - A sender gets each offer that came back as `declined`, `expired` or `lost` in the last hour.
 
 The text never holds the brief. Only `collab handoff accept` prints it.
@@ -299,12 +299,19 @@ A release sets the task to `abandoned`. It never removes the worktree, the branc
 | `declined` | The receiver ran `decline`. |
 | `expired` | The receiver did not accept in 5 minutes. |
 | `lost` | The receiver session ended, or a stop failure marked it `unavailable`. |
+| `withdrawn` | Another session or a terminal ran `collab abandon` on the task. |
 
 `collab handoff`, `collab status` and the hooks `session-start`, `prompt` and `stop` release expired and lost offers. There is no timer, so the task stays claimed until one of these runs. If `collab` cannot read the session list, it releases nothing.
 
 The states `busy` and `away` do not release a task. A usage limit never starts a handoff, and lost work never goes to a third session.
 
-A queued task stays queued, and its offer stays open. If the task later returns from the queue, `collab` can release it. An offer closes as `done` with no release when its task lands, is abandoned or gets another owner.
+A queued task stays queued, and its offer stays open. If the task later returns from the queue, `collab` can release it. An offer closes as `done` with no release when its task lands or gets another owner. It also closes as `done` when the receiver abandons its own task.
+
+### Stop a receiver
+
+If you run `collab abandon` on the task of a receiver, the offer closes as `withdrawn`. This applies also with `--remove`. The command prints the address of the receiver and the message to send. Send it at once, because `collab` sends no message. If you use a terminal, tell the named session.
+
+`collab hook pre-write` denies edits in the worktree of a `withdrawn`, `expired` or `lost` task. The guard stops Edit and Write calls only. It does not stop a shell command or a commit. In a bare clone, it does not cover a removed worktree.
 
 ### Continue a released task
 
@@ -316,8 +323,6 @@ The branch `agent/<id>` and the worktree stay, so a new offer or a new task need
 4. Run `collab adopt <new-id> --branch agent/<id> --scope <prefix> --owner <session name>`.
 
 `adopt` takes only commits. It refuses a branch that has no commit of its own. To delete the old worktree and branch, run `collab abandon --remove <id>`. It refuses uncommitted changes and unlanded commits, unless you pass `--discard`.
-
-Before you run `collab abandon` on the task of a receiver, message the receiver, because it gets no notice.
 
 ### Handoff limits
 
