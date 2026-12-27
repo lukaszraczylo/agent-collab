@@ -108,10 +108,10 @@ func (p policy) judgeOther(rel string) string {
 	return ""
 }
 
-// holderOf returns the first live task other than skipID whose scope covers rel.
+// holderOf returns the first live task other than skipID whose scope covers rel in any letter case.
 func (p policy) holderOf(rel, skipID string) *registry.Task {
 	for i := range p.live {
-		if p.live[i].ID != skipID && scope.Allowed(rel, p.live[i].Scope) {
+		if p.live[i].ID != skipID && scope.AllowedFold(rel, p.live[i].Scope) {
 			return &p.live[i]
 		}
 	}

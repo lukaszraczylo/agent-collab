@@ -158,3 +158,11 @@ func TestClashes(t *testing.T) {
 		})
 	}
 }
+
+func TestAllowedFold(t *testing.T) {
+	t.Parallel()
+	assert.True(t, scope.AllowedFold("PKG/A/x.go", []string{"pkg/a"}))
+	assert.True(t, scope.AllowedFold("deploy", []string{"Deploy"}))
+	assert.False(t, scope.AllowedFold("pkg/ab", []string{"PKG/A"}))
+	assert.False(t, scope.AllowedFold("x", nil, []string{}))
+}

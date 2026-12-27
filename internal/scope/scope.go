@@ -75,6 +75,19 @@ func Allowed(p string, lists ...[]string) bool {
 	return false
 }
 
+// AllowedFold is Allowed without regard to letter case. Use it only to deny:
+// a case-insensitive file system stores Pkg and pkg in one directory.
+func AllowedFold(p string, lists ...[]string) bool {
+	for _, l := range lists {
+		for _, prefix := range l {
+			if Covers(strings.ToLower(prefix), strings.ToLower(p)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Clashes lists every wanted prefix that overlaps a held prefix, compared without case.
 // A case-insensitive file system stores Pkg and pkg in one directory. Prefixes covered by a shared path never clash.
 // The result is sorted.
