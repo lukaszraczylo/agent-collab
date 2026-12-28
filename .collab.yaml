@@ -6,3 +6,5 @@ ratchet:
 shared:
   - internal/cli/cli.go
   - internal/cli/help.go
+handoff:
+  close_idle_after: 30m # idle spawned sessions tell their sender, then close
