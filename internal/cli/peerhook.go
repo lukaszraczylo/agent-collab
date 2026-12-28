@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -84,7 +87,7 @@ func (a *app) peerHook(ctx context.Context, event string) int {
 	}
 	dir := a.env.Dir
 	if in.Cwd != "" {
-		dir = a.absPath(in.Cwd)
+		dir = existingDir(a.absPath(in.Cwd))
 	}
 	repo, err := gitx.Discover(ctx, a.env.Git, dir)
 	if errors.Is(err, gitx.ErrNotRepo) {
@@ -98,6 +101,19 @@ func (a *app) peerHook(ctx context.Context, event string) int {
 		return a.warn(err)
 	}
 	return ExitOK
+}
+
+// existingDir returns dir, or its nearest parent that exists. A landing removes the worktree of a
+// session before the last stop of that session, and the hook must still find the repository.
+func existingDir(dir string) string {
+	for {
+		_, err := os.Stat(dir)
+		parent := filepath.Dir(dir)
+		if !errors.Is(err, fs.ErrNotExist) || parent == dir {
+			return dir
+		}
+		dir = parent
+	}
 }
 
 func (a *app) runPeerHook(ctx context.Context, event string, s peerSession) error {

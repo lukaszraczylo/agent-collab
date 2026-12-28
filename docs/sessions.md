@@ -345,7 +345,7 @@ After a turn with no background task and no scheduled wakeup, `collab` waits 120
 
 - `collab` started the session.
 - The session still waits since the same moment. A prompt or a peer message cancels the close.
-- No offer to it or from it is open, and it owns no unfinished task. A queued task is unfinished, because it can come back. `collab land` starts the close of a session whose work a landing ended. A queued task does not keep a session that ran out.
+- No offer to it or from it is open, and it owns no unfinished task. A queued task is unfinished, because it can come back. `collab land` and `collab abandon` start the close of a session whose work they ended. A queued task does not keep a session that ran out.
 - A session that had no task got no prompt.
 - The process is still the `claude` process that started.
 

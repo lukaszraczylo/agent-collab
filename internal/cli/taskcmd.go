@@ -255,9 +255,21 @@ func (a *app) abandonCmd(ctx context.Context, args []string) int {
 		}
 	}()
 	if *remove {
-		return a.abandonRemove(ctx, deps, pos[0], *discard)
+		code = a.abandonRemove(ctx, deps, pos[0], *discard)
+	} else {
+		code = a.abandonKeep(ctx, deps, pos[0])
 	}
-	t, err := task.Abandon(ctx, deps, a.env.Dir, pos[0])
+	if code == ExitOK {
+		// An abandon can end the work of an idle spawned session, and no stop of it follows.
+		if err := a.retireFinished(context.WithoutCancel(ctx), commonDir); err != nil {
+			a.warn(fmt.Errorf("retire finished sessions: %w", err))
+		}
+	}
+	return code
+}
+
+func (a *app) abandonKeep(ctx context.Context, deps task.Deps, id string) int {
+	t, err := task.Abandon(ctx, deps, a.env.Dir, id)
 	if err != nil {
 		return a.fail(err)
 	}

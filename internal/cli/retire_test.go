@@ -3,6 +3,7 @@ package cli_test
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -45,6 +46,7 @@ func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
 	assert.Empty(t, f.detached, "the task is open")
 
 	h.mustOK(h.base("abandon", "one"))
+	f.detached = nil
 	b.stopInput(map[string]any{"background_tasks": []string{"x"}})
 	b.stopInput(map[string]any{"session_crons": []string{"x"}})
 	assert.Empty(t, f.detached, "it waits for its own work")
@@ -62,6 +64,40 @@ func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
 	b.stopInput(nil)
 	assert.Contains(t, b.retire().out, "already told to end")
 	assert.Len(t, f.ended, 1)
+}
+
+// The landing removes the worktree before the last stop of the session that worked in it.
+func TestStopFromARemovedWorktreeStartsRetire(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	b.stopInput(map[string]any{"background_tasks": []string{"x"}})
+	h.mustOK(h.base("abandon", "one"))
+	require.Empty(t, f.detached, "the record still waits")
+
+	b.stopInput(map[string]any{"cwd": filepath.Join(h.repo.Dir, ".worktrees", "gone", "sub")})
+
+	require.Len(t, f.detached, 1)
+	assert.Contains(t, b.retire().out, "ended session "+b.id)
+}
+
+func TestAbandonStartsRetire(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{"keep the worktree", []string{"abandon", "one"}},
+		{"remove the worktree", []string{"abandon", "--remove", "one"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h, f, _, b := spawnedReceiver(t)
+			b.stopInput(nil)
+			require.Empty(t, f.detached, "the task is open")
+
+			h.mustOK(h.base(tt.args...))
+
+			require.Len(t, f.detached, 1)
+			assert.Equal(t, []string{"retire", "--session", b.id, "--after", "2m0s"}, f.detached[0][2:])
+		})
+	}
 }
 
 // mustResolve returns want when got and want are the same directory.
@@ -186,6 +222,7 @@ func TestASpentSessionKeepsATaskThatDidNotMove(t *testing.T) {
 	h, f, _, b := spawnedReceiver(t)
 	delete(h.env, "REX_BLOCK")
 	h.mustOK(h.base("abandon", "one"))
+	f.detached = nil
 	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
 
 	b.failWith("rate_limit")
