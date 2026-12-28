@@ -29,7 +29,7 @@ This page lists commands, configuration keys, variables, files, exit codes and j
 | `peers [away\|back]` | List the sessions of the repository and their states. `away` and `back` stop and allow handoffs to the calling session. See [Session states](sessions.md#session-states). |
 | `handoff <id> [--scope <prefix>...] [--gate <name>...] [--brief <file\|->]` | Create a task and offer it to an idle session. Without `--scope`, offer a task that you hold. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](sessions.md#session-handoff). |
 | `spawn <config dir>` | Open a session of another account in a new pane. See [Session spawn](sessions.md#session-spawn). |
-| `retire --session <id> [--after <duration>]` | End a finished spawned session. The stop hook starts it. |
+| `retire --session <id> [--after <duration>] [--idle]` | End a finished spawned session, or with `--idle` an [idle one](sessions.md#close-idle-sessions). The stop hook starts it. |
 | `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [Hooks](hooks.md). |
 | `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [Hooks](hooks.md). |
 | `hook session-start\|prompt\|stop\|session-end\|stop-failure` | Claude Code session hooks. They keep the session record and list the other sessions. They never deny. See [Session peers](sessions.md#session-peers). |
@@ -60,7 +60,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-wor
 | `verify_ahead` | `off` or `auto` | `off` | See [Verify ahead](running.md#verify-ahead). |
 | `verify_ahead_max_load` | number, 0 or more | `0` (the number of CPUs) | See [Verify ahead](running.md#verify-ahead). |
 | `log_retention` | integer, 0 or more | `0` (keep all) | Number of newest gate logs and `rejected/` directories to keep. |
-| `handoff` | map of `max_spawned` and `max_offers_per_hour` | none | Caps on live spawned sessions, and on the offers of one session per hour. Absent or 0 means no limit. Read from the base branch. |
+| `handoff` | map of `max_spawned`, `max_offers_per_hour` and `close_idle_after` | none | Caps on live spawned sessions and on the offers of one session per hour, and the time after which an [idle spawned session closes](sessions.md#close-idle-sessions). Absent or 0 means no limit and no idle close. Read from the base branch. |
 | `intake` | list of rules | none | Each rule has `pattern`, `scope` and `max`. See [Separate clones](running.md#separate-clones). |
 
 ## Environment variables

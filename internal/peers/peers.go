@@ -51,6 +51,7 @@ type Peer struct {
 	Spawned     bool      `json:"spawned,omitempty"`     // collab started the session
 	Waiting     bool      `json:"waiting,omitempty"`     // background tasks or crons were pending at the last stop
 	Used        bool      `json:"used,omitempty"`        // got a prompt or /clear
+	Asked       bool      `json:"asked,omitempty"`       // told its coordinator about an idle close
 }
 
 // Eligible reports whether the session can get a handoff at now.

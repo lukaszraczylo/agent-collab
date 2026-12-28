@@ -23,6 +23,7 @@ func (a *app) retireCmd(ctx context.Context, args []string) int {
 	fs := a.newFlags("retire")
 	session := fs.String("session", "", "`id` of the session to end")
 	after := fs.Duration("after", retireAfter, "how long the session must stay idle first")
+	idle := fs.Bool("idle", false, "also end a session that holds unfinished offered work, and release that work")
 	pos, code, ok := parse(fs, args)
 	if !ok {
 		return code
@@ -30,7 +31,7 @@ func (a *app) retireCmd(ctx context.Context, args []string) int {
 	if len(pos) > 0 || *session == "" {
 		return a.usageError("retire needs --session <id> and takes no other argument")
 	}
-	err := a.retire(ctx, *session, *after)
+	err := a.retire(ctx, *session, *after, *idle)
 	switch {
 	case errors.Is(err, task.ErrKeep):
 		a.printf(a.env.Stdout, "%s\n", oneLine(err.Error()))
@@ -42,7 +43,7 @@ func (a *app) retireCmd(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-func (a *app) retire(ctx context.Context, session string, after time.Duration) error {
+func (a *app) retire(ctx context.Context, session string, after time.Duration, idle bool) error {
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
 		return fmt.Errorf("locate repository: %w", err)
@@ -92,7 +93,7 @@ func (a *app) retire(ctx context.Context, session string, after time.Duration) e
 		}
 		pid, _ := peers.PID(p.Socket)
 		return a.env.Exec.Terminate(pid)
-	})
+	}, idle)
 }
 
 // retireFinished starts a retire for each idle spawned session whose work ended.
@@ -134,6 +135,11 @@ func (a *app) startRetire(s peerSession, p peers.Peer) error {
 	if err != nil || !done {
 		return err
 	}
+	return a.detachRetire(s, p, retireAfter)
+}
+
+// detachRetire starts a retire of p that outlives this command.
+func (a *app) detachRetire(s peerSession, p peers.Peer, after time.Duration, flags ...string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("find collab: %w", err)
@@ -143,5 +149,6 @@ func (a *app) startRetire(s peerSession, p peers.Peer) error {
 	if filepath.Base(dir) == gitDirName {
 		dir = filepath.Dir(dir)
 	}
-	return a.env.Exec.Detach(dir, []string{self, "retire", "--session", p.SessionID, "--after", retireAfter.String()})
+	argv := []string{self, "retire", "--session", p.SessionID, "--after", after.String()}
+	return a.env.Exec.Detach(dir, append(argv, flags...))
 }

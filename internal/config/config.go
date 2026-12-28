@@ -96,10 +96,27 @@ func (r IntakeRule) Matches(branch string) bool {
 	return err == nil && ok
 }
 
+func (h HandoffLimits) validate() error {
+	switch {
+	case h.MaxSpawned < 0:
+		return fmt.Errorf("max_spawned: want 0 or more, got %d", h.MaxSpawned)
+	case h.MaxOffersPerHour < 0:
+		return fmt.Errorf("max_offers_per_hour: want 0 or more, got %d", h.MaxOffersPerHour)
+	case h.CloseIdleAfter != 0 && h.CloseIdleAfter < minCloseIdle:
+		return fmt.Errorf("close_idle_after: want 0 or %s or more, got %s", minCloseIdle, h.CloseIdleAfter)
+	}
+	return nil
+}
+
+// minCloseIdle leaves the coordinator of an idle session time to answer.
+const minCloseIdle = 2 * time.Minute
+
 // HandoffLimits caps the sessions that handoff and spawn use. Zero means no limit.
 type HandoffLimits struct {
 	MaxSpawned       int `yaml:"max_spawned"` // live sessions that collab started
 	MaxOffersPerHour int `yaml:"max_offers_per_hour"`
+	// CloseIdleAfter ends an idle spawned session with unfinished offered work. Zero keeps it.
+	CloseIdleAfter time.Duration `yaml:"close_idle_after"`
 }
 
 // Config is the parsed .collab.yaml.
@@ -178,11 +195,8 @@ func parse(data []byte) (*Config, error) {
 	if c.LogRetention < 0 {
 		return nil, fmt.Errorf("parse %s: log_retention: want 0 or more, got %d", FileName, c.LogRetention)
 	}
-	if c.Handoff.MaxSpawned < 0 {
-		return nil, fmt.Errorf("parse %s: handoff.max_spawned: want 0 or more, got %d", FileName, c.Handoff.MaxSpawned)
-	}
-	if c.Handoff.MaxOffersPerHour < 0 {
-		return nil, fmt.Errorf("parse %s: handoff.max_offers_per_hour: want 0 or more, got %d", FileName, c.Handoff.MaxOffersPerHour)
+	if err := c.Handoff.validate(); err != nil {
+		return nil, fmt.Errorf("parse %s: handoff.%w", FileName, err)
 	}
 	switch c.ReuseGreen {
 	case "":

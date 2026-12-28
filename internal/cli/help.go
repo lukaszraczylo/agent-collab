@@ -263,13 +263,14 @@ func commandDocs() map[string]commandDoc {
 			exits: []exitText{exitOKText, {text: "error, for example no Rex or tmux terminal", code: ExitError}},
 		},
 		"retire": {
-			synopsis: "--session <id> [--after <duration>]", flagged: true,
+			synopsis: "--session <id> [--after <duration>] [--idle]", flagged: true,
 			about: "Ends a session that collab started, after the wait, with one SIGTERM. The stop hook starts it. " +
 				"It keeps the session unless all of these hold: the session still waits since the same moment, it has " +
 				"no open offer and no unfinished or queued task, and the process of its socket is the claude process that started. " +
 				"It also keeps a session without a task that got a prompt. " +
 				"A session that ran out of usage takes no place in handoff.max_spawned. " +
 				"It ends unless an offer to it is open or it still owns a task. " +
+				"With --idle, unfinished offered work does not keep it: that work is released or returned first. " +
 				"A session that a user opened is never ended.",
 			exits: []exitText{exitOKText, {text: "error, for example an unknown session id", code: ExitError}},
 		},

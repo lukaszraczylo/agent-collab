@@ -150,6 +150,11 @@ func (d Deps) limits(ctx context.Context, dir string) (config.HandoffLimits, err
 	return cfg.Handoff, nil
 }
 
+// Limits returns the handoff limits of the base branch of the clone at dir.
+func Limits(ctx context.Context, d Deps, dir string) (config.HandoffLimits, error) {
+	return d.limits(ctx, dir)
+}
+
 // Locate resolves the task id, inferring it from the checked out branch or the branch being rebased.
 func Locate(ctx context.Context, git gitx.Runner, dir, id string) (string, error) {
 	repo, err := gitx.Discover(ctx, git, dir)

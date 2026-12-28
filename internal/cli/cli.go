@@ -196,7 +196,7 @@ Commands:
   handoff accept|decline <id>
                           take or refuse a task that another session offered to this one
   spawn <config dir>      open a session of that account in a new terminal pane, with the flags of this one
-  retire --session <id> [--after <duration>]
+  retire --session <id> [--after <duration>] [--idle]
                           end a session that collab started, when its work ended
   version                 print the version
   help                    print this text

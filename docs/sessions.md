@@ -351,6 +351,21 @@ After a turn with no background task and no scheduled wakeup, `collab` waits 120
 
 A spawned session that had a task closes after its work ends, also if you typed in it before. `collab` never ends a session that you opened.
 
+### Close idle sessions
+
+A spawned session that stops with an unfinished task stays open. To close it, add this to `.collab.yaml` on the base branch. The lowest value is 2 minutes.
+
+```yaml
+handoff:
+  close_idle_after: 30m
+```
+
+1. When the session stops, the `Stop` hook gives it one more turn. In it, the session sends a message to its coordinator, the sender of the offer. The message says what is done, what is left, and when the session closes.
+2. The wait starts when that turn ends. An answer from the coordinator is a prompt, so it cancels the close. The next stop asks again.
+3. Without an answer, `collab` releases the task and sends one `SIGTERM`. A carried task goes back to its sender. A new task is abandoned, so its paths are free. The worktree, the branch and the uncommitted files stay.
+
+A session stays when its task is queued, or when it owns a task that no offer gave to it. A session that waits for a background task or a scheduled wakeup is not idle.
+
 ### What happens when an account runs out?
 
 The stop failures `rate_limit`, `billing_error`, `authentication_failed` and `account_on_hold` move the unfinished tasks of a session. The task keeps its worktree, its branch and its uncommitted files. A new session on another account continues it.

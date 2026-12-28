@@ -73,6 +73,7 @@ gate_paths:                     # paths that require an extra gate
 handoff:                        # caps on handoff and spawn; 0 or absent means no limit
   max_spawned: 4
   max_offers_per_hour: 10
+  close_idle_after: 30m       # close idle spawned sessions with unfinished work
 intake:                         # rules for `collab intake --adopt`
   - pattern: "agent/*"
     scope: ["internal/login"]

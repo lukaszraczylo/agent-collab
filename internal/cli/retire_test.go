@@ -100,6 +100,68 @@ func TestAbandonStartsRetire(t *testing.T) {
 	}
 }
 
+// stopOutput runs the stop hook of s and returns what it prints.
+func (s session) stopOutput() string {
+	s.h.t.Helper()
+	return s.h.mustOK(s.hookIn(s.h.repo.Dir, "stop", `{"session_id":"`+s.id+`","cwd":"`+s.h.repo.Dir+`"}`)).out
+}
+
+func TestIdleSessionAsksThenCloses(t *testing.T) {
+	h, f, a, b := spawnedReceiver(t)
+	h.limit("{close_idle_after: 30m}")
+
+	out := b.stopOutput()
+
+	assert.Contains(t, out, `"decision":"block"`)
+	assert.Contains(t, out, "uds:"+a.socket)
+	assert.Contains(t, out, `task \"one\"`)
+	assert.Empty(t, f.detached, "it asks before the wait starts")
+
+	assert.Empty(t, b.stopOutput(), "one question for each idle period")
+	require.Len(t, f.detached, 1)
+	assert.Equal(t, []string{"retire", "--session", b.id, "--after", "30m0s", "--idle"}, f.detached[0][2:])
+
+	assert.Contains(t, b.retire().out, "offered to it", "only --idle ends unfinished work")
+	r := h.mustOK(h.base("retire", "--session", b.id, "--after", "0s", "--idle"))
+	assert.Contains(t, r.out, "ended session "+b.id)
+	assert.Len(t, f.ended, 1)
+	assert.Contains(t, h.readFile(".git/collab/offers/one.json"), `"state":"lost"`)
+	assert.Contains(t, h.base("status").out, "no tasks")
+}
+
+func TestAnAnswerRestartsTheIdleClose(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	h.limit("{close_idle_after: 30m}")
+	b.stopOutput()
+	b.stopOutput()
+	f.during = func() { b.hook("prompt") }
+
+	r := h.mustOK(h.base("retire", "--session", b.id, "--after", "0s", "--idle"))
+
+	assert.Contains(t, r.out, "works")
+	assert.Empty(t, f.ended)
+	f.during = nil
+	assert.Contains(t, b.stopOutput(), `"decision":"block"`)
+}
+
+func TestIdleSessionStaysWithoutTheSetting(t *testing.T) {
+	_, f, _, b := spawnedReceiver(t)
+
+	assert.Empty(t, b.stopOutput())
+	assert.Empty(t, f.detached)
+}
+
+func TestIdleCloseKeepsASessionWithItsOwnTask(t *testing.T) {
+	h, f, _, b := spawnedReceiver(t)
+	h.limit("{close_idle_after: 30m}")
+	h.mustOK(h.base("start", "two", "--scope", "pkg/two", "--owner", b.peer().Label))
+
+	assert.Empty(t, b.stopOutput())
+	r := h.mustOK(h.base("retire", "--session", b.id, "--after", "0s", "--idle"))
+	assert.Contains(t, r.out, `owns task "two"`)
+	assert.Empty(t, f.ended)
+}
+
 // mustResolve returns want when got and want are the same directory.
 func mustResolve(t *testing.T, got, want string) string {
 	t.Helper()

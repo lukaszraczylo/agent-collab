@@ -288,7 +288,46 @@ func (a *app) stopPeer(ctx context.Context, s peerSession) error {
 	if err == nil {
 		err = a.startRetire(s, p)
 	}
+	if err == nil {
+		err = a.closeIdle(ctx, s, p)
+	}
 	return errors.Join(handoffErr, err, rerr)
+}
+
+// blockOutput makes the session take one more turn.
+type blockOutput struct {
+	Decision string `json:"decision"`
+	Reason   string `json:"reason"`
+}
+
+// closeIdle handles the stop of a spawned session with unfinished offered work, when the base
+// branch sets handoff.close_idle_after. The first stop makes the session tell its coordinator,
+// because collab sends no message. The next one starts the wait.
+func (a *app) closeIdle(ctx context.Context, s peerSession, p peers.Peer) error {
+	if !p.Spawned || p.Waiting || p.IdleSince.IsZero() {
+		return nil
+	}
+	deps := a.taskDeps(s.repo.CommonDir)
+	limits, err := task.Limits(ctx, deps, s.dir)
+	if err != nil || limits.CloseIdleAfter == 0 {
+		return err
+	}
+	o, ok, err := task.Idle(deps, p)
+	if err != nil || !ok {
+		return err
+	}
+	if p.Asked {
+		return a.detachRetire(s, p, limits.CloseIdleAfter, "--idle")
+	}
+	p.Asked, p.IdleSince = true, time.Time{}
+	if err := s.store.Put(p); err != nil {
+		return err
+	}
+	return json.NewEncoder(a.env.Stdout).Encode(blockOutput{Decision: "block", Reason: fmt.Sprintf(
+		"collab: task %q is not submitted. If the work is complete, commit and run `collab submit`. "+
+			"If not, send one SendMessage to your coordinator %s at uds:%s: what is done, what is left, why you "+
+			"stop, and that this session closes in %s unless it answers. Then end your turn.",
+		o.Task, o.FromLabel, o.Socket, limits.CloseIdleAfter)})
 }
 
 // handoffAllowed reports whether every opt-in that handoff needs holds.
@@ -306,6 +345,7 @@ func (a *app) selfRecord(event string, s peerSession, p peers.Peer, known bool, 
 	switch {
 	case known && event == subPrompt:
 		self = p
+		self.Asked = false
 	case known:
 		self.Shown, self.Away, self.Used = p.Shown, p.Away, p.Used
 	}
