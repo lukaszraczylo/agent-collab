@@ -403,7 +403,7 @@ func TestVerifyRejectsFindings(t *testing.T) {
 	assert.Empty(t, g.records())
 }
 
-// landingHead is a stand-in for the head of the task that lands now.
+// markLanding writes the landing marker of task, with head as the head it lands at.
 func (g *greenEnv) markLanding(task, head string) {
 	g.t.Helper()
 	path := queue.CurrentPath(g.common)

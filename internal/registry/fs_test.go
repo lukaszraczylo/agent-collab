@@ -230,7 +230,7 @@ func TestFSList(t *testing.T) {
 	t.Run("good sorted by id", func(t *testing.T) {
 		t.Parallel()
 		f := newFS(t, t.TempDir())
-		// "a.b" sorts before "a-b"? File order differs from id order for ".json" suffixes.
+		// File name order differs from id order: a-b.json and a.b.json sort before a.json.
 		for _, id := range []string{"b", "a.b", "a", "a-b"} {
 			require.NoError(t, f.Put(sampleTask(id)))
 		}

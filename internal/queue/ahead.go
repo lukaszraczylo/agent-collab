@@ -52,7 +52,7 @@ const (
 
 // AheadEvent describes one step of the automatic verify-ahead run, for the caller to show.
 type AheadEvent struct {
-	Event    string // one of the EventAhead constants
+	Event    string // EventAheadStarted, EventAheadFinished or EventAheadSkipped
 	Task     string // the task verified ahead; the landing task for a skip without a next task
 	Behind   string // the task whose landing is in progress
 	BaseTip  string // the head that the landing is predicted to make

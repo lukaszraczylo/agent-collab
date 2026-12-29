@@ -39,7 +39,6 @@ func (e *env) onBase(path string) bool {
 	return err == nil
 }
 
-// Q1.
 func TestLandKeepsCommitMadeDuringGates(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, plainCfg, nil)
@@ -78,7 +77,6 @@ func (r *raceReg) List() ([]registry.Task, error) {
 	return tasks, err
 }
 
-// Q2.
 func TestLandSkipsStaleSnapshot(t *testing.T) {
 	t.Parallel()
 	mutations := map[string]struct {
@@ -168,7 +166,6 @@ func TestLandSkipsStaleSnapshot(t *testing.T) {
 	})
 }
 
-// Q3.
 func TestLandBaseComesFromTheTaskRecord(t *testing.T) {
 	t.Parallel()
 
@@ -245,7 +242,6 @@ func TestLandBaseComesFromTheTaskRecord(t *testing.T) {
 	})
 }
 
-// Q4.
 func TestLandRejectsTreeChangedOutsideTheTask(t *testing.T) {
 	t.Parallel()
 	seed := map[string]string{"seed.txt": "seed\n", "gen.txt": "g\n", "other.txt": "orig\n"}
@@ -319,7 +315,6 @@ func TestLandRejectsTreeChangedOutsideTheTask(t *testing.T) {
 	})
 }
 
-// Q6.
 func TestLandRefusesRecordWithForeignID(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, plainCfg, nil)
@@ -341,7 +336,6 @@ func TestLandRefusesRecordWithForeignID(t *testing.T) {
 	assert.FileExists(t, keep)
 }
 
-// Q7.
 func TestLandKeepsIgnoredFilesUnderKeep(t *testing.T) {
 	t.Parallel()
 	const cfg = "base: main\nkeep:\n  - notes\n  - build/out.txt\n"
@@ -414,7 +408,6 @@ func TestLandKeepsIgnoredFilesUnderKeep(t *testing.T) {
 	})
 }
 
-// Q10.
 func TestLandCheckErrorRejectsOnlyThatTask(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, plainCfg, nil)
@@ -436,7 +429,6 @@ func TestLandCheckErrorRejectsOnlyThatTask(t *testing.T) {
 	assert.Contains(t, ev[0].Fields[queue.FieldDetail], "scanner exploded")
 }
 
-// Q11.
 func TestLandSurvivesCancelAfterFastForward(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, plainCfg, nil)
@@ -498,7 +490,6 @@ func TestLandRecoversTaskWhoseBranchIsGone(t *testing.T) {
 	assert.Empty(t, e.events(queue.EventBounced))
 }
 
-// Q13.
 func TestLandStopsWhenBaseMovesBackBeforeFastForward(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, plainCfg, nil)
@@ -520,7 +511,6 @@ func TestLandStopsWhenBaseMovesBackBeforeFastForward(t *testing.T) {
 	assert.Equal(t, rewound, e.baseSHA())
 }
 
-// Q14.
 func TestLandTreatsPathsAsLiterals(t *testing.T) {
 	t.Parallel()
 	cfg := "base: main\ngenerated:\n  - path: gen\n    regenerate: \"printf 'regen\\\\n' > 'gen/[ab].txt'\"\n"

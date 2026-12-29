@@ -18,7 +18,7 @@ import (
 
 const absGrepCmd = `grep -rn TODO "$(pwd -P)/src" || true`
 
-// killedBase reports a base run that the context or a signal cut short, as an unfixed cmdx would.
+// killedBase reports a base run that the context or a signal cut short as a plain result, not as an error.
 type killedBase struct{ dir string }
 
 func (k killedBase) Run(ctx context.Context, dir, command string) (cmdx.Result, error) {
