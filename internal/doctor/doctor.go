@@ -262,7 +262,7 @@ func (i *inspector) baseExists(ctx context.Context, base string) bool {
 
 func (i *inspector) checkDirs() error {
 	root := filepath.Join(i.repo.CommonDir, collabDir)
-	// The current landing root holds landing and ratchet trees; the old roots hold what an older binary left.
+	// The current landing root holds landing, verify and ratchet trees; the old roots hold what an older binary left.
 	if err := i.leftovers(queue.LandRoot(i.repo.CommonDir), func(name string) (string, string) {
 		if strings.HasPrefix(name, ratchetTreePrefix) {
 			return KindRatchetLeftover, "left by a ratchet run"

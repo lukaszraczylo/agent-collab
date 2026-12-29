@@ -34,7 +34,7 @@ const (
 	enableHint  = "this repository has no " + config.FileName + "; commit a " + config.FileName + " to the base branch to enable collab"
 )
 
-// version is set with -ldflags -X; it is the one package-global variable.
+// version is set with -ldflags -X.
 var version = "dev"
 
 // Env holds everything Run needs from the process, so tests can run the CLI in-process.

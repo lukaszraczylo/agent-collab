@@ -89,7 +89,7 @@ theorem recover_closed : ∀ n m : Fin 8,
     ∃ k : Fin 8, run (crashed n) ((plan (crashed n)).take m) = crashed k := by
   decide
 
-/-- The plan before `finishLanded`: a landed task was never looked at again. -/
+/-- A plan without `finishLanded`: it never looks at a landed task again. -/
 def planOld (w : World) : List Step :=
   match w.state with
   | .queued => if w.intent && !w.closed && w.onBase then .mark :: finish else landing
@@ -100,8 +100,8 @@ for good. -/
 theorem old_plan_leaves_leftovers : run (crashed 3) (planOld (crashed 3)) ≠ done := by
   decide
 
-/-- `cleanup` before the fix did nothing unless the branch still pointed at the submitted commit;
-`finishLanding` still wrote the landed entry. -/
+/-- A cleanup that acts only while the branch points at the submitted commit; the landed entry is
+still written. -/
 def cleanupOld (w : World) : World :=
   if w.ref = .submitted then run w finish else { w with closed := true }
 
@@ -111,7 +111,7 @@ theorem old_cleanup_keeps_moved_branch :
     (cleanupOld (run (crashed 3) [.rmWorktree, .moveRef])).ref = .head := by
   decide
 
-/-- The fixed cleanup finishes from the same state. -/
+/-- `cleanup` finishes from the same state. -/
 theorem cleanup_after_moved_branch :
     run (run (crashed 3) [.rmWorktree, .moveRef]) finish = done := by
   decide

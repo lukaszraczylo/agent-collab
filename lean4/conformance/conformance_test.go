@@ -37,7 +37,7 @@ func TestWorktreeAddDetection(t *testing.T) {
 	}
 }
 
-// Lean: Collab.Shell.skipped_assignment_untrusted, Collab.Shell.subshell_assignment_untrusted.
+// Lean: Collab.Shell.and_or_untrusted, Collab.Shell.subshell_assignment_untrusted.
 func TestAssignmentTrust(t *testing.T) {
 	t.Parallel()
 	for command, dir := range map[string]string{

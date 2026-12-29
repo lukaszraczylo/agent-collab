@@ -126,8 +126,8 @@ func checkPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Re
 	return allow().withWarnings(p), nil
 }
 
-// resolvePath makes path absolute-clean and follows every symlink, also a dangling one, because a
-// write follows it. Existing names take the letter case on disk. The result compares equal to the paths git reports (macOS /var versus /private/var).
+// resolvePath cleans an absolute path and follows every symlink, also a dangling one, because a
+// write follows it. Existing names take the letter case on disk, so the result matches git's paths.
 func resolvePath(path string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", fmt.Errorf("path %q is not absolute", path)

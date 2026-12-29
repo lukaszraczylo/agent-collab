@@ -47,8 +47,8 @@ func (l *lander) stateDir(sub, id string) (string, error) {
 	return p, nil
 }
 
-// LandRoot returns the directory that holds the throwaway landing and ratchet worktrees.
-// It sits beside the task worktrees, outside the git dir, because tools refuse a path with a .git segment.
+// LandRoot returns the directory of the throwaway landing, verify and ratchet worktrees. It sits
+// beside the task worktrees, not under collab/, because tools refuse a path with a .git segment.
 func LandRoot(commonDir string) string {
 	if filepath.Base(commonDir) == gitDirName {
 		return filepath.Join(filepath.Dir(commonDir), worktreesDir, landRootName)

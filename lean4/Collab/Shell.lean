@@ -230,8 +230,7 @@ def detects (src : String) : Bool :=
     | w :: rest => isGit w && worktreeAdd rest
     | [] => false
 
-/-! Each case below is a command that bash runs as `git worktree add`. The first four were
-missed before the continuation, backquote and wrapper rules (see `lean4/FINDINGS.md`). -/
+/-! Detector cases: commands that bash runs as `git worktree add` are detected, look-alikes are not. -/
 
 theorem plain_detected : detects "git worktree add ../x" = true := by decide +kernel
 
@@ -262,7 +261,7 @@ theorem comment_allowed : detects "git status # git worktree add ../x" = false :
 theorem hash_in_word_is_no_comment : detects "echo a#; git worktree add ../x" = true := by
   decide +kernel
 
-/-! ### Commands that bash runs as `git worktree add` which an earlier detector passed -/
+/-! ### Comment, `${...}`, continuation and prefix cases that bash runs as `git worktree add` -/
 
 /-- A comment inside backquotes ends at the closing backquote. -/
 theorem backquote_comment_detected :

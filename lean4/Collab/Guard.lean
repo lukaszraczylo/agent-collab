@@ -85,7 +85,7 @@ def windowRemoved (s : FileState) : Finset String := s.base \ s.tip
 def Reverts (s : FileState) : Prop :=
   (∃ l ∈ windowAdded s, l ∉ s.head) ∨ (∃ l ∈ windowRemoved s, l ∈ s.head)
 
-/-- The guard before this model: a hit only for a removed tip line from the window (`blameHits`). -/
+/-- Line removal alone (`blameHits`): a hit only for a removed tip line from the window. -/
 def flagsRemoved (s : FileState) : Prop := ∃ l ∈ windowAdded s, l ∉ s.head
 
 /-- Counterexample: the window removed `legacy()`, the task kept it from its old base. The task
@@ -101,7 +101,7 @@ theorem removed_only_misses_restore :
 The model tests ASCII letters and digits; the code tests Unicode ones. No theorem depends on the choice. -/
 def Trivial (l : String) : Prop := ∀ c ∈ l.toList, ¬ c.isAlphanum
 
-/-- The repair (`guard.restoredHits`): a task line is a restore hit when the task adds it, the
+/-- `guard.restoredHits`: a task line is a restore hit when the task adds it, the
 start of the task had it, the tip does not, and it is not trivial. -/
 def RestoreHit (s : FileState) (l : String) : Prop :=
   l ∈ s.head ∧ l ∉ s.tip ∧ l ∈ s.base ∧ ¬ Trivial l

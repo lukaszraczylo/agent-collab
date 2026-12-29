@@ -10,7 +10,7 @@ import (
 // guardBase returns the base that the revert guard measures its window from. The stored task base
 // is not trusted alone: the guard uses the older of it and the merge base of the branch and the
 // base tip, so the window can only widen. A difference is kept for the journal.
-// Lean: Collab.Guard.window_base_widens.
+// Lean: Collab.Guard.window_widens.
 func (l *lander) guardBase(ctx context.Context, wt, stored, baseTip string) (string, error) {
 	tip, err := l.git(ctx, wt, "rev-parse", headRef)
 	if err != nil {

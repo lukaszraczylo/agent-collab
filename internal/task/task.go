@@ -74,7 +74,7 @@ type Deps struct {
 	Notify func(Offer, error)
 	// Running reports whether the process of a session socket runs; nil means peers.Running.
 	Running func(socket string) bool
-	// CommonDir is the git common directory; only the offer operations need it.
+	// CommonDir is the git common directory; only the offer and spawn operations need it.
 	CommonDir string
 	// Caller is the session id of the calling session, empty outside one.
 	Caller string

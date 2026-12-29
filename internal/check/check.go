@@ -16,7 +16,7 @@ type Input struct {
 	Others    []scope.Claim // live claims of the other tasks
 	Dir       string        // worktree that holds the rebased tree
 	CommonDir string        // git common dir, for caches that outlive Dir
-	BaseSHA   string        // base tip when the task started
+	BaseSHA   string        // revert-guard window start: the task base, or an older merge base at landing
 	BaseTip   string        // base tip the task is rebased onto
 	Head      string        // rebased head
 	Task      registry.Task

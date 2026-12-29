@@ -361,7 +361,6 @@ func (f *FS) Entries() ([]Entry, error) {
 }
 
 // ReadEntries returns the decodable journal entries and the number of lines it skipped.
-// It is the API for recovery code, which must act on a non-zero skip count.
 func (f *FS) ReadEntries() ([]Entry, int, error) {
 	path := filepath.Join(f.dir, journalName)
 	data, err := os.ReadFile(path) // #nosec G304 -- fixed name under the registry dir

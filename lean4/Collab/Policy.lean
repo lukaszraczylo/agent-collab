@@ -38,8 +38,8 @@ def Common (c : Config) (p : Path) : Prop := Allowed p c.shared ∨ Allowed p c.
 def HeldByOther (f : String → String) (others : List (List Path)) (p : Path) : Prop :=
   ∃ s ∈ others, AllowedBy f p s
 
-/-- The rule before the fix, in the hook and the queue: the own scope, a shared path or a
-generated path. -/
+/-- The rule without the holder test: the own scope, a shared path or a generated path.
+`shared_drift_breaks_exclusion` shows why it is not enough. -/
 def allowedOld (c : Config) (own : List Path) (p : Path) : Prop := Allowed p own ∨ Common c p
 
 /-- Counterexample: both tasks started while `docs` was shared, so `collab start` saw no clash. A
@@ -56,7 +56,7 @@ theorem shared_drift_breaks_exclusion :
   · exact Or.inl ⟨["docs", "a.md"], by simp, List.prefix_refl _⟩
   · simp [Common, Allowed]
 
-/-- The rule after the fix (`policy.judgeOwn`, `leftover.scopeCheck`): a path that another live task
+/-- The rule of the code (`policy.judgeOwn`, `leftover.scopeCheck`): a path that another live task
 also holds must be common under the current config. -/
 def allowed (f : String → String) (c : Config) (own : List Path) (others : List (List Path))
     (p : Path) : Prop :=

@@ -34,7 +34,7 @@ var ErrCorrupt = errors.New("corrupt record")
 // ErrNewerFormat means a record was written by a newer collab than this one.
 var ErrNewerFormat = errors.New("record written by a newer collab; upgrade collab")
 
-// FormatVersion is the version of the task and journal record format that this build writes.
+// FormatVersion is the record format that this build writes; a task with extra gates uses gatedVersion.
 const FormatVersion = 1
 
 // gatedVersion marks a task with extra gates, so that a build that cannot run them refuses it.
@@ -73,24 +73,23 @@ type Supersede struct {
 
 // Task is one unit of agent work with its own worktree and branch.
 type Task struct {
-	ID           string    `json:"id"`
-	Branch       string    `json:"branch"`
-	BaseSHA      string    `json:"base_sha"`
-	Base         string    `json:"base"` // base branch, fixed at start
-	Owner        string    `json:"owner"`
-	Socket       string    `json:"socket,omitempty"` // of the session that started it and owns it
-	Worktree     string    `json:"worktree"`
-	State        State     `json:"state"`
-	Detail       string    `json:"detail,omitempty"` // why the task is in conflict or rejected state
-	SubmittedSHA string    `json:"submitted_sha,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
-	QueuedAt     time.Time `json:"queued_at,omitzero"` // zero unless queued
-	Scope        []string  `json:"scope"`
-	Gates        []string  `json:"gates,omitempty"` // extra gates requested for the task
-	// Supersedes and Version come last to minimise pointer bytes.
-	Supersedes []Supersede `json:"supersedes,omitempty"`
-	Version    int         `json:"version"`
+	ID           string      `json:"id"`
+	Branch       string      `json:"branch"`
+	BaseSHA      string      `json:"base_sha"`
+	Base         string      `json:"base"` // base branch, fixed at start
+	Owner        string      `json:"owner"`
+	Socket       string      `json:"socket,omitempty"` // of the session that started it and owns it
+	Worktree     string      `json:"worktree"`
+	State        State       `json:"state"`
+	Detail       string      `json:"detail,omitempty"` // why the task did not land, or a note on its landing
+	SubmittedSHA string      `json:"submitted_sha,omitempty"`
+	CreatedAt    time.Time   `json:"created_at"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+	QueuedAt     time.Time   `json:"queued_at,omitzero"` // zero unless queued
+	Scope        []string    `json:"scope"`
+	Gates        []string    `json:"gates,omitempty"` // extra gates requested for the task
+	Supersedes   []Supersede `json:"supersedes,omitempty"`
+	Version      int         `json:"version"`
 	// AllowProtected lets the task change a protected path (config protect: and .collab.yaml).
 	// The coordinator sets it at start or with scope add; land journals every protected landing.
 	AllowProtected bool `json:"allow_protected,omitempty"`

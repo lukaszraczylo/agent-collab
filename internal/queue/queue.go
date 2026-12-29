@@ -166,7 +166,7 @@ type GateReuse struct {
 // Outcome is the result for one queued task.
 type Outcome struct {
 	Task   string
-	State  registry.State // landed, conflict, rejected, active (bounced), or queued (held or skipped)
+	State  registry.State // landed, conflict, rejected, active (bounced) or queued (held); stored state if skipped, "" if gone
 	Detail string
 	Head   string // new base tip when landed
 	// Class is the reason class of a rejection or the cause of a bounce; Reason is its one-line summary.
