@@ -41,8 +41,8 @@ func (a *app) radarCmd(ctx context.Context, args []string) int {
 
 // landing reports a commit of a rebase that land runs, where the post-commit radar only costs time.
 func (a *app) landing(ctx context.Context) bool {
-	_, err := a.env.Git.Run(ctx, a.env.Dir, "config", "--get", queue.LandingKey)
-	return err == nil
+	out, err := a.env.Git.Run(ctx, a.env.Dir, "config", "--type=bool", "--get", queue.LandingKey)
+	return err == nil && strings.TrimSpace(out) == "true"
 }
 
 func (a *app) scan(ctx context.Context) (radar.Report, error) {
