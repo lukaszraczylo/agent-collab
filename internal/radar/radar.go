@@ -20,6 +20,10 @@ const (
 	exitConflict   = 1
 	exitMissingRef = 1
 	pathspecLit    = ":(top,literal)"
+
+	// The merge status that merge-tree --stdin reports.
+	statusClean    = "1"
+	statusConflict = "0"
 )
 
 // Pair is two refs that conflict when merged. B is the base branch name when a task conflicts with the base.
@@ -47,6 +51,9 @@ type branch struct {
 	scope []string
 }
 
+// merge is the two sides of one in-memory merge.
+type merge struct{ a, b string }
+
 // Scan merges every live task branch with the base and with every other live task branch, in memory.
 // It reads the object database only and never touches a worktree or an index.
 func Scan(ctx context.Context, git gitx.Runner, dir, base string, tasks []registry.Task) (Report, error) {
@@ -57,9 +64,17 @@ func Scan(ctx context.Context, git gitx.Runner, dir, base string, tasks []regist
 	if err != nil {
 		return Report{}, err
 	}
+	var merges []merge
+	for i, a := range branches {
+		merges = append(merges, merge{a.ref, base})
+		for _, b := range branches[i+1:] {
+			merges = append(merges, merge{a.ref, b.ref})
+		}
+	}
+	conflictsOf := merger(ctx, git, dir, merges)
 	var rep Report
 	for i, a := range branches {
-		files, err := conflicts(ctx, git, dir, a.ref, base)
+		files, err := conflictsOf(merge{a.ref, base})
 		if err != nil {
 			return Report{}, err
 		}
@@ -67,7 +82,7 @@ func Scan(ctx context.Context, git gitx.Runner, dir, base string, tasks []regist
 			rep.Pairs = append(rep.Pairs, Pair{A: a.id, B: base, Files: files})
 		}
 		for _, b := range branches[i+1:] {
-			files, err := conflicts(ctx, git, dir, a.ref, b.ref)
+			files, err := conflictsOf(merge{a.ref, b.ref})
 			if err != nil {
 				return Report{}, err
 			}
@@ -99,8 +114,13 @@ func ScanRef(ctx context.Context, git gitx.Runner, dir, label, ref, base string,
 	var pairs []Pair
 	others := []branch{{id: base, ref: base}}
 	others = append(others, branches...)
+	merges := make([]merge, len(others))
+	for i, o := range others {
+		merges[i] = merge{ref, o.ref}
+	}
+	conflictsOf := merger(ctx, git, dir, merges)
 	for _, o := range others {
-		files, err := conflicts(ctx, git, dir, ref, o.ref)
+		files, err := conflictsOf(merge{ref, o.ref})
 		if err != nil {
 			return nil, err
 		}
@@ -122,17 +142,53 @@ func liveBranches(ctx context.Context, git gitx.Runner, dir string, tasks []regi
 		if name == "" {
 			name = registry.BranchFor(t.ID)
 		}
-		ref := headsPrefix + name
-		exists, err := refExists(ctx, git, dir, ref)
-		if err != nil {
-			return nil, err
-		}
-		if exists {
-			out = append(out, branch{id: t.ID, ref: ref, scope: t.Scope})
-		}
+		out = append(out, branch{id: t.ID, ref: headsPrefix + name, scope: t.Scope})
+	}
+	out, err := existing(ctx, git, dir, out)
+	if err != nil {
+		return nil, err
 	}
 	slices.SortFunc(out, func(a, b branch) int { return strings.Compare(a.id, b.id) })
 	return out, nil
+}
+
+// existing returns the branches whose ref exists.
+func existing(ctx context.Context, git gitx.Runner, dir string, branches []branch) ([]branch, error) {
+	// Without a pattern for-each-ref lists every ref.
+	if len(branches) == 0 {
+		return nil, nil
+	}
+	// The object type makes git read each object, so a ref to a missing one fails the listing.
+	args := []string{"for-each-ref", "--format=%(refname) %(objecttype)"}
+	for _, b := range branches {
+		args = append(args, b.ref)
+	}
+	// A failed listing leaves every branch to show-ref, which names the broken ref.
+	out, err := git.Run(ctx, dir, args...)
+	if err != nil {
+		out = ""
+	}
+	// A pattern also matches the refs below it, so only an exact name counts.
+	listed := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		name, _, _ := strings.Cut(line, " ")
+		listed[name] = true
+	}
+	var found []branch
+	for _, b := range branches {
+		ok := listed[b.ref]
+		// show-ref decides for the rest: a case-insensitive file system finds a ref under another case.
+		if !ok {
+			var err error
+			if ok, err = refExists(ctx, git, dir, b.ref); err != nil {
+				return nil, err
+			}
+		}
+		if ok {
+			found = append(found, b)
+		}
+	}
+	return found, nil
 }
 
 func refExists(ctx context.Context, git gitx.Runner, dir, ref string) (bool, error) {
@@ -145,6 +201,67 @@ func refExists(ctx context.Context, git gitx.Runner, dir, ref string) (bool, err
 	default:
 		return false, fmt.Errorf("radar: check %s: %w", ref, err)
 	}
+}
+
+// merger returns a function that gives the conflicts of each listed merge. It asks git for all of
+// them at once. It merges one by one when that fails, because git does not name the failed merge.
+func merger(ctx context.Context, git gitx.Runner, dir string, merges []merge) func(merge) ([]string, error) {
+	found := batch(ctx, git, dir, merges)
+	return func(m merge) ([]string, error) {
+		if files, ok := found[m]; ok {
+			return files, nil
+		}
+		return conflicts(ctx, git, dir, m.a, m.b)
+	}
+}
+
+// batch runs all merges in one git process. It returns nil when it cannot answer for every merge.
+func batch(ctx context.Context, git gitx.Runner, dir string, merges []merge) map[merge][]string {
+	in, ok := git.(gitx.InputRunner)
+	if !ok || len(merges) < 2 {
+		return nil
+	}
+	var input strings.Builder
+	for _, m := range merges {
+		// Spaces and newlines separate the refs of the input.
+		if strings.ContainsAny(m.a+m.b, " \t\r\n\x00") {
+			return nil
+		}
+		input.WriteString(m.a + " " + m.b + "\n")
+	}
+	out, err := in.RunInput(ctx, dir, input.String(), "merge-tree", "--stdin", "--write-tree", "--name-only", "--no-messages")
+	if err != nil {
+		return nil
+	}
+	// Each record is the status, the tree id, the conflicted paths and an empty item.
+	items := strings.Split(out, "\x00")
+	found := make(map[merge][]string, len(merges))
+	for _, m := range merges {
+		end := slices.Index(items, "")
+		if end < 2 {
+			return nil
+		}
+		switch status, files := items[0], items[2:end]; {
+		case status == statusClean && len(files) == 0:
+			found[m] = nil
+		case status == statusConflict && len(files) > 0:
+			found[m] = sorted(files)
+		default:
+			return nil
+		}
+		items = items[end+1:]
+	}
+	if len(items) != 1 || items[0] != "" {
+		return nil
+	}
+	return found
+}
+
+// sorted returns a sorted copy of paths without duplicates.
+func sorted(paths []string) []string {
+	out := slices.Clone(paths)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // conflicts returns the sorted paths that a merge of a and b cannot resolve, or nil for a clean merge.
@@ -162,9 +279,7 @@ func conflicts(ctx context.Context, git gitx.Runner, dir, a, b string) ([]string
 	if len(items) < 2 {
 		return nil, fmt.Errorf("radar: merge %s with %s: conflict without a path list", a, b)
 	}
-	files := items[1:]
-	slices.Sort(files)
-	return slices.Compact(files), nil
+	return sorted(items[1:]), nil
 }
 
 func lagOf(ctx context.Context, git gitx.Runner, dir, base string, b branch) (Lag, error) {

@@ -27,6 +27,17 @@ func TestExecRun(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "initial", out)
 	})
+	t.Run("good input reaches git with the pinned settings", func(t *testing.T) {
+		t.Parallel()
+		in, ok := r.Git.(gitx.InputRunner)
+		require.True(t, ok)
+		got, err := in.RunInput(ctx, r.Dir, "hello\n", "hash-object", "--stdin")
+		require.NoError(t, err)
+		assert.Equal(t, "ce013625030ba8dba906f756967f9e9ca394464a", got)
+		got, err = in.RunInput(ctx, r.Dir, "", "config", "--get", "diff.interHunkContext")
+		require.NoError(t, err)
+		assert.Equal(t, "0", got)
+	})
 	t.Run("bad non-zero exit is a typed error", func(t *testing.T) {
 		t.Parallel()
 		_, err := r.Git.Run(ctx, r.Dir, "rev-parse", "--verify", "refs/heads/nope")

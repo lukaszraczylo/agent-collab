@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/radar"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
@@ -306,5 +307,108 @@ func TestScanRef(t *testing.T) {
 		r, _ := setup(t)
 		_, err := radar.ScanRef(context.Background(), r.Git, r.Dir, "x", "--output=y", "main", nil)
 		require.Error(t, err)
+	})
+}
+
+// countingGit counts the merge-tree processes of a scan.
+type countingGit struct {
+	gitx.InputRunner
+	merges *int
+}
+
+func (c countingGit) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if args[0] == "merge-tree" {
+		*c.merges++
+	}
+	return c.InputRunner.Run(ctx, dir, args...)
+}
+
+func (c countingGit) RunInput(ctx context.Context, dir, stdin string, args ...string) (string, error) {
+	*c.merges++
+	return c.InputRunner.RunInput(ctx, dir, stdin, args...)
+}
+
+// oneByOne hides RunInput, so a scan merges one pair per process.
+type oneByOne struct{ gitx.Runner }
+
+func counting(t *testing.T, r *testrepo.Repo) (countingGit, *int) {
+	t.Helper()
+	in, ok := r.Git.(gitx.InputRunner)
+	require.True(t, ok)
+	n := new(int)
+	return countingGit{InputRunner: in, merges: n}, n
+}
+
+func TestScanBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	setup := func(t *testing.T) (*testrepo.Repo, []registry.Task) {
+		t.Helper()
+		r := newRepo(t, map[string]string{"f.txt": fiveLines, "z.txt": fiveLines})
+		branchOff(r, "a", map[string]string{"z.txt": "A\n", "f.txt": "A\n"})
+		branchOff(r, "b", map[string]string{"g.txt": "b\n"})
+		branchOff(r, "c", map[string]string{"z.txt": "C\n", "f.txt": "C\n"})
+		onMain(r, "main edit", map[string]string{"f.txt": "M\n"})
+		return r, []registry.Task{task("a", registry.StateActive), task("b", registry.StateActive), task("c", registry.StateActive)}
+	}
+	orphan := func(r *testrepo.Repo, id string) {
+		r.Run("checkout", "-q", "--orphan", "agent/"+id)
+		r.Run("commit", "-q", "-m", "orphan")
+		r.Run("checkout", "-q", "main")
+	}
+
+	t.Run("good one process gives the report of one process per pair", func(t *testing.T) {
+		t.Parallel()
+		r, tasks := setup(t)
+		git, n := counting(t, r)
+		got, err := radar.Scan(ctx, git, r.Dir, "main", tasks)
+		require.NoError(t, err)
+		assert.Equal(t, 1, *n)
+		want, err := radar.Scan(ctx, oneByOne{r.Git}, r.Dir, "main", tasks)
+		require.NoError(t, err)
+		require.NotEmpty(t, want.Pairs)
+		assert.Equal(t, want, got)
+	})
+	t.Run("bad one unmergeable pair gives the error of one process per pair", func(t *testing.T) {
+		t.Parallel()
+		r, tasks := setup(t)
+		orphan(r, "bb")
+		tasks = append(tasks, task("bb", registry.StateActive))
+		git, n := counting(t, r)
+		_, got := radar.Scan(ctx, git, r.Dir, "main", tasks)
+		_, want := radar.Scan(ctx, oneByOne{r.Git}, r.Dir, "main", tasks)
+		require.Error(t, want)
+		require.EqualError(t, got, want.Error())
+		assert.Greater(t, *n, 1, "the batch must fail and fall back")
+
+		_, got = radar.ScanRef(ctx, git, r.Dir, "x", "refs/heads/agent/a", "main", tasks)
+		_, want = radar.ScanRef(ctx, oneByOne{r.Git}, r.Dir, "x", "refs/heads/agent/a", "main", tasks)
+		require.Error(t, want)
+		require.EqualError(t, got, want.Error())
+	})
+	t.Run("edge a base with a space is merged one by one", func(t *testing.T) {
+		t.Parallel()
+		r, tasks := setup(t)
+		got, err := radar.ScanRef(ctx, r.Git, r.Dir, "x", "refs/heads/agent/a", ":/main edit", tasks)
+		require.NoError(t, err)
+		require.NotEmpty(t, got)
+		assert.Equal(t, radar.Pair{A: "x", B: ":/main edit", Files: []string{"f.txt"}}, got[0])
+	})
+	t.Run("bad a branch that points to a missing object gives the show-ref error", func(t *testing.T) {
+		t.Parallel()
+		r, tasks := setup(t)
+		r.Write(".git/refs/heads/agent/d", "1234567890123456789012345678901234567890\n")
+		_, err := radar.Scan(ctx, r.Git, r.Dir, "main", append(tasks, task("d", registry.StateActive)))
+		require.ErrorContains(t, err, "radar: check refs/heads/agent/d: git show-ref")
+	})
+	t.Run("edge a ref below the branch name is not the branch", func(t *testing.T) {
+		t.Parallel()
+		r, tasks := setup(t)
+		r.Run("branch", "agent/d/sub", "agent/a")
+		got, err := radar.Scan(ctx, r.Git, r.Dir, "main", append(tasks, task("d", registry.StateActive)))
+		require.NoError(t, err)
+		want, err := radar.Scan(ctx, r.Git, r.Dir, "main", tasks)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
 	})
 }

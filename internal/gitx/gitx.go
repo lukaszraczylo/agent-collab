@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -36,6 +37,13 @@ var ErrNotRepo = errors.New("not a git repository")
 type Runner interface {
 	// Run executes git with args in dir and returns stdout without trailing newlines.
 	Run(ctx context.Context, dir string, args ...string) (string, error)
+}
+
+// InputRunner is a Runner that can also feed git on stdin.
+type InputRunner interface {
+	Runner
+	// RunInput is Run with stdin as the input of git.
+	RunInput(ctx context.Context, dir, stdin string, args ...string) (string, error)
 }
 
 // Error describes a git invocation that exited non-zero.
@@ -72,9 +80,19 @@ type Exec struct {
 
 // Run implements Runner.
 func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	return e.run(ctx, dir, nil, args)
+}
+
+// RunInput implements InputRunner.
+func (e Exec) RunInput(ctx context.Context, dir, stdin string, args ...string) (string, error) {
+	return e.run(ctx, dir, strings.NewReader(stdin), args)
+}
+
+func (e Exec) run(ctx context.Context, dir string, stdin io.Reader, args []string) (string, error) {
 	// The binary name is fixed; only arguments vary and they never pass through a shell.
 	cmd := exec.CommandContext(ctx, "git", slices.Concat(pinned, args)...) // #nosec G204 -- fixed binary, no shell
 	cmd.Dir = dir
+	cmd.Stdin = stdin
 	cmd.Env = slices.DeleteFunc(append(os.Environ(), e.Env...), func(kv string) bool { return strings.HasPrefix(kv, droppedEnv) })
 	// SIGINT lets git remove its lock files; SIGKILL would leave them behind.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
