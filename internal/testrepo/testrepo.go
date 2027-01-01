@@ -33,9 +33,7 @@ func New(t testing.TB) *Repo {
 	dir := tempDir(t)
 	env := hermeticEnv(tempDir(t))
 	r := &Repo{t: t, Dir: dir, Env: env, Git: gitx.Exec{Env: env}}
-	r.Run("init", "-b", "main")
-	r.Write(initialFile, "initial\n")
-	r.Commit("initial", initialFile)
+	r.copyTemplate()
 	return r
 }
 
