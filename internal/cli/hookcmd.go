@@ -227,6 +227,7 @@ func (a *app) judgeWrite(ctx context.Context, in preToolUseInput) (hook.Decision
 }
 
 // judgeWorktree denies the first worktree that the tool call would create outside collab.
+// A directory that it cannot judge gets a warning, and the others are still judged.
 func (a *app) judgeWorktree(ctx context.Context, in preToolUseInput) (hook.Decision, error) {
 	cwd := a.env.Dir
 	if in.Cwd != "" {
@@ -244,10 +245,20 @@ func (a *app) judgeWorktree(ctx context.Context, in preToolUseInput) (hook.Decis
 	case in.ToolInput.Isolation == isolationWorktree:
 		dirs = []string{cwd}
 	}
+	warned := map[string]bool{}
 	for _, dir := range dirs {
 		d, err := hook.CheckWorktree(ctx, a.env.Git, openRegistry, dir, src)
-		if err != nil || !d.Allow {
-			return d, err
+		if err == nil && a.failOpen(d) {
+			err = errors.New(d.Reason)
+		}
+		switch {
+		case err != nil:
+			if !warned[err.Error()] {
+				warned[err.Error()] = true
+				a.warn(err)
+			}
+		case !d.Allow:
+			return d, nil
 		}
 	}
 	return hook.Decision{Allow: true}, nil

@@ -133,3 +133,22 @@ func TestHookCorruptTaskRecordWarnsAndAllows(t *testing.T) {
 	assert.Equal(t, cli.ExitOK, commit.code)
 	assert.Contains(t, commit.err, "bad.json")
 }
+
+func TestHookPreWorktreeJudgesTheRepositoriesAfterAFailedOne(t *testing.T) {
+	t.Parallel()
+	broken, guarded := newCollab(t), newCollab(t)
+	tasks := filepath.Join(broken.repo.Dir, ".git", "collab", "tasks")
+	require.NoError(t, os.MkdirAll(tasks, dirMode))
+	require.NoError(t, os.WriteFile(filepath.Join(tasks, "bad.json"), []byte("{"), fileMode))
+	input, err := json.Marshal(map[string]any{
+		"tool_name": "Bash", "cwd": broken.repo.Dir,
+		"tool_input": map[string]string{"command": "git -C " + broken.repo.Dir + " worktree add ../q1; " +
+			"git -C " + guarded.repo.Dir + " worktree add ../q2"},
+	})
+	require.NoError(t, err)
+
+	got := broken.cli(broken.repo.Dir, string(input), "hook", "pre-worktree")
+
+	assert.Contains(t, got.out, `"permissionDecision":"deny"`)
+	assert.Contains(t, got.err, "bad.json")
+}
