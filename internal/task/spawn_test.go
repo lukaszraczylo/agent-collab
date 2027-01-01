@@ -54,6 +54,7 @@ func (h *handoffFixture) owner(t *testing.T, id string) (registry.State, string)
 }
 
 func TestSpawnOfferBindsOnce(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, child := h.peer(1, 0), h.child(2)
 	o, s, err := h.spawn(sender, "a")
@@ -85,6 +86,7 @@ func TestSpawnOfferBindsOnce(t *testing.T) {
 }
 
 func TestSpawnUnboundOfferLivesUntilItExpires(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender := h.peer(1, 0)
 	_, s, err := h.spawn(sender, "a")
@@ -108,6 +110,7 @@ func TestSpawnUnboundOfferLivesUntilItExpires(t *testing.T) {
 
 // A reap can hold a peer list read before the new session recorded itself.
 func TestSpawnBoundOfferSurvivesAStaleList(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, child := h.peer(1, 0), h.child(2)
 	_, s, err := h.spawn(sender, "a")
@@ -119,6 +122,7 @@ func TestSpawnBoundOfferSurvivesAStaleList(t *testing.T) {
 }
 
 func TestSpawnLimit(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_spawned: 2}")
 	sender, child := h.peer(1, 0), h.child(2)
 	_, first, err := h.spawn(sender, "a")
@@ -146,6 +150,7 @@ func TestSpawnLimit(t *testing.T) {
 }
 
 func TestSpawnedSessionCannotSpawnOrHandOff(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	self, receiver := h.child(1), h.peer(2, time.Hour)
 	self.Spawned = true
@@ -160,6 +165,7 @@ func TestSpawnedSessionCannotSpawnOrHandOff(t *testing.T) {
 }
 
 func TestCancelSpawnReleasesTheTask(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender := h.peer(1, 0)
 	_, s, err := h.spawn(sender, "a")
@@ -177,6 +183,7 @@ func TestCancelSpawnReleasesTheTask(t *testing.T) {
 }
 
 func TestHandoffSpawnWithoutAccount(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	in := task.HandoffInput{ID: "a", Scope: []string{"a/"}, Brief: "b"}
 	none := func([]string) (string, bool) { return "", false }
@@ -188,6 +195,7 @@ func TestHandoffSpawnWithoutAccount(t *testing.T) {
 }
 
 func TestAbandonClosesAnUnboundOffer(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	_, _, err := h.spawn(h.peer(1, 0), "a")
 	require.NoError(t, err)
@@ -203,6 +211,7 @@ func (h *handoffFixture) reserve(self peers.Peer) (task.Spawn, error) {
 }
 
 func TestSpawnLateBindPastTheLimit(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_spawned: 2}")
 	sender := h.peer(1, 0)
 	var spawns []task.Spawn
@@ -231,6 +240,7 @@ func TestSpawnLateBindPastTheLimit(t *testing.T) {
 }
 
 func TestSpawnedProcess(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	child := h.child(2)
 	s, err := h.reserve(h.peer(1, 0))
@@ -252,6 +262,7 @@ func TestSpawnedProcess(t *testing.T) {
 }
 
 func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_spawned: 2}")
 	sender := h.peer(1, 0)
 	dir := filepath.Join(h.Common, "collab", "spawns")
@@ -273,6 +284,7 @@ func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {
 }
 
 func TestRetireRepeatsAfterAFailedRelease(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, child := h.peer(1, 0), h.child(2)
 	child.Spawned = true

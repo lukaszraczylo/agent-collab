@@ -128,6 +128,7 @@ func (h *harness) offerFile(id string) string {
 }
 
 func TestHandoffSpawnsWhenNoPeerIsIdle(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 
 	r := h.mustOK(a.offer("one"))
@@ -158,6 +159,7 @@ func TestHandoffSpawnsWhenNoPeerIsIdle(t *testing.T) {
 }
 
 func TestSpawnedSessionCannotSpawnOrHandOffAgain(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.offer("one"))
 	b.startSpawned(f.launches[0])
@@ -177,6 +179,7 @@ func TestSpawnedSessionCannotSpawnOrHandOffAgain(t *testing.T) {
 }
 
 func TestHandoffSpawnRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(h *harness, f *fakeExec)
@@ -204,6 +207,7 @@ func TestHandoffSpawnRefusals(t *testing.T) {
 }
 
 func TestHandoffWithoutSpawnOptInKeepsItsAnswer(t *testing.T) {
+	t.Parallel()
 	h, a, _ := twoSessions(t)
 	a.handoff().hook("session-start")
 	f := &fakeExec{env: h.env}
@@ -217,6 +221,7 @@ func TestHandoffWithoutSpawnOptInKeepsItsAnswer(t *testing.T) {
 }
 
 func TestHandoffSpawnLaunchFailureReleases(t *testing.T) {
+	t.Parallel()
 	h, f, a, _ := spawnSetup(t)
 	f.err = errors.New("pane boom")
 
@@ -229,6 +234,7 @@ func TestHandoffSpawnLaunchFailureReleases(t *testing.T) {
 }
 
 func TestSpawnCommand(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.limit("{max_spawned: 2}")
 
@@ -251,6 +257,7 @@ func TestSpawnCommand(t *testing.T) {
 }
 
 func TestSpawnAndHandoffNeedTheCallersClaudeProcess(t *testing.T) {
+	t.Parallel()
 	socketPID := os.Getpid()
 	for name, procs := range map[string]map[int]string{
 		"socket of another session": {collabPID: "4000 zsh", 4000: "1 claude --dangerously-skip-permissions"},
@@ -285,6 +292,7 @@ func TestSpawnAndHandoffNeedTheCallersClaudeProcess(t *testing.T) {
 }
 
 func TestSpawnAcceptsTheClaudeProcessUnderShells(t *testing.T) {
+	t.Parallel()
 	for _, argv := range []string{
 		"claude", "/x/.local/share/claude/versions/2.1.0 --model opus", "node /x/claude/cli.js",
 	} {
@@ -303,6 +311,7 @@ func TestSpawnAcceptsTheClaudeProcessUnderShells(t *testing.T) {
 }
 
 func TestSpawnedMarkFollowsTheProcess(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.offer("one"))
 	b.startSpawned(f.launches[0])
@@ -322,6 +331,7 @@ func TestSpawnedMarkFollowsTheProcess(t *testing.T) {
 }
 
 func TestPeerHookRecordsWithoutAnAbsoluteAccount(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.config = ""
 

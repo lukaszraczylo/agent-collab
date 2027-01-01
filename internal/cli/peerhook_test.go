@@ -113,6 +113,7 @@ func twoSessions(t *testing.T) (h *harness, a, b session) {
 }
 
 func TestPeerHookSecondSessionSeesFirst(t *testing.T) {
+	t.Parallel()
 	_, a, b := twoSessions(t)
 	r := a.hook("session-start")
 	assert.Empty(t, r.out, "no peers yet")
@@ -125,6 +126,7 @@ func TestPeerHookSecondSessionSeesFirst(t *testing.T) {
 }
 
 func TestPeerHookThreeAccounts(t *testing.T) {
+	t.Parallel()
 	h, a, b := twoSessions(t)
 	c := newSession(t, h, "cccc3333", ".claude-three").optIn()
 	a.hook("session-start")
@@ -145,6 +147,7 @@ func TestPeerHookThreeAccounts(t *testing.T) {
 }
 
 func TestPeerHookNotOptedIn(t *testing.T) {
+	t.Parallel()
 	t.Run("account not listed", func(t *testing.T) {
 		h := newCollab(t)
 		a := newSession(t, h, "aaaa1111", ".claude-one")
@@ -177,6 +180,7 @@ func TestPeerHookNotOptedIn(t *testing.T) {
 }
 
 func TestPeerHookReadsConfigFromBase(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		baseCfg, branchCfg string
 		enabled, warns     bool
@@ -210,6 +214,7 @@ const noPeers = "collab: no other session is active. The earlier peer list is vo
 	"Claims of a departed session can remain: check `collab status`."
 
 func TestPeerHookPromptOnlyOnChange(t *testing.T) {
+	t.Parallel()
 	h, a, b := twoSessions(t)
 	a.hook("session-start")
 	b.hook("session-start")
@@ -244,6 +249,7 @@ func TestPeerHookPromptOnlyOnChange(t *testing.T) {
 }
 
 func TestPeerHookSessionStartRepairsRecord(t *testing.T) {
+	t.Parallel()
 	_, a, b := twoSessions(t)
 	b.hook("session-start")
 	require.NoError(t, os.WriteFile(a.record(), []byte("{"), fileMode))
@@ -255,6 +261,7 @@ func TestPeerHookSessionStartRepairsRecord(t *testing.T) {
 }
 
 func TestPeerHookStopFailureMarks(t *testing.T) {
+	t.Parallel()
 	_, a, b := twoSessions(t)
 	a.hook("session-start")
 	b.hook("session-start")
@@ -276,6 +283,7 @@ func TestPeerHookStopFailureMarks(t *testing.T) {
 }
 
 func TestPeerHookSessionEndRemoves(t *testing.T) {
+	t.Parallel()
 	h, a, b := twoSessions(t)
 	a.hook("session-start")
 	b.hook("session-start")
@@ -290,6 +298,7 @@ func TestPeerHookSessionEndRemoves(t *testing.T) {
 }
 
 func TestPeerHookFailsOpen(t *testing.T) {
+	t.Parallel()
 	events := []string{"session-start", "prompt", "stop", "session-end", "stop-failure"}
 	check := func(t *testing.T, r result, warns bool) {
 		t.Helper()
@@ -363,6 +372,7 @@ func (s session) stopWith(n int) {
 }
 
 func TestPeerHookIdleState(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.handoff().hook("session-start")
 	assert.False(t, a.peer().IdleSince.IsZero(), "a new session is idle")
@@ -383,6 +393,7 @@ func TestPeerHookIdleState(t *testing.T) {
 }
 
 func TestPeerHookLargePrompt(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.hook("session-start")
 	require.False(t, a.peer().IdleSince.IsZero())
@@ -397,6 +408,7 @@ func TestPeerHookLargePrompt(t *testing.T) {
 }
 
 func TestPeerHookRefreshesHandoff(t *testing.T) {
+	t.Parallel()
 	h, a, _ := twoSessions(t)
 	a.hook("session-start")
 	assert.False(t, a.peer().Handoff, "off by default")
@@ -423,6 +435,7 @@ func TestPeerHookRefreshesHandoff(t *testing.T) {
 }
 
 func TestPeerHookStopFailureOrgNotAllowed(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.hook("session-start")
 	a.fail("oauth_org_not_allowed")
@@ -430,6 +443,7 @@ func TestPeerHookStopFailureOrgNotAllowed(t *testing.T) {
 }
 
 func TestPeerHookKeepsAway(t *testing.T) {
+	t.Parallel()
 	h, a, _ := twoSessions(t)
 	a.hook("session-start")
 	h.env["CLAUDE_CODE_MESSAGING_SOCKET"] = a.socket
@@ -443,6 +457,7 @@ func TestPeerHookKeepsAway(t *testing.T) {
 }
 
 func TestPeersCommand(t *testing.T) {
+	t.Parallel()
 	h, a, b := twoSessions(t)
 	assert.Equal(t, "no sessions\n", h.mustOK(h.base("peers")).out)
 
@@ -502,6 +517,7 @@ func (f failKeyGit) Run(ctx context.Context, dir string, args ...string) (string
 }
 
 func TestPeerHookRevokesWhenNotEnabled(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		disable func(*harness)
 		warns   bool
@@ -543,6 +559,7 @@ func (s session) compact() {
 }
 
 func TestPeerHookCompactKeepsIdleState(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.compact()
 	assert.True(t, a.peer().IdleSince.IsZero(), "no record: the compaction can be mid-turn")

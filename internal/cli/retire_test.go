@@ -40,6 +40,7 @@ func (s session) retire() result {
 }
 
 func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 
 	b.stopInput(nil)
@@ -68,6 +69,7 @@ func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
 
 // In a container claude can be process 1, which collab records but cannot end.
 func TestClaudeAsProcessOneIsKept(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	b.socket = newSessionAt(t, h, b.id, ".claude-two", 1).socket
 	f.procs = map[int]string{1: "0 " + f.ps}
@@ -95,6 +97,7 @@ func TestClaudeAsProcessOneIsKept(t *testing.T) {
 
 // The landing removes the worktree before the last stop of the session that worked in it.
 func TestStopFromARemovedWorktreeStartsRetire(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	b.stopInput(map[string]any{"background_tasks": []string{"x"}})
 	h.mustOK(h.base("abandon", "one"))
@@ -107,6 +110,7 @@ func TestStopFromARemovedWorktreeStartsRetire(t *testing.T) {
 }
 
 func TestAbandonStartsRetire(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		args []string
@@ -134,6 +138,7 @@ func (s session) stopOutput() string {
 }
 
 func TestIdleSessionAsksThenCloses(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnedReceiver(t)
 	h.limit("{close_idle_after: 30m}")
 
@@ -157,6 +162,7 @@ func TestIdleSessionAsksThenCloses(t *testing.T) {
 }
 
 func TestAnAnswerRestartsTheIdleClose(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	h.limit("{close_idle_after: 30m}")
 	b.stopOutput()
@@ -172,6 +178,7 @@ func TestAnAnswerRestartsTheIdleClose(t *testing.T) {
 }
 
 func TestIdleSessionStaysWithoutTheSetting(t *testing.T) {
+	t.Parallel()
 	_, f, _, b := spawnedReceiver(t)
 
 	assert.Empty(t, b.stopOutput())
@@ -179,6 +186,7 @@ func TestIdleSessionStaysWithoutTheSetting(t *testing.T) {
 }
 
 func TestIdleCloseKeepsASessionWithItsOwnTask(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	h.limit("{close_idle_after: 30m}")
 	h.mustOK(h.base("start", "two", "--scope", "pkg/two", "--owner", b.peer().Label))
@@ -201,6 +209,7 @@ func mustResolve(t *testing.T, got, want string) string {
 }
 
 func TestRetireKeepsTheSession(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(h *harness, f *fakeExec, b session)
@@ -234,6 +243,7 @@ func TestRetireKeepsTheSession(t *testing.T) {
 }
 
 func TestRetireKeepsASessionWithWork(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnedReceiver(t)
 	b.stopInput(nil)
 	assert.Contains(t, b.retire().out, "offered to it")
@@ -250,6 +260,7 @@ func TestRetireKeepsASessionWithWork(t *testing.T) {
 }
 
 func TestSpawnedSessionWithAnExpiredOfferRetires(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.offer("one"))
 	for range 301 {
@@ -265,6 +276,7 @@ func TestSpawnedSessionWithAnExpiredOfferRetires(t *testing.T) {
 }
 
 func TestRetireKeepsASessionThatItsUserUses(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.run("", "spawn", b.config))
 	b.startSpawned(f.launches[0])
@@ -279,6 +291,7 @@ func TestRetireKeepsASessionThatItsUserUses(t *testing.T) {
 }
 
 func TestRetireKeepsASessionAfterClear(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.mustOK(a.run("", "spawn", b.config))
 	b.startSpawned(f.launches[0])
@@ -292,6 +305,7 @@ func TestRetireKeepsASessionAfterClear(t *testing.T) {
 }
 
 func TestRanOutThenRecoveredSessionCountsAndKeepsItsTask(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	delete(h.env, "REX_BLOCK")
 	h.mustOK(h.base("abandon", "one"))
@@ -308,6 +322,7 @@ func TestRanOutThenRecoveredSessionCountsAndKeepsItsTask(t *testing.T) {
 }
 
 func TestASpentSessionKeepsATaskThatDidNotMove(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	delete(h.env, "REX_BLOCK")
 	h.mustOK(h.base("abandon", "one"))

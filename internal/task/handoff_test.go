@@ -90,6 +90,7 @@ func (h *handoffFixture) events(t *testing.T, id string) []string {
 }
 
 func TestHandoffPicksLongestIdle(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	self := h.peer(1, 10*time.Hour)
 	short, long := h.peer(2, 2*time.Minute), h.peer(3, time.Hour)
@@ -123,6 +124,7 @@ func TestHandoffPicksLongestIdle(t *testing.T) {
 }
 
 func TestHandoffSkipsIneligible(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	self := h.peer(1, time.Hour)
 	optedOut, away, broken, busy, fresh := h.peer(2, time.Hour), h.peer(3, time.Hour), h.peer(4, time.Hour), h.peer(5, 0), h.peer(6, 59*time.Second)
@@ -139,6 +141,7 @@ func TestHandoffSkipsIneligible(t *testing.T) {
 }
 
 func TestHandoffRejectsBadInput(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	self, other := h.peer(1, time.Hour), h.peer(2, time.Hour)
 	for name, in := range map[string]task.HandoffInput{
@@ -162,6 +165,7 @@ func TestHandoffRejectsBadInput(t *testing.T) {
 }
 
 func TestHandoffOneOfferPerPeer(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	receiver := h.peer(9, time.Hour)
 	const senders = 4
@@ -188,6 +192,7 @@ func TestHandoffOneOfferPerPeer(t *testing.T) {
 }
 
 func TestHandoffRefusesOnward(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver, third := h.peer(1, 0), h.peer(2, time.Hour), h.peer(3, time.Minute)
 	h.offer(t, sender, "a", receiver)
@@ -202,6 +207,7 @@ func TestHandoffRefusesOnward(t *testing.T) {
 }
 
 func TestHandoffRateLimit(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_offers_per_hour: 6}")
 	self, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	for i := range 6 {
@@ -224,6 +230,7 @@ func TestHandoffRateLimit(t *testing.T) {
 }
 
 func TestHandoffScopeClash(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	h.start(t, "held", "a/")
 
@@ -234,6 +241,7 @@ func TestHandoffScopeClash(t *testing.T) {
 }
 
 func TestHandoffWriteFailureReleases(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	offers := filepath.Dir(h.offerPath("a"))
 	require.NoError(t, os.MkdirAll(offers, 0o700))
@@ -247,6 +255,7 @@ func TestHandoffWriteFailureReleases(t *testing.T) {
 }
 
 func TestAcceptOnlyReceiverInTime(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	ctx := context.Background()
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
@@ -283,6 +292,7 @@ func TestAcceptOnlyReceiverInTime(t *testing.T) {
 }
 
 func TestAcceptRefusesReleasedTask(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.offer(t, sender, "a", receiver)
@@ -295,6 +305,7 @@ func TestAcceptRefusesReleasedTask(t *testing.T) {
 }
 
 func TestDeclineReleases(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	ctx := context.Background()
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
@@ -318,6 +329,7 @@ func TestDeclineReleases(t *testing.T) {
 }
 
 func TestReapExpiredAndLost(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	ctx := context.Background()
 	sender := h.peer(1, 0)
@@ -355,6 +367,7 @@ func TestReapExpiredAndLost(t *testing.T) {
 }
 
 func TestDeclineRefusesQueuedAndDeadTasks(t *testing.T) {
+	t.Parallel()
 	for _, state := range []registry.State{registry.StateQueued, registry.StateLanded, registry.StateAbandoned} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHandoffFixture(t)
@@ -374,6 +387,7 @@ func TestDeclineRefusesQueuedAndDeadTasks(t *testing.T) {
 }
 
 func TestAcceptCanRetryAfterJournalFailure(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	ctx := context.Background()
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
@@ -392,6 +406,7 @@ func TestAcceptCanRetryAfterJournalFailure(t *testing.T) {
 }
 
 func TestReapReleasesBouncedTasksOfLostReceivers(t *testing.T) {
+	t.Parallel()
 	for _, state := range []registry.State{registry.StateConflict, registry.StateRejected} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHandoffFixture(t)
@@ -411,6 +426,7 @@ func TestReapReleasesBouncedTasksOfLostReceivers(t *testing.T) {
 }
 
 func TestReapKeepsQueued(t *testing.T) {
+	t.Parallel()
 	for name, accept := range map[string]bool{"accepted": true, "offered": false} {
 		t.Run(name, func(t *testing.T) {
 			h := newHandoffFixture(t)
@@ -441,6 +457,7 @@ func TestReapKeepsQueued(t *testing.T) {
 }
 
 func TestReapClosesDoneOffers(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*registry.Task){
 		"landed":       func(tk *registry.Task) { tk.State = registry.StateLanded },
 		"abandoned":    func(tk *registry.Task) { tk.State = registry.StateAbandoned },
@@ -464,6 +481,7 @@ func TestReapClosesDoneOffers(t *testing.T) {
 }
 
 func TestOffersRejectsHostileFile(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	good := h.offer(t, sender, "good", receiver)
@@ -518,6 +536,7 @@ func TestOffersRejectsHostileFile(t *testing.T) {
 }
 
 func TestOffersNeedsCommonDir(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	h.Deps.CommonDir = ""
 
@@ -527,6 +546,7 @@ func TestOffersNeedsCommonDir(t *testing.T) {
 }
 
 func TestMoveTaskRollsBackTheOffer(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	ctx := context.Background()
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)

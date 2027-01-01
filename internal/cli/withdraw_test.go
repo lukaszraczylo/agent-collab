@@ -41,6 +41,7 @@ func accepted(t *testing.T) (h *harness, a, b, c session) {
 }
 
 func TestAbandonOrdersTheReceiverToStop(t *testing.T) {
+	t.Parallel()
 	for name, args := range map[string][]string{
 		"abandon": {"abandon", "one"},
 		"remove":  {"abandon", "--remove", "one"},
@@ -75,6 +76,7 @@ func TestAbandonOrdersTheReceiverToStop(t *testing.T) {
 }
 
 func TestAbandonNamesAReceiverWithoutRecord(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := accepted(t)
 	b.hook("session-end")
 
@@ -88,6 +90,7 @@ func TestAbandonNamesAReceiverWithoutRecord(t *testing.T) {
 }
 
 func TestAbandonByTheReceiverStaysQuiet(t *testing.T) {
+	t.Parallel()
 	h, _, b, _ := accepted(t)
 
 	r := h.mustOK(b.run("", "abandon", "one"))
@@ -98,6 +101,7 @@ func TestAbandonByTheReceiverStaysQuiet(t *testing.T) {
 }
 
 func TestPreWriteDeniesReleasedWorktreesOnly(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		release func(h *harness, b session)
 		deny    bool
@@ -128,6 +132,7 @@ func TestPreWriteDeniesReleasedWorktreesOnly(t *testing.T) {
 
 // A new task that reuses the id after removal has a worktree at the same path.
 func TestPreWriteAllowsAReusedID(t *testing.T) {
+	t.Parallel()
 	h, _, _, _ := accepted(t)
 	h.mustOK(h.terminal("abandon", "--remove", "one"))
 	require.NotEmpty(t, h.preWrite(h.worktreeFile("one")).out)
@@ -139,6 +144,7 @@ func TestPreWriteAllowsAReusedID(t *testing.T) {
 
 // The receiver starts its own task with the released id and abandons it. The old offer must not count.
 func TestPreWriteAllowsAReusedIDOfTheSameOwner(t *testing.T) {
+	t.Parallel()
 	h, _, b, _ := accepted(t)
 	h.mustOK(h.terminal("abandon", "--remove", "one"))
 	h.mustOK(b.run("", "start", "one", "--scope", "pkg/one", "--owner", "claude-two-bbbb"))
@@ -149,6 +155,7 @@ func TestPreWriteAllowsAReusedIDOfTheSameOwner(t *testing.T) {
 }
 
 func TestAbandonByTheReceiverWithAnUnreadableRecordStaysQuiet(t *testing.T) {
+	t.Parallel()
 	h, _, b, _ := accepted(t)
 	require.NoError(t, os.WriteFile(b.record(), []byte("{"), fileMode))
 
@@ -159,6 +166,7 @@ func TestAbandonByTheReceiverWithAnUnreadableRecordStaysQuiet(t *testing.T) {
 
 // A broken record of another task must not turn the denial off.
 func TestPreWriteReadsOnlyTheTaskOfThePath(t *testing.T) {
+	t.Parallel()
 	h, _, _, _ := accepted(t)
 	h.mustOK(h.terminal("abandon", "one"))
 	other := filepath.Join(h.repo.Dir, ".git", "collab", "tasks", "aaa.json")
@@ -168,6 +176,7 @@ func TestPreWriteReadsOnlyTheTaskOfThePath(t *testing.T) {
 }
 
 func TestPreWriteFailsOpenOnABrokenOffer(t *testing.T) {
+	t.Parallel()
 	h, _, _, _ := accepted(t)
 	h.mustOK(h.terminal("abandon", "one"))
 	offer := filepath.Join(h.repo.Dir, ".git", "collab", "offers", "one.json")

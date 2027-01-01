@@ -39,6 +39,7 @@ func (h *handoffFixture) movedFrom(t *testing.T, id string, p peers.Peer) bool {
 }
 
 func TestCarryOffersHeldTask(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	before, wip := h.held(t, sender, "a")
@@ -65,6 +66,7 @@ func TestCarryOffersHeldTask(t *testing.T) {
 }
 
 func TestCarryReturnsTask(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		end   func(*testing.T, *handoffFixture, peers.Peer)
 		state task.OfferState
@@ -106,6 +108,7 @@ func TestCarryReturnsTask(t *testing.T) {
 
 // A carry that stopped between its two writes leaves the task with its sender.
 func TestCarryHalfStored(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	before, _ := h.held(t, sender, "a")
@@ -121,6 +124,7 @@ func TestCarryHalfStored(t *testing.T) {
 }
 
 func TestCarryRefused(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver, other := h.peer(1, 0), h.peer(2, time.Hour), h.peer(3, 0)
 	tk, _ := h.held(t, sender, "a")
@@ -142,6 +146,7 @@ func TestCarryRefused(t *testing.T) {
 }
 
 func TestCarryToSpawnedSession(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender := h.peer(1, 0)
 	_, wip := h.held(t, sender, "a")
@@ -163,6 +168,7 @@ func TestCarryToSpawnedSession(t *testing.T) {
 
 // A usage limit of the receiver moves the carried task, which still goes back to its sender.
 func TestCarryThenTakeover(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	_, wip := h.held(t, sender, "a")
@@ -190,6 +196,7 @@ func TestCarryThenTakeover(t *testing.T) {
 }
 
 func TestCarryOfferFileCompatibility(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.offer(t, sender, "new", receiver)
@@ -206,6 +213,7 @@ func TestCarryOfferFileCompatibility(t *testing.T) {
 }
 
 func TestHandoffWithoutBrief(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 
@@ -220,6 +228,7 @@ func TestHandoffWithoutBrief(t *testing.T) {
 
 // /clear gives the receiver a new session id on the same socket.
 func TestCarrySurvivesClearInReceiver(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.held(t, sender, "a")
@@ -235,6 +244,7 @@ func TestCarrySurvivesClearInReceiver(t *testing.T) {
 }
 
 func TestCarrySubmitRefusesFormerHolder(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	tk, wip := h.held(t, sender, "a")
@@ -256,6 +266,7 @@ func TestCarrySubmitRefusesFormerHolder(t *testing.T) {
 
 // A receiver that gave a carried task back stays denied when the task goes to another session.
 func TestCarryAgainDeniesReturnedReceiver(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, first, second := h.peer(1, 0), h.peer(2, time.Hour), h.peer(3, time.Hour)
 	h.held(t, sender, "a")
@@ -275,6 +286,7 @@ func TestCarryAgainDeniesReturnedReceiver(t *testing.T) {
 }
 
 func TestTakeoverAfterReturnDeniesReturnedReceiver(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.held(t, sender, "a")
@@ -298,6 +310,7 @@ func TestTakeoverAfterReturnDeniesReturnedReceiver(t *testing.T) {
 
 // A returned receiver that later moves the task on counts as a move.
 func TestReturnedReceiverThatMovesCounts(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	tk, _ := h.held(t, sender, "a")

@@ -45,6 +45,7 @@ func offered(t *testing.T, accept bool) (h *handoffFixture, sender, receiver pee
 }
 
 func TestAbandonWithdrawsTheOffer(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		caller string
 		accept bool
@@ -82,6 +83,7 @@ func TestAbandonWithdrawsTheOffer(t *testing.T) {
 }
 
 func TestAbandonWithdrawsWithoutNotify(t *testing.T) {
+	t.Parallel()
 	h, _, _ := offered(t, false)
 
 	_, err := task.Abandon(context.Background(), h.Deps, h.Dir, "a")
@@ -91,6 +93,7 @@ func TestAbandonWithdrawsWithoutNotify(t *testing.T) {
 }
 
 func TestAbandonByTheReceiverDoesNotWithdraw(t *testing.T) {
+	t.Parallel()
 	h, _, receiver := offered(t, true)
 	var w withdrawals
 
@@ -104,6 +107,7 @@ func TestAbandonByTheReceiverDoesNotWithdraw(t *testing.T) {
 }
 
 func TestAbandonLeavesClosedAndForeignOffers(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(t *testing.T, h *handoffFixture, receiver peers.Peer){
 		"declined": func(t *testing.T, h *handoffFixture, receiver peers.Peer) {
 			t.Helper()
@@ -137,6 +141,7 @@ func TestAbandonLeavesClosedAndForeignOffers(t *testing.T) {
 
 // The order to stop must reach the caller even when the offer file cannot be updated.
 func TestAbandonNotifiesWhenTheOfferCannotBeWritten(t *testing.T) {
+	t.Parallel()
 	h, _, receiver := offered(t, true)
 	offers := filepath.Dir(h.offerPath("a"))
 	require.NoError(t, os.Chmod(offers, 0o500))                      // #nosec G302 -- a directory needs the execute bit
@@ -157,6 +162,7 @@ func TestAbandonNotifiesWhenTheOfferCannotBeWritten(t *testing.T) {
 
 // Without a readable record, the socket identifies the receiver.
 func TestAbandonKnowsTheReceiverBySocket(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		caller    string
 		socket    int
@@ -181,6 +187,7 @@ func TestAbandonKnowsTheReceiverBySocket(t *testing.T) {
 }
 
 func TestStartRemovesTheOfferOfAReusedID(t *testing.T) {
+	t.Parallel()
 	for _, how := range []string{"start", "adopt"} {
 		t.Run(how, func(t *testing.T) {
 			h, _, _ := offered(t, false)
@@ -204,6 +211,7 @@ func TestStartRemovesTheOfferOfAReusedID(t *testing.T) {
 }
 
 func TestAbandonSucceedsWithABrokenOffer(t *testing.T) {
+	t.Parallel()
 	h, _, _ := offered(t, false)
 	require.NoError(t, os.WriteFile(h.offerPath("a"), []byte("{"), fileMode))
 	var w withdrawals

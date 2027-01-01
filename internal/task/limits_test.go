@@ -23,6 +23,7 @@ func limitedFixture(t *testing.T, limits string) *handoffFixture {
 }
 
 func TestSpawnsHaveNoLimitByDefault(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender := h.peer(1, 0)
 	for i := range many {
@@ -34,6 +35,7 @@ func TestSpawnsHaveNoLimitByDefault(t *testing.T) {
 }
 
 func TestOffersHaveNoLimitByDefault(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	self, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	for i := range many {
@@ -45,6 +47,7 @@ func TestOffersHaveNoLimitByDefault(t *testing.T) {
 }
 
 func TestConfiguredSpawnLimit(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_spawned: 1}")
 	sender := h.peer(1, 0)
 	_, err := h.reserve(sender)
@@ -57,6 +60,7 @@ func TestConfiguredSpawnLimit(t *testing.T) {
 }
 
 func TestConfiguredOfferLimit(t *testing.T) {
+	t.Parallel()
 	h := limitedFixture(t, "{max_offers_per_hour: 1}")
 	self, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.offer(t, self, "a", receiver)

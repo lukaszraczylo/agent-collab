@@ -29,6 +29,7 @@ func as(d task.Deps, p peers.Peer) task.Deps {
 }
 
 func TestSubmitAndSyncRefuseDetachedHead(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, baseConfig)
 	tk := f.committed(t, "a")
 	f.RunIn(tk.Worktree, "checkout", "--detach")
@@ -45,6 +46,7 @@ func TestSubmitAndSyncRefuseDetachedHead(t *testing.T) {
 }
 
 func TestSyncDoesNotMoveOtherBranches(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, baseConfig)
 	tk := f.committed(t, "a")
 	f.RunIn(tk.Worktree, "branch", "keep")
@@ -63,6 +65,7 @@ func TestSyncDoesNotMoveOtherBranches(t *testing.T) {
 
 // A takeover moves a task that was not carried, so the offer has no previous owner.
 func TestMovedTaskRefusesItsFormerHolder(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	former := h.peer(1, 0)
 	tk, err := task.Start(context.Background(), h.Deps, h.Dir,
@@ -82,6 +85,7 @@ func TestMovedTaskRefusesItsFormerHolder(t *testing.T) {
 }
 
 func TestCarryRefusesSyncAndRetryOfFormerHolder(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	tk, wip := h.held(t, sender, "a")
@@ -109,6 +113,7 @@ func TestCarryRefusesSyncAndRetryOfFormerHolder(t *testing.T) {
 
 // /clear gives the receiver a new session id on the same socket.
 func TestClearedReceiverKeepsAndAnswersItsOffer(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	h.offer(t, sender, "a", receiver)
@@ -130,6 +135,7 @@ func TestClearedReceiverKeepsAndAnswersItsOffer(t *testing.T) {
 }
 
 func TestClearedReceiverOfCarriedTaskCanDecline(t *testing.T) {
+	t.Parallel()
 	h := newHandoffFixture(t)
 	sender, receiver := h.peer(1, 0), h.peer(2, time.Hour)
 	_, wip := h.held(t, sender, "a")
@@ -148,6 +154,7 @@ func TestClearedReceiverOfCarriedTaskCanDecline(t *testing.T) {
 
 // A linear rebase does not replay a merge commit.
 func TestSyncRefusesToDropMergeCommitContent(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		extra   string
 		refused bool
@@ -187,6 +194,7 @@ func TestSyncRefusesToDropMergeCommitContent(t *testing.T) {
 
 // A case-insensitive file system stores Lean4 and lean4 in one directory.
 func TestProtectedPathsMatchInAnyLetterCase(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t, protectConfig)
 	f.start(t, "a", "pkg/a")
 

@@ -26,6 +26,7 @@ func (s session) hookWith(event string, extra map[string]any) result {
 }
 
 func TestTakeoverLaunchFailureKeepsAnOwnedTask(t *testing.T) {
+	t.Parallel()
 	h, f, _, b, _ := takeoverSetup(t)
 	h.mustOK(h.base("abandon", "one"))
 	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
@@ -44,6 +45,7 @@ func TestTakeoverLaunchFailureKeepsAnOwnedTask(t *testing.T) {
 
 // The move limit refuses the move, and the receiver cannot keep the task.
 func TestFailedMoveDoesNotSayThatAReceiverKeepsTheTask(t *testing.T) {
+	t.Parallel()
 	h, f, a, b, c := takeoverSetup(t)
 	b.failWith("rate_limit")
 	next := newSessionAt(t, h, "dddd4444", ".claude-one", os.Getppid())
@@ -64,6 +66,7 @@ func TestFailedMoveDoesNotSayThatAReceiverKeepsTheTask(t *testing.T) {
 }
 
 func TestASpawnedSessionStaysWhileItsTaskIsQueued(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	wt := h.worktree("one")
 	h.commitIn(wt, "work", map[string]string{"pkg/one/x.txt": "x\n"})
@@ -84,6 +87,7 @@ func TestASpawnedSessionStaysWhileItsTaskIsQueued(t *testing.T) {
 }
 
 func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
+	t.Parallel()
 	h := newCollab(t)
 	h.start("one", "pkg/one")
 	data, err := json.Marshal(map[string]any{
@@ -98,6 +102,7 @@ func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
 }
 
 func TestClearKeepsAway(t *testing.T) {
+	t.Parallel()
 	_, a, b := twoSessions(t)
 	a.hook("session-start")
 	b.hook("session-start")
@@ -112,6 +117,7 @@ func TestClearKeepsAway(t *testing.T) {
 }
 
 func TestSessionEndStillRemovesTheRecord(t *testing.T) {
+	t.Parallel()
 	_, a, _ := twoSessions(t)
 	a.hook("session-start")
 
@@ -122,6 +128,7 @@ func TestSessionEndStillRemovesTheRecord(t *testing.T) {
 
 // Another Stop hook can block a stop, and the session then goes on without a new prompt.
 func TestAToolCallAfterAStopMarksTheSessionBusy(t *testing.T) {
+	t.Parallel()
 	for _, event := range []string{"pre-write", "pre-worktree"} {
 		t.Run(event, func(t *testing.T) {
 			h, f, _, b := spawnedReceiver(t)
@@ -140,6 +147,7 @@ func TestAToolCallAfterAStopMarksTheSessionBusy(t *testing.T) {
 }
 
 func TestFormerHolderCannotSync(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.run("", "start", "one", "--scope", "pkg/one"))
 	h.mustOK(a.run("", "handoff", "one"))

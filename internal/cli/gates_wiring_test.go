@@ -33,6 +33,7 @@ func (h *harness) task(id string) registry.Task {
 }
 
 func TestGateUnknownNameIsRefused(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	h.start("held", "pkg/held")
 	h.gitIn(h.repo.Dir, "branch", "outside", "main")
@@ -50,6 +51,7 @@ func TestGateUnknownNameIsRefused(t *testing.T) {
 }
 
 func TestGateRequestedOnStartRunsAtLanding(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	r := h.mustOK(h.base("start", "one", "--scope", "pkg/one", "--gate", "hot"))
 	wt := h.worktree("one")
@@ -64,6 +66,7 @@ func TestGateRequestedOnStartRunsAtLanding(t *testing.T) {
 }
 
 func TestGatePathsSelectByChangedPath(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	h.submitWork("outside", "pkg/b", map[string]string{"pkg/b/x": "x\n"})
 	h.submitWork("inside", "pkg/a", map[string]string{"pkg/a/x": "x\n"})
@@ -76,6 +79,7 @@ func TestGatePathsSelectByChangedPath(t *testing.T) {
 }
 
 func TestGateAddAppliesToVerifyAndStatus(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	wt := h.start("one", "pkg/one")
 	h.commitIn(wt, "work", map[string]string{"pkg/one/x": "x\n"})
@@ -90,6 +94,7 @@ func TestGateAddAppliesToVerifyAndStatus(t *testing.T) {
 }
 
 func TestGateRequireGreenUsesTheSameList(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "require_green: true\n")
 	wt := h.start("one", "pkg/a")
 	h.commitIn(wt, "work", map[string]string{"pkg/a/bench.ok": ""})
@@ -98,6 +103,7 @@ func TestGateRequireGreenUsesTheSameList(t *testing.T) {
 }
 
 func TestGateAddVoidsAnOlderGreenRecord(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "require_green: true\n")
 	wt := h.start("one", "pkg/one")
 	h.commitIn(wt, "work", map[string]string{"pkg/one/x": "x\n"})
@@ -111,6 +117,7 @@ func TestGateAddVoidsAnOlderGreenRecord(t *testing.T) {
 }
 
 func TestGateRemovedFromTheConfigFailsClosed(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	h.submitWork("one", "pkg/one", map[string]string{"pkg/one/x": "x\n"})
 	held := h.task("one")
@@ -124,6 +131,7 @@ func TestGateRemovedFromTheConfigFailsClosed(t *testing.T) {
 }
 
 func TestGateTaskRecordIsUnreadableToOlderBuilds(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	h.start("plain", "pkg/plain")
 	h.mustOK(h.base("start", "gated", "--scope", "pkg/gated", "--gate", "hot"))
@@ -133,6 +141,7 @@ func TestGateTaskRecordIsUnreadableToOlderBuilds(t *testing.T) {
 }
 
 func TestGateFollowsAHandoff(t *testing.T) {
+	t.Parallel()
 	h := gatedCollab(t, "")
 	a := newSession(t, h, "aaaa1111", ".claude-one").optIn().handoff()
 	b := newSession(t, h, "bbbb2222", ".claude-two").optIn().handoff()

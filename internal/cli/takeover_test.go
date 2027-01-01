@@ -55,6 +55,7 @@ func (s session) write(path string) string {
 }
 
 func TestTakeoverMovesTheTaskToAnotherAccount(t *testing.T) {
+	t.Parallel()
 	h, f, a, b, c := takeoverSetup(t)
 	edit := filepath.Join(h.worktree("one"), "pkg", "one", "f.txt")
 	assert.Empty(t, b.write(edit))
@@ -85,6 +86,7 @@ func TestTakeoverMovesTheTaskToAnotherAccount(t *testing.T) {
 }
 
 func TestTakeoverSkipsAccountsThatRanOutAndStopsAfterTwoMoves(t *testing.T) {
+	t.Parallel()
 	h, f, a, b, c := takeoverSetup(t)
 	b.failWith("billing_error")
 	require.Len(t, f.launches, 1)
@@ -111,6 +113,7 @@ func TestTakeoverSkipsAccountsThatRanOutAndStopsAfterTwoMoves(t *testing.T) {
 }
 
 func TestTakeoverMovesAnOwnedTask(t *testing.T) {
+	t.Parallel()
 	h, f, _, b, _ := takeoverSetup(t)
 	h.mustOK(h.base("abandon", "one"))
 	h.mustOK(h.base("start", "two", "--scope", "pkg/two", "--owner", b.peer().Label))
@@ -122,6 +125,7 @@ func TestTakeoverMovesAnOwnedTask(t *testing.T) {
 }
 
 func TestTakeoverKeepsTodaysRelease(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name  string
 		setup func(h *harness, f *fakeExec, a, b, c session)
@@ -162,6 +166,7 @@ func TestTakeoverKeepsTodaysRelease(t *testing.T) {
 }
 
 func TestTakeoverLaunchFailureReleases(t *testing.T) {
+	t.Parallel()
 	h, f, a, b, _ := takeoverSetup(t)
 	f.err = errors.New("pane boom")
 
@@ -175,6 +180,7 @@ func TestTakeoverLaunchFailureReleases(t *testing.T) {
 }
 
 func TestTakeoverMovesTasksStartedWithoutAnOwner(t *testing.T) {
+	t.Parallel()
 	h, f, _, b, _ := takeoverSetup(t)
 	h.mustOK(h.base("abandon", "one"))
 	h.mustOK(b.run("", "start", "two", "--scope", "pkg/two"))
@@ -192,6 +198,7 @@ func TestTakeoverMovesTasksStartedWithoutAnOwner(t *testing.T) {
 }
 
 func TestTakeoverKeepsTheOriginalBriefForAccept(t *testing.T) {
+	t.Parallel()
 	h, f, _, b, _ := takeoverSetup(t)
 	b.failWith("rate_limit")
 	require.Len(t, f.launches, 1)
@@ -217,6 +224,7 @@ func TestTakeoverKeepsTheOriginalBriefForAccept(t *testing.T) {
 }
 
 func TestASpawnedSessionThatRanOutEndsAndFreesItsPlace(t *testing.T) {
+	t.Parallel()
 	h, f, a, b, c := takeoverSetup(t)
 	h.limit("{max_spawned: 2}")
 	b.failWith("billing_error")
@@ -237,6 +245,7 @@ func TestASpawnedSessionThatRanOutEndsAndFreesItsPlace(t *testing.T) {
 }
 
 func TestASpawnedSessionThatRanOutEndsWithoutATakeover(t *testing.T) {
+	t.Parallel()
 	h, f, _, b := spawnedReceiver(t)
 	delete(h.env, "REX_BLOCK")
 
@@ -247,6 +256,7 @@ func TestASpawnedSessionThatRanOutEndsWithoutATakeover(t *testing.T) {
 }
 
 func TestAFormerHolderStaysDeniedAfterClear(t *testing.T) {
+	t.Parallel()
 	h, _, _, b, _ := takeoverSetup(t)
 	b.failWith("rate_limit")
 	edit := filepath.Join(h.worktree("one"), "pkg", "one", "f.txt")

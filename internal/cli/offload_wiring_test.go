@@ -45,6 +45,7 @@ func (h *harness) noOffer(id string) {
 }
 
 func TestOffloadSkipsABannedReceiver(t *testing.T) {
+	t.Parallel()
 	h, a, b, c := handoffSessions(t)
 	h.ban(b)
 
@@ -55,6 +56,7 @@ func TestOffloadSkipsABannedReceiver(t *testing.T) {
 }
 
 func TestOffloadKeepsTheOfferOfAHiddenReceiver(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.offer("one"))
 	h.ban(b)
@@ -65,6 +67,7 @@ func TestOffloadKeepsTheOfferOfAHiddenReceiver(t *testing.T) {
 }
 
 func TestOffloadRefusals(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		setup func(h *harness, a, b, c session)
 		name  string
@@ -89,6 +92,7 @@ func TestOffloadRefusals(t *testing.T) {
 }
 
 func TestOffloadAcceptRefusesABannedAccount(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.offer("one"))
 	h.ban(b)
@@ -103,6 +107,7 @@ func TestOffloadAcceptRefusesABannedAccount(t *testing.T) {
 }
 
 func TestOffloadHidesPeersFromListings(t *testing.T) {
+	t.Parallel()
 	h, a, b, c := handoffSessions(t)
 	h.ban(b)
 
@@ -119,6 +124,7 @@ func TestOffloadHidesPeersFromListings(t *testing.T) {
 }
 
 func TestOffloadBrokenListShowsNoPeers(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.breakList()
 
@@ -133,6 +139,7 @@ func TestOffloadBrokenListShowsNoPeers(t *testing.T) {
 }
 
 func TestOffloadSpawnRefusesABannedAccount(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.ban(b)
 
@@ -144,6 +151,7 @@ func TestOffloadSpawnRefusesABannedAccount(t *testing.T) {
 }
 
 func TestOffloadHandoffNeverSpawnsABannedAccount(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.ban(b)
 
@@ -156,6 +164,7 @@ func TestOffloadHandoffNeverSpawnsABannedAccount(t *testing.T) {
 
 // The environment of a command cannot replace the account that the session recorded.
 func TestOffloadIgnoresAnotherConfigDirOfABannedSession(t *testing.T) {
+	t.Parallel()
 	t.Run("accept", func(t *testing.T) {
 		h, a, b, c := handoffSessions(t)
 		h.mustOK(a.offer("one"))

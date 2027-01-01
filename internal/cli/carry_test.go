@@ -12,6 +12,7 @@ import (
 )
 
 func TestHandoffCommandCarriesTask(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.run("", "start", "one", "--scope", "pkg/one"))
 	wip := filepath.Join(h.worktree("one"), "pkg", "one", "new.go")
@@ -39,6 +40,7 @@ func TestHandoffCommandCarriesTask(t *testing.T) {
 }
 
 func TestHandoffCommandNewTaskWithoutBrief(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 
 	h.mustOK(a.run("", "handoff", "one", "--scope", "pkg/one"))
@@ -52,6 +54,7 @@ func TestHandoffCommandNewTaskWithoutBrief(t *testing.T) {
 }
 
 func TestCheckCommitDeniesFormerHolder(t *testing.T) {
+	t.Parallel()
 	h, a, b, _ := handoffSessions(t)
 	h.mustOK(a.run("", "start", "one", "--scope", "pkg/one"))
 	wt := h.worktree("one")

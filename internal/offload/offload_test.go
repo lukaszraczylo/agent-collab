@@ -59,6 +59,7 @@ func (e env) dirs() map[string]string {
 }
 
 func TestLoad(t *testing.T) {
+	t.Parallel()
 	all := []string{"default", "alpha", "beta", "free"}
 	tests := []struct {
 		name       string
@@ -108,6 +109,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestLoadFailsClosed(t *testing.T) {
+	t.Parallel()
 	const good = "rules:\n- path: ~/src\n  accounts: [alpha]\n"
 	tests := []struct{ name, switcher, list string }{
 		{name: "empty list", list: "\n"},
@@ -145,6 +147,7 @@ func TestLoadFailsClosed(t *testing.T) {
 }
 
 func TestLoadUnreadable(t *testing.T) {
+	t.Parallel()
 	t.Run("dangling link", func(t *testing.T) {
 		for _, path := range []func(env) string{env.switcherPath, func(e env) string { return offload.Path(e.home) }} {
 			e := newEnv(t)
@@ -166,6 +169,7 @@ func TestLoadUnreadable(t *testing.T) {
 }
 
 func TestLoadSwitcherConfigOverride(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.vars["CLAUDE_SWITCHER_CONFIG"] = e.path("elsewhere.yaml")
 	e.write(t, e.path("elsewhere.yaml"), switcher)
@@ -175,6 +179,7 @@ func TestLoadSwitcherConfigOverride(t *testing.T) {
 }
 
 func TestLoadMissingSwitcherOverride(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.vars["CLAUDE_SWITCHER_CONFIG"] = e.path("gone.yaml")
 	_, err := offload.Load(e.getenv, e.path("src/other"))
@@ -183,6 +188,7 @@ func TestLoadMissingSwitcherOverride(t *testing.T) {
 
 // A restricted list cannot tell which account an unknown directory is.
 func TestRestrictedListRefusesAnUnknownAccount(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.write(t, e.switcherPath(), switcher)
 	list, err := offload.Load(e.getenv, e.path("src/other"))
@@ -195,6 +201,7 @@ func TestRestrictedListRefusesAnUnknownAccount(t *testing.T) {
 
 // A restriction must hold for every spelling of a directory.
 func TestOtherSpelling(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.write(t, e.switcherPath(), switcher)
 	e.write(t, offload.Path(e.home), "rules:\n- path: ~/src/beta\n  accounts: []\n")
@@ -218,6 +225,7 @@ func TestOtherSpelling(t *testing.T) {
 }
 
 func TestZeroList(t *testing.T) {
+	t.Parallel()
 	all := []string{"/a", "/b"}
 	assert.Equal(t, all, offload.List{}.Filter(all))
 }

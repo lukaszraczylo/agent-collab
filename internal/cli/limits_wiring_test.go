@@ -16,6 +16,7 @@ func (h *harness) limit(section string) {
 }
 
 func TestSpawnCommandHasNoLimitByDefault(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 
 	for range 8 {
@@ -26,6 +27,7 @@ func TestSpawnCommandHasNoLimitByDefault(t *testing.T) {
 }
 
 func TestSpawnCommandReadsTheLimitFromTheBaseBranchOnly(t *testing.T) {
+	t.Parallel()
 	h, f, a, b := spawnSetup(t)
 	h.limit("{max_spawned: 1}")
 	// An uncommitted change cannot lift the limit.
