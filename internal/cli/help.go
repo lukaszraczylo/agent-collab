@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -298,7 +299,22 @@ func pingExempt(name string, args []string) bool {
 }
 
 func quietRadar(name string, args []string) bool {
-	return name == "radar" && slices.Contains(args, "--quiet")
+	if name != "radar" {
+		return false
+	}
+	quiet := false
+	for _, a := range args {
+		if a == argsEnd {
+			break
+		}
+		// The forms that the flag set accepts for a bool flag; the last one wins.
+		flagName, value, set := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(a, "-"), "-"), "=")
+		if strings.HasPrefix(a, "-") && flagName == "quiet" {
+			on, err := strconv.ParseBool(value)
+			quiet = !set || (err == nil && on)
+		}
+	}
+	return quiet
 }
 
 // versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.
