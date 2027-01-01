@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -334,6 +335,34 @@ func TestRatchetBaseRunThatCouldNotRun(t *testing.T) {
 			files, err := filepath.Glob(filepath.Join(f.repo.Dir, ".git", "collab", "ratchet", "cache", "*"))
 			require.NoError(t, err)
 			assert.Empty(t, files)
+			assertNoLeftovers(t, f)
+		})
+	}
+}
+
+func TestRatchetCommandPastGateTimeout(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		cmd     string
+		wantErr string
+	}{
+		{name: "bad base run", cmd: "sleep 30", wantErr: "base run"},
+		{name: "bad head run", cmd: "if grep -q b list.txt; then sleep 30; fi", wantErr: "head run"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, map[string]string{"list.txt": "a\n"})
+			head := f.commit(map[string]string{"list.txt": "a\nb\n"})
+			cfg := &config.Config{Ratchet: []string{tt.cmd}, GateTimeout: 2 * time.Second}
+
+			start := time.Now()
+			_, err := leftover.Ratchet(f.repo.Git, cmdx.Sh{}).Run(context.Background(), f.input(head, registry.Task{}, cfg))
+
+			require.ErrorContains(t, err, tt.wantErr)
+			require.ErrorContains(t, err, "timed out after 2s")
+			assert.Less(t, time.Since(start), 25*time.Second)
 			assertNoLeftovers(t, f)
 		})
 	}

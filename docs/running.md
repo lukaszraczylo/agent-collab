@@ -244,7 +244,7 @@ A `rejected` line has a `reason: <class>: <reason>` line. The class is one of th
 
 | Class | Meaning |
 |---|---|
-| `timeout` | A gate ran longer than `gate_timeout`. |
+| `timeout` | A gate or a regenerate command ran longer than `gate_timeout`. |
 | `test` | A gate or a regenerate command exited with a non-zero code. |
 | `check` | A check failed (scope, conflict markers, revert guard or ratchet), a command changed the tree, or a precondition of the task failed. |
 | `infra` | A check could not run. |
@@ -285,7 +285,7 @@ A task that requests a gate has record format version 2. An older `collab` refus
 
 ### Gate time limit and artifacts
 
-`gate_timeout` limits the run time of each gate. The value is a duration such as `45m` or `90s`. A value of `0`, or no key, sets no limit. A negative value is an error. When a gate runs longer, `land` stops it and rejects the task with the detail `gate timed out after <limit>: <gate>`. The run then continues with the next task. The limit applies to each command of `gates` and `extra_gates`, not to `ratchet` or `regenerate` commands.
+`gate_timeout` limits the run time of each gate. The value is a duration such as `45m` or `90s`. A value of `0`, or no key, sets no limit. A negative value is an error. When a gate runs longer, `land` stops it and rejects the task with the detail `gate timed out after <limit>: <gate>`. The run then continues with the next task. The limit also applies to each `regenerate` command and to each run of a `ratchet` command. `land` stops the process group of a command that runs longer. A `regenerate` command that runs longer rejects the task with the detail `regenerate <path> timed out after <limit>: <command>`. A `ratchet` command that runs longer is a check that cannot run.
 
 `artifacts` lists paths, relative to the repository root, that a rejected task keeps. When `land` rejects a task, it moves each listed path that exists from the landing tree to `<git common dir>/collab/rejected/<id>/`. It copies the gate log there as `gate.log`. The `rejected` journal entry names the directory in its `artifacts` field. The next landing of the same task deletes the directory first. `land` resolves symlinks before it moves a path. It skips a path when a symlink in its parent directories leads out of the landing tree, and it adds a note to the `rejected` detail. A listed path that is itself a symlink moves as a link. `land` never moves or deletes the target of the link.
 

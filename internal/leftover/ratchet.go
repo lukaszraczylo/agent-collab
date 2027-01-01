@@ -82,13 +82,28 @@ func (r ratchet) Run(ctx context.Context, in check.Input) (findings []check.Find
 		if err != nil {
 			return nil, err
 		}
-		head, err := r.sh.Run(ctx, in.Dir, command)
+		head, err := r.run(ctx, in.Dir, command, in.Config.GateTimeout)
 		if err != nil {
-			return nil, fmt.Errorf("%s: head: %w", RatchetName, err)
+			return nil, fmt.Errorf("%s: head run: %w", RatchetName, err)
 		}
 		findings = append(findings, newLines(command, baseOut, normalise(head.Output, in.Dir))...)
 	}
 	return findings, nil
+}
+
+// run runs one command, for at most limit when that is set.
+func (r ratchet) run(ctx context.Context, dir, command string, limit time.Duration) (cmdx.Result, error) {
+	cctx := ctx
+	if limit > 0 {
+		var cancel context.CancelFunc
+		cctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
+	}
+	res, err := r.sh.Run(cctx, dir, command)
+	if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+		return res, fmt.Errorf("%q timed out after %s", command, limit)
+	}
+	return res, err
 }
 
 // baseOutput returns the cached output of command on the base tip, running it once per tip.
@@ -108,9 +123,9 @@ func (r ratchet) baseOutput(ctx context.Context, in check.Input, base *baseTree,
 	if err != nil {
 		return "", err
 	}
-	res, err := r.sh.Run(ctx, dir, command)
+	res, err := r.run(ctx, dir, command, in.Config.GateTimeout)
 	if err != nil {
-		return "", fmt.Errorf("%s: base: %w", RatchetName, err)
+		return "", fmt.Errorf("%s: base run: %w", RatchetName, err)
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil || res.Code < 0 {
 		return "", fmt.Errorf("%s: base run of %q did not complete: %w", RatchetName, command, errors.Join(ctxErr, errIncomplete))

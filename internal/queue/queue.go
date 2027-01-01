@@ -42,7 +42,7 @@ const (
 
 // Reason classes of a rejected landing, in the reason_class field.
 const (
-	ClassTimeout = "timeout" // a gate ran past gate_timeout
+	ClassTimeout = "timeout" // a gate or regenerate command ran past gate_timeout
 	ClassTest    = "test"    // a gate or regenerate command exited non-zero
 	ClassCheck   = "check"   // scope, revert guard, conflict markers, ratchet, or a precondition of the task
 	ClassInfra   = "infra"   // a check could not run

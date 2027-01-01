@@ -42,7 +42,7 @@ func (l *lander) regenerate(ctx context.Context, wt string, cfg *config.Config) 
 	}
 	for _, g := range cfg.Generated {
 		label := "regenerate " + g.Path + ": " + g.Regenerate
-		if v, err := l.runRegenerate(ctx, wt, g); err != nil || v != nil {
+		if v, err := l.runRegenerate(ctx, wt, g, cfg.GateTimeout); err != nil || v != nil {
 			return "", v, err
 		}
 		if v, err := l.verifyTree(ctx, wt, head, label, false); err != nil || v != nil {
@@ -337,7 +337,7 @@ func (l *lander) runGates(ctx context.Context, wt string, gates []string, limit 
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
 		if timedOut {
-			return gateTimedOut(gate, limit, res, time.Since(began)), nil
+			return timedOutVerdict("gate", gate, gate, limit, res, time.Since(began)), nil
 		}
 		if res.Code != 0 {
 			return rejectedByCommand(gate, "gate failed: "+gate, res, time.Since(began)), nil
@@ -394,7 +394,7 @@ func (l *lander) openGateLog(id string) (string, *os.File, error) {
 	return path, f, nil
 }
 
-// runGate runs one gate under the gate timeout, when set, and copies its output to w. timedOut
+// runGate runs one gate or regenerate command under the gate timeout, when set, and copies its output to w. timedOut
 // is true only when the limit ended the gate; a cancelled parent context stays an error.
 func runGate(ctx context.Context, sh cmdx.Runner, wt, gate string, limit time.Duration, w io.Writer) (res cmdx.Result, timedOut bool, err error) {
 	gctx := ctx
@@ -425,17 +425,18 @@ func signalled(err error) bool {
 	return ok && exit.ExitCode() < 0
 }
 
-func gateTimedOut(gate string, limit time.Duration, res cmdx.Result, elapsed time.Duration) *verdict {
+// timedOutVerdict rejects a task whose command ran past limit. kind and command make the text; label names the gate field.
+func timedOutVerdict(kind, command, label string, limit time.Duration, res cmdx.Result, elapsed time.Duration) *verdict {
 	tail := capTail(res.Output, MaxDetailBytes)
-	detail := fmt.Sprintf("gate timed out after %s: %s", limit, gate)
+	detail := fmt.Sprintf("%s timed out after %s: %s", kind, limit, command)
 	if tail != "" {
 		detail += "\n" + tail
 	}
 	return &verdict{
 		state: registry.StateRejected, event: EventRejected, detail: detail,
 		fields: map[string]string{
-			FieldGate: gate, FieldDetail: detail, FieldReasonClass: ClassTimeout,
-			FieldReason: oneLine("gate timed out: "+gate) + ", " + wholeSeconds(elapsed),
+			FieldGate: label, FieldDetail: detail, FieldReasonClass: ClassTimeout,
+			FieldReason: oneLine(kind+" timed out: "+command) + ", " + wholeSeconds(elapsed),
 		},
 	}
 }

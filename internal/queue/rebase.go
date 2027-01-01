@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -107,7 +108,7 @@ func (l *lander) resolveStop(ctx context.Context, wt string, cfg *config.Config,
 	if !ok {
 		return stop{verdict: conflictVerdict(files)}, nil
 	}
-	v, err := l.resolveGenerated(ctx, wt, baseTip, files, entries)
+	v, err := l.resolveGenerated(ctx, wt, baseTip, files, entries, cfg.GateTimeout)
 	if err != nil || v != nil {
 		return stop{verdict: v}, err
 	}
@@ -169,14 +170,16 @@ func covers(generated, file string) bool {
 }
 
 // resolveGenerated takes the base version of each file, regenerates, and stages the result.
-func (l *lander) resolveGenerated(ctx context.Context, wt, baseTip string, files []string, entries []config.Generated) (*verdict, error) {
+func (l *lander) resolveGenerated(ctx context.Context, wt, baseTip string, files []string,
+	entries []config.Generated, limit time.Duration,
+) (*verdict, error) {
 	for _, f := range files {
 		if err := l.restoreBase(ctx, wt, baseTip, f); err != nil {
 			return nil, err
 		}
 	}
 	for _, g := range entries {
-		if v, err := l.runRegenerate(ctx, wt, g); err != nil || v != nil {
+		if v, err := l.runRegenerate(ctx, wt, g, limit); err != nil || v != nil {
 			return v, err
 		}
 	}
@@ -215,20 +218,21 @@ func (l *lander) continueRebase(ctx context.Context, wt string) error {
 	return err
 }
 
-// runRegenerate runs one regenerate command; a non-zero exit and a signal become a rejection.
-func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generated) (*verdict, error) {
-	began := time.Now()
+// runRegenerate runs one regenerate command under the gate timeout. A non-zero exit, a timeout
+// and a signal become a rejection.
+func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generated, limit time.Duration) (*verdict, error) {
 	label := "regenerate " + g.Path + ": " + g.Regenerate
-	res, err := l.o.Sh.Run(ctx, wt, g.Regenerate)
+	began := time.Now()
+	res, timedOut, err := runGate(ctx, l.o.Sh, wt, g.Regenerate, limit, io.Discard)
 	// A signal with a live context is the command's own end; as a run error it would block the queue.
 	if signalled(err) && ctx.Err() == nil {
 		return rejectedByCommand(label, label+" killed by a signal", res, time.Since(began)), nil
 	}
-	if err == nil {
-		err = ctx.Err()
-	}
 	if err != nil {
 		return nil, fmt.Errorf("regenerate %s: %w", g.Path, err)
+	}
+	if timedOut {
+		return timedOutVerdict("regenerate "+g.Path, g.Regenerate, label, limit, res, time.Since(began)), nil
 	}
 	if res.Code != 0 {
 		return rejectedByCommand(label, label+" failed", res, time.Since(began)), nil

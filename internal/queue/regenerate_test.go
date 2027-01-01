@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,7 +13,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
-// A regenerate command that a signal kills rejects its task on both paths that run it:
+// A regenerate command that does not end by itself rejects its task on both paths that run it:
 // after the rebase and while the rebase resolves a generated file.
 func TestLandRegenerateThatDoesNotFinishRejectsAndRunContinues(t *testing.T) {
 	t.Parallel()
@@ -23,6 +24,7 @@ func TestLandRegenerateThatDoesNotFinishRejectsAndRunContinues(t *testing.T) {
 		class  string
 		reason string
 	}{
+		{name: "bad timed out", config: "gate_timeout: 2s\n", body: "sleep 30", class: queue.ClassTimeout, reason: "timed out"},
 		{name: "bad killed by a signal", body: "kill -9 $$", class: queue.ClassTest, reason: "killed by a signal"},
 	}
 	for _, tt := range tests {
@@ -44,8 +46,10 @@ func TestLandRegenerateThatDoesNotFinishRejectsAndRunContinues(t *testing.T) {
 				e.addTask("t1", bad)
 				e.addTask("t2", map[string]string{"src/c.txt": "c\n"})
 
+				start := time.Now()
 				out := e.mustLand()
 
+				assert.Less(t, time.Since(start), 25*time.Second)
 				require.GreaterOrEqual(t, len(out), 2)
 				rejected, next := out[len(out)-2], out[len(out)-1]
 				assert.Equal(t, registry.StateRejected, rejected.State, rejected.Detail)
