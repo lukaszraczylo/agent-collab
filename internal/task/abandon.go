@@ -86,6 +86,7 @@ func Abandon(ctx context.Context, d Deps, _ string, id string) (out registry.Tas
 
 // Remove abandons the task if it is still live, then deletes its worktree and branch.
 // It refuses uncommitted changes and commits that are not on the base unless discard is set.
+// It always refuses a branch that another worktree uses.
 // Ignored files that a keep prefix covers move to <git common dir>/collab/kept/<id> first,
 // or to <id>.2 and up when that directory exists.
 func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry.Task, Removal, error) {
@@ -105,10 +106,13 @@ func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry
 	}
 	// Check first, so a refusal leaves the task live and a rerun with discard still works.
 	var tip string
-	if !discard {
-		if tip, err = d.checkRemovable(ctx, dir, repo.CommonDir, t); err != nil {
-			return t, Removal{}, err
-		}
+	if discard {
+		err = d.requireBranchFree(ctx, repo.CommonDir, t)
+	} else {
+		tip, err = d.checkRemovable(ctx, dir, repo.CommonDir, t)
+	}
+	if err != nil {
+		return t, Removal{}, err
 	}
 	if t.State.Live() {
 		if t, err = Abandon(ctx, d, dir, id); err != nil {
@@ -138,12 +142,7 @@ func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t regis
 	if !d.branchExists(ctx, commonDir, t.Branch) {
 		return "", nil
 	}
-	// The delete checks again; this one refuses before anything changes.
-	var removing string
-	if worktreeExists(t.Worktree) {
-		removing = t.Worktree
-	}
-	if err := queue.BranchInUse(ctx, d.Git, commonDir, t.Branch, removing); err != nil {
+	if err := d.requireBranchFree(ctx, commonDir, t); err != nil {
 		return "", err
 	}
 	tip, err := d.Git.Run(ctx, commonDir, "rev-parse", "--verify", branchPrefix+t.Branch)
@@ -182,6 +181,19 @@ func (d Deps) requireHeadKept(ctx context.Context, t registry.Task) error {
 		return fmt.Errorf("%w: %s commit(s) in %s; put them on a branch, or pass --discard to drop them", ErrStranded, n, t.Worktree)
 	}
 	return nil
+}
+
+// requireBranchFree refuses a task branch that another worktree uses, before anything changes.
+// The delete checks again.
+func (d Deps) requireBranchFree(ctx context.Context, commonDir string, t registry.Task) error {
+	if !d.branchExists(ctx, commonDir, t.Branch) {
+		return nil
+	}
+	var removing string
+	if worktreeExists(t.Worktree) {
+		removing = t.Worktree
+	}
+	return queue.BranchInUse(ctx, d.Git, commonDir, t.Branch, removing)
 }
 
 // checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.

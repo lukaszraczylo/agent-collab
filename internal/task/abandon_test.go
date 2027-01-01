@@ -159,6 +159,8 @@ func TestRemove(t *testing.T) {
 		f.Run("switch", tk.Branch)
 		_, _, err := remove(f, "a", false)
 		require.ErrorContains(t, err, "checked out")
+		_, _, err = remove(f, "a", true)
+		require.ErrorContains(t, err, "checked out")
 		assert.True(t, f.branchExists(tk.Branch))
 		assert.DirExists(t, tk.Worktree)
 		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
