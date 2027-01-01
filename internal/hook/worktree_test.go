@@ -102,6 +102,8 @@ func TestWorktreeAddDirs(t *testing.T) {
 	here, other := t.TempDir(), t.TempDir()
 	file := filepath.Join(here, "f")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
+	sub := filepath.Join(here, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o700))
 	cases := []struct {
 		name    string
 		command string
@@ -269,6 +271,21 @@ func TestWorktreeAddDirs(t *testing.T) {
 		{"edge cd to a substitution stays unresolved", `cd "$(git rev-parse --show-toplevel)" && git worktree add w`, []string{"/repo/$(git rev-parse --show-toplevel)"}},
 		{"edge mktemp directory stays unresolved", "T=$(mktemp -d ./XXXXXX); git -C $T worktree add w", []string{"/repo/$T"}},
 		{"edge pushd to an unset variable stays unresolved", `pushd "$NOPE" && git worktree add w`, []string{"/repo", "/repo/$NOPE"}},
+		{"bad pushd - goes back", "cd " + here + "; pushd - && git worktree add w", []string{here, "/repo/-"}},
+		{"good pushd - to a directory that the command left", "cd " + here + "; cd " + other + "; pushd - && git worktree add w", []string{here}},
+		{"bad -C OLDPWD after a cd", "cd " + here + `; git -C "$OLDPWD" worktree add w`, []string{here + "/$OLDPWD", "/repo"}},
+		{"bad -C tilde dash after a cd", "cd " + here + "; git -C ~-/x worktree add w", []string{here + "/~-/x", "/repo/x"}},
+		{"bad -C OLDPWD that the command does not show", `git -C "$OLDPWD" worktree add w`, []string{"/repo/$OLDPWD", "/repo"}},
+		{"bad -C OLDPWD after another command", "cd " + here + `; make; git -C "$OLDPWD" worktree add w`, []string{here + "/$OLDPWD", "/repo"}},
+		{"good cd - back to a directory that the command entered", "cd " + here + " && cd " + sub + " && cd - && git worktree add w", []string{here}},
+		{"good cd - after separate commands", "cd " + here + "; cd " + other + "; cd - >/dev/null; git worktree add w", []string{here}},
+		{"bad cd - after another command", "cd " + here + "; cd " + other + "; z; cd - && git worktree add w", []string{other, "/repo/-"}},
+		{"bad cd - after a skippable cd", "cd " + here + " && cd " + other + "; cd - && git worktree add w", []string{here, other, "/repo/-"}},
+		{"bad cd - after an assignment of OLDPWD", "cd " + here + "; OLDPWD=/n; cd - && git worktree add w", []string{here, "/repo/-"}},
+		{"bad cd - after a bare cd", "cd " + here + "; cd; cd - && git worktree add w", []string{here, "/repo/-"}},
+		{"good cd in a subshell after ||", "x || (cd " + here + " && git worktree add w)", []string{here}},
+		{"bad negated cd in a subshell after ||", "x || (! cd " + here + " && git worktree add w)", []string{"/repo", here}},
+		{"bad cd in a subshell after || that ; follows", "x || (cd " + here + "; git worktree add w)", []string{"/repo", here}},
 		{"good add after a shift in an arithmetic expansion", "echo $((1<<2))\ngit worktree add w", []string{"/repo"}},
 		{"good add after a shift in an arithmetic command", "(( x <<= 1 ))\ngit worktree add w", []string{"/repo"}},
 		{"good add after a shift in a for loop", "for ((i=0;i<(1<<2);i++)); do :; done\ngit worktree add w", []string{"/repo"}},

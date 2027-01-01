@@ -121,9 +121,16 @@ func WorktreeAddDirs(command, cwd string) []string {
 	commands := shellCommands(command)
 	vars := shellVars{values: literalVars(commands), set: map[string]bool{}, seen: map[string]bool{}}
 	for _, c := range commands {
-		at.enter(c)
+		// A cd that starts a group always runs when the group does, also after `||`.
+		if at.enter(c) && c.words[0] == cdBuiltin {
+			c.afterOr = false
+		}
 		vars.assign(c)
 		words := commandWords(c.words)
+		// Only cd, pushd and git leave the previous directory known: any other command may change it.
+		if len(words) == 0 || !slices.Contains([]string{cdBuiltin, pushdBuiltin}, words[0]) && !isGit(words[0]) {
+			at.prev = nil
+		}
 		if len(words) == 0 {
 			continue
 		}
@@ -131,36 +138,55 @@ func WorktreeAddDirs(command, cwd string) []string {
 		external := slices.ContainsFunc(c.words[:len(c.words)-len(words)], func(w string) bool {
 			return w == "command" || w == "exec"
 		})
+		plain := len(words) == len(c.words) && len(operands(words[1:])) == 1
 		switch {
 		case words[0] == cdBuiltin && len(words) > 1:
 			args, checked := cdArgs(words[1:])
 			switch {
 			case !checked:
-				at.cd(vars.expand(words[1]), c)
+				at.cd(vars.expand(words[1]), plain, c)
 			case len(args) > 0:
-				at.tryCd(args, vars, external, c)
+				at.tryCd(args, vars, external, len(words) == len(c.words) && len(args) == 1, c)
+			default:
+				at.prev = nil
 			}
+		case words[0] == cdBuiltin:
+			at.prev = nil
 		case words[0] == pushdBuiltin:
 			if args := operands(words[1:]); isDirOperand(args) {
 				at.pushed = union(at.pushed, at.dirs)
-				at.tryCd(args, vars, external, c)
+				at.tryCd(args, vars, external, plain, c)
 			} else {
 				at.pop()
 			}
 		case words[0] == popdBuiltin:
 			at.pop()
 		case isGit(words[0]):
-			for _, dir := range at.dirs {
-				if d, ok := worktreeAddDir(words[1:], dir, vars); ok {
-					dirs = append(dirs, d)
-				}
-			}
+			dirs = append(dirs, at.worktreeAdds(words[1:], vars)...)
 		}
 	}
 	return dirs
 }
 
 var redirection = regexp.MustCompile(`^[0-9]*>+\|?`)
+
+// worktreeAdds returns each directory in which words, the arguments of git, can add a worktree.
+func (l *location) worktreeAdds(words []string, vars shellVars) []string {
+	// The empty entry reads `$OLDPWD` as a directory with that name.
+	prev := append([]string{""}, l.prev...)
+	if l.prev == nil {
+		prev = union([]string{"", l.start}, l.left)
+	}
+	var out []string
+	for _, dir := range l.dirs {
+		for _, p := range prev {
+			if d, ok := worktreeAddDir(words, dir, p, vars); ok && !slices.Contains(out, d) {
+				out = append(out, d)
+			}
+		}
+	}
+	return out
+}
 
 // maxDirs bounds the directories that uncertain cd commands can add up to.
 const maxDirs = 16
@@ -172,6 +198,11 @@ type shellDirs struct {
 	stayed []string
 	// pushed holds every directory that a pushd left.
 	pushed []string
+	// prev holds the previous directory; nil when the command line does not show it.
+	prev []string
+	// left holds the directories that a cd to the previous directory dropped since the last other cd.
+	// An unsure previous directory can still be one of them.
+	left []string
 }
 
 // location follows the directory through a command line, one command at a time.
@@ -189,7 +220,8 @@ func newLocation(cwd string) *location {
 }
 
 // enter leaves and opens the groups of c and ends the `&&` chain that c does not continue.
-func (l *location) enter(c shellCommand) {
+// It reports whether c is the first command of a group.
+func (l *location) enter(c shellCommand) bool {
 	same := 0
 	for same < len(l.groups) && same < len(c.groups) && l.groups[same] == c.groups[same] {
 		same++
@@ -199,26 +231,63 @@ func (l *location) enter(c shellCommand) {
 		l.outer, l.groups = l.outer[:same], l.groups[:same]
 	}
 	if !c.chained {
+		// A cd that did not run leaves another previous directory.
+		if len(l.stayed) > 0 {
+			l.prev = nil
+		}
 		l.dirs, l.stayed = union(l.stayed, l.dirs), nil
 	}
 	for _, id := range c.groups[same:] {
 		l.outer, l.groups = append(l.outer, l.shellDirs), append(l.groups, id)
 	}
+	return same < len(c.groups)
 }
 
 // cd moves to target. A cd that may not run keeps the old directories, so the guard stays on there.
-func (l *location) cd(target string, c shellCommand) {
-	moved := make([]string, len(l.dirs))
-	for i, dir := range l.dirs {
-		// The command line does not show the previous directory, so it resolves below the start.
-		if isPreviousDir(target) {
-			dir = l.start
+// plain is true when the command is a cd with this one operand and nothing before it.
+func (l *location) cd(target string, plain bool, c shellCommand) {
+	previous := isPreviousDir(target)
+	known := !previous || (plain && l.prev != nil)
+	var moved []string
+	switch {
+	case !previous:
+		for _, dir := range l.dirs {
+			moved = append(moved, joinDir(dir, target))
 		}
-		moved[i] = joinDir(dir, target)
+	case known:
+		_, rest, _ := strings.Cut(target, "/")
+		for _, dir := range l.prev {
+			moved = append(moved, joinDir(dir, rest))
+		}
+	default:
+		// The command line does not show the previous directory, so it resolves below the start.
+		moved = []string{joinDir(l.start, target)}
+	}
+	succeeds := plain && known && !c.afterOr
+	for _, dir := range l.dirs {
+		if previous {
+			succeeds = succeeds && !slices.ContainsFunc(moved, func(m string) bool { return !isDir(dir, m) })
+		} else {
+			succeeds = succeeds && isDir(dir, target)
+		}
+	}
+	old := l.dirs
+	l.prev = nil
+	// A directory that does not exist means that an earlier cd failed.
+	if succeeds && !slices.ContainsFunc(old, func(dir string) bool { return !isDir(dir, ".") }) {
+		l.prev = old
 	}
 	switch {
-	// The previous directory can be any earlier one, so the current directories stay too.
-	case c.afterOr || isPreviousDir(target):
+	case !previous:
+		l.left = nil
+	case succeeds:
+		l.left = union(l.left, old)
+	default:
+		moved = union(moved, l.left)
+	}
+	switch {
+	// An unsure previous directory can be any earlier one, so the current directories stay too.
+	case c.afterOr || (previous && !succeeds):
 		l.dirs = union(l.dirs, moved)
 		return
 	case !c.runs:
@@ -235,19 +304,20 @@ func isPreviousDir(target string) bool {
 
 // pop handles popd and the stack rotations. It does not track the stack order, so the shell
 // can then be in any directory that a pushd left.
-func (l *location) pop() { l.dirs = union(l.dirs, l.pushed) }
+func (l *location) pop() { l.dirs, l.prev = union(l.dirs, l.pushed), nil }
 
 // tryCd moves to the first of args. It also keeps each directory from which the shell can reject the move:
 // more than one operand, an external cd, or a target that is not a directory.
-func (l *location) tryCd(args []string, vars shellVars, external bool, c shellCommand) {
+func (l *location) tryCd(args []string, vars shellVars, external, plain bool, c shellCommand) {
 	target := vars.expand(args[0])
 	var kept []string
 	for _, dir := range l.dirs {
-		if external || len(args) > 1 || !isDir(dir, target) {
+		// cd checks a previous directory itself.
+		if external || len(args) > 1 || (!isPreviousDir(target) && !isDir(dir, target)) {
 			kept = append(kept, dir)
 		}
 	}
-	l.cd(target, c)
+	l.cd(target, plain && !external, c)
 	l.dirs = union(kept, l.dirs)
 }
 
@@ -298,8 +368,9 @@ func operands(args []string) []string {
 }
 
 // isDirOperand is false for a pushd that swaps or rotates the stack, or only edits it.
+// `pushd -` goes to the previous directory.
 func isDirOperand(args []string) bool {
-	return len(args) > 0 && !strings.HasPrefix(args[0], "+") && !strings.HasPrefix(args[0], "-")
+	return len(args) > 0 && (args[0] == "-" || !strings.HasPrefix(args[0], "+") && !strings.HasPrefix(args[0], "-"))
 }
 
 // union returns the directories of a, then the new ones of b, at most maxDirs of them.
@@ -371,14 +442,21 @@ func isAssignment(word string) bool {
 	return true
 }
 
-// worktreeAddDir reads the words after `git`. ok is true for `worktree add` without a detach or help flag.
-func worktreeAddDir(words []string, dir string, vars shellVars) (string, bool) {
+// worktreeAddDir reads the words after `git`. prev is the previous directory of the shell, or empty.
+// ok is true for `worktree add` without a detach or help flag.
+func worktreeAddDir(words []string, dir, prev string, vars shellVars) (string, bool) {
 	valued := []string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", flagConfig}
 	i := 0
 	for i < len(words) && strings.HasPrefix(words[i], "-") {
 		switch {
 		case words[i] == flagDir && i+1 < len(words):
-			dir = joinDir(dir, vars.expand(words[i+1]))
+			next := vars.expand(words[i+1])
+			// git reads `-` as a directory name, not as the previous directory.
+			if first, rest, _ := strings.Cut(next, "/"); prev != "" && first != "-" && isPreviousDir(next) {
+				dir = joinDir(prev, rest)
+			} else {
+				dir = joinDir(dir, next)
+			}
 			i++
 		case slices.Contains(valued, words[i]):
 			i++
