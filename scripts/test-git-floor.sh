@@ -36,7 +36,8 @@ docker run --rm -v "$out":/bins:ro -v "$root":/src:ro "$image" sh -c '
 		work=/tmp/work/$name
 		mkdir -p "$work" && chown tester "$work"
 		# Tests read repository files by path from their package directory.
-		if su tester -c "cd /src/internal/$name && HOME=$work $bin -test.count=1" >"$work.log" 2>&1; then
+		# The exit keeps the shell as the parent: tests use their parent as a process that can be ended, and process 1 cannot.
+		if su tester -c "cd /src/internal/$name && HOME=$work $bin -test.count=1; exit \$?" >"$work.log" 2>&1; then
 			echo "ok   $name"
 		else
 			echo "FAIL $name"
