@@ -306,3 +306,35 @@ func TestRatchetBaseTreeOutsideGitDir(t *testing.T) {
 	assert.True(t, strings.HasPrefix(filepath.Base(baseDir), "_ratchet-"+f.tip[:12]), baseDir)
 	assertNoLeftovers(t, f)
 }
+
+func TestRatchetBaseRunThatCouldNotRun(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		cmd     string
+		wantErr string
+		want    []string
+	}{
+		{name: "bad command not found", cmd: "no-such-ratchet-tool", wantErr: "could not run (exit 127)"},
+		{name: "bad command not executable", cmd: "./list.txt", wantErr: "could not run (exit 126)"},
+		{name: "edge silent failure is used but not cached", cmd: "grep -n b list.txt", want: []string{"2:b"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t, map[string]string{"list.txt": "a\n"})
+			head := f.commit(map[string]string{"list.txt": "a\nb\n"})
+			got, err := leftover.Ratchet(f.repo.Git, cmdx.Sh{}).Run(context.Background(), f.input(head, registry.Task{}, ratchetCfg(tt.cmd)))
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.want, nilIfEmpty(details(got)))
+			files, err := filepath.Glob(filepath.Join(f.repo.Dir, ".git", "collab", "ratchet", "cache", "*"))
+			require.NoError(t, err)
+			assert.Empty(t, files)
+			assertNoLeftovers(t, f)
+		})
+	}
+}

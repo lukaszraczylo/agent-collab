@@ -37,6 +37,10 @@ const (
 	cacheKeySep  = "."
 	newLineSplit = "\n"
 
+	// Shell exit statuses for a command that did not run.
+	exitNotExecutable = 126
+	exitNotFound      = 127
+
 	rootPlaceholder = "$WORKTREE" // stands for the worktree root in compared output
 	cacheMaxAge     = 7 * 24 * time.Hour
 )
@@ -111,7 +115,15 @@ func (r ratchet) baseOutput(ctx context.Context, in check.Input, base *baseTree,
 	if ctxErr := ctx.Err(); ctxErr != nil || res.Code < 0 {
 		return "", fmt.Errorf("%s: base run of %q did not complete: %w", RatchetName, command, errors.Join(ctxErr, errIncomplete))
 	}
+	if res.Code == exitNotExecutable || res.Code == exitNotFound {
+		return "", fmt.Errorf("%s: base run of %q could not run (exit %d): %s", RatchetName, command, res.Code, strings.TrimSpace(res.Output))
+	}
 	out := normalise(res.Output, dir)
+	// A silent failure can be a command that could not run, so it is not cached. It is not an
+	// error either: grep exits non-zero when it finds nothing.
+	if res.Code != 0 && res.Output == "" {
+		return out, nil
+	}
 	if err := writeAtomic(cache, file, out); err != nil {
 		return "", err
 	}
