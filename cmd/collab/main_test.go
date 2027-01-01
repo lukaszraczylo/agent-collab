@@ -148,6 +148,26 @@ func TestSignalLeavesNoGate(t *testing.T) {
 	}
 }
 
+// nohup starts a command with SIGHUP ignored.
+func TestIgnoredHangupStaysIgnored(t *testing.T) {
+	dir := t.TempDir()
+	pidFile, release, done := filepath.Join(dir, "gate.pid"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
+	repo, worktree := queued(t, "echo $$ > "+pidFile+".tmp && mv "+pidFile+".tmp "+pidFile+
+		"; while [ ! -e "+release+" ]; do sleep 0.05; done; touch "+done)
+	cmd := collabCmd(t, repo, worktree, "verify")
+	cmd.Path, cmd.Args = "/bin/sh", append([]string{"sh", "-c", `trap '' HUP; exec "$0" "$@"`}, cmd.Args...)
+	require.NoError(t, cmd.Start())
+	gateGroup(t, pidFile)
+
+	require.NoError(t, cmd.Process.Signal(syscall.SIGHUP))
+	// A caught signal must have time to stop the gate before the gate can end.
+	time.Sleep(10 * poll)
+	require.NoError(t, os.WriteFile(release, nil, 0o600))
+
+	require.NoError(t, exited(t, cmd))
+	assert.FileExists(t, done)
+}
+
 // A closed pipe is what `collab land 2>&1 | head -n1` leaves behind.
 func TestLandWithAClosedPipeCleansUp(t *testing.T) {
 	repo, worktree := queued(t, "true", "test -f pkg/x.txt")
