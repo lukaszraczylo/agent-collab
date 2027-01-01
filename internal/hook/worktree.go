@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
@@ -160,7 +162,7 @@ func WorktreeAddDirs(command, cwd string) []string {
 			at.prev = nil
 		case words[0] == pushdBuiltin:
 			if args := operands(words[1:]); isDirOperand(args) {
-				at.pushed = union(at.pushed, at.dirs)
+				at.pushed = at.union(at.pushed, at.dirs)
 				at.tryCd(args, vars, external, plain, c)
 			} else {
 				at.pop()
@@ -182,7 +184,7 @@ func (l *location) worktreeAdds(words []string, vars shellVars) []string {
 	// The empty entry reads `$OLDPWD` as a directory with that name.
 	prev := append([]string{""}, l.prev...)
 	if l.prev == nil {
-		prev = union([]string{"", l.start}, l.left)
+		prev = l.union([]string{"", l.start}, l.left)
 	}
 	var out []string
 	for _, dir := range l.dirs {
@@ -214,6 +216,8 @@ type shellDirs struct {
 
 // location follows the directory through a command line, one command at a time.
 type location struct {
+	// guarded caches mayGuard, which reads the file system.
+	guarded map[string]bool
 	shellDirs
 	// start is the directory the command line starts in.
 	start string
@@ -225,7 +229,7 @@ type location struct {
 }
 
 func newLocation(cwd string) *location {
-	return &location{start: cwd, shellDirs: shellDirs{dirs: []string{cwd}}}
+	return &location{start: cwd, guarded: map[string]bool{}, shellDirs: shellDirs{dirs: []string{cwd}}}
 }
 
 // enter leaves and opens the groups of c and ends the `&&` chain that c does not continue.
@@ -244,7 +248,7 @@ func (l *location) enter(c shellCommand) bool {
 		if len(l.stayed) > 0 {
 			l.prev = nil
 		}
-		l.dirs, l.stayed = union(l.stayed, l.dirs), nil
+		l.dirs, l.stayed = l.union(l.stayed, l.dirs), nil
 	}
 	for _, id := range c.groups[same:] {
 		l.outer, l.groups = append(l.outer, l.shellDirs), append(l.groups, id)
@@ -293,19 +297,19 @@ func (l *location) cd(target string, plain bool, c shellCommand) {
 	case !previous:
 		l.left = nil
 	case succeeds:
-		l.left = union(l.left, old)
+		l.left = l.union(l.left, old)
 	default:
-		moved = union(moved, l.left)
+		moved = l.union(moved, l.left)
 	}
 	switch {
 	// An unsure previous directory can be any earlier one, so the current directories stay too.
 	case c.afterOr || (previous && !succeeds):
-		l.dirs = union(l.dirs, moved)
+		l.dirs = l.union(l.dirs, moved)
 		return
 	case !c.runs || missing:
-		l.stayed = union(l.stayed, l.dirs)
+		l.stayed = l.union(l.stayed, l.dirs)
 	}
-	l.dirs = union(nil, moved)
+	l.dirs = l.union(nil, moved)
 }
 
 // mayCreateDirs is false for cd, pushd and for words that run no program.
@@ -333,7 +337,7 @@ func isPreviousDir(target string) bool {
 
 // pop handles popd and the stack rotations. It does not track the stack order, so the shell
 // can then be in any directory that a pushd left.
-func (l *location) pop() { l.dirs, l.prev = union(l.dirs, l.pushed), nil }
+func (l *location) pop() { l.dirs, l.prev = l.union(l.dirs, l.pushed), nil }
 
 // tryCd moves to the first of args. It also keeps each directory from which the shell can reject the move:
 // more than one operand, an external cd, or a target that is not a directory.
@@ -347,7 +351,7 @@ func (l *location) tryCd(args []string, vars shellVars, external, plain bool, c 
 		}
 	}
 	l.cd(target, plain && !external, c)
-	l.dirs = union(kept, l.dirs)
+	l.dirs = l.union(kept, l.dirs)
 }
 
 // isDir does not clean the path first: the shell rejects `missing/..` and `file/..`.
@@ -404,7 +408,7 @@ func isDirOperand(args []string) bool {
 
 // union returns the directories of a, then the new ones of b, at most maxDirs of them.
 // Over that number it keeps the directories where the guard is on, then the newer ones of b.
-func union(a, b []string) []string {
+func (l *location) union(a, b []string) []string {
 	out := slices.Clone(a)
 	for _, dir := range b {
 		if !slices.Contains(out, dir) {
@@ -416,7 +420,7 @@ func union(a, b []string) []string {
 	}
 	rank := func(dir string) int {
 		switch {
-		case mayGuard(dir):
+		case l.mayGuard(dir):
 			return 0
 		case slices.Contains(b, dir):
 			return 1
@@ -428,14 +432,27 @@ func union(a, b []string) []string {
 	return out[:maxDirs]
 }
 
-// mayGuard reports a directory that CheckWorktree can deny.
-func mayGuard(dir string) bool {
-	resolved, err := resolvePath(dir)
-	if err != nil {
-		return true
+// mayGuard reports a directory that CheckWorktree can deny. It does not use resolvePath, which
+// lists directories to find the stored case of each name.
+func (l *location) mayGuard(dir string) bool {
+	if guarded, ok := l.guarded[dir]; ok {
+		return guarded
 	}
-	top, found := findCheckout(resolved)
-	return found && fileExists(filepath.Join(top, config.FileName))
+	guarded := true
+	_, err := os.Stat(dir)
+	switch {
+	// A directory that is not there is in the checkout of its parent.
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG):
+		parent := filepath.Dir(dir)
+		guarded = parent != dir && l.mayGuard(parent)
+	case err == nil:
+		if resolved, linkErr := filepath.EvalSymlinks(dir); linkErr == nil {
+			top, found := findCheckout(resolved)
+			guarded = found && fileExists(filepath.Join(top, config.FileName))
+		}
+	}
+	l.guarded[dir] = guarded
+	return guarded
 }
 
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.

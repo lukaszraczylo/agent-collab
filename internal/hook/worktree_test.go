@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -325,4 +326,18 @@ func TestWorktreeAddDirsKeepsGuardedDirsOverTheCap(t *testing.T) {
 	assert.Contains(t, newest, guarded)
 	assert.Contains(t, oldest, guarded)
 	assert.Contains(t, oldest, "/n19")
+}
+
+// Each cd here adds a directory, so the guard is over its cap for most of the command.
+func TestWorktreeAddDirsStaysFastOverTheCap(t *testing.T) {
+	t.Parallel()
+	cwd, err := os.Getwd()
+	require.NoError(t, err)
+	command := strings.Repeat("pushd sub; cd -; popd; ", 700) + "git worktree add y"
+	start := time.Now()
+
+	dirs := hook.WorktreeAddDirs(command, cwd)
+
+	assert.Contains(t, dirs, cwd)
+	assert.Less(t, time.Since(start), 5*time.Second)
 }
