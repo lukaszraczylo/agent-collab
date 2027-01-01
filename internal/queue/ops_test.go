@@ -422,6 +422,18 @@ func TestDeleteBranchKeepsBranchInUse(t *testing.T) {
 	}
 }
 
+func TestDeleteBranchIgnoresStrayFileInWorktreeDirs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, "base: main\n", nil)
+	e.git(e.common, "worktree", "add", "-b", "other", e.worktreePath("other"), "main")
+	e.git(e.repo.Dir, "branch", "topic", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(e.common, "worktrees", ".DS_Store"), nil, 0o600))
+
+	err := queue.BranchInUse(t.Context(), e.repo.Git, e.common, "topic", "")
+
+	require.NoError(t, err)
+}
+
 func TestDeleteBranchKeepsBranchOfRebaseUpdateRefs(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, "base: main\n", nil)

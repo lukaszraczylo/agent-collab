@@ -266,6 +266,10 @@ func branchHeld(ctx context.Context, git gitx.Runner, commonDir, branch, removin
 	}
 	dirs := []string{commonDir}
 	for _, e := range entries {
+		// A stray file such as .DS_Store holds no state and cannot be read as a directory.
+		if !e.IsDir() {
+			continue
+		}
 		dirs = append(dirs, filepath.Join(linked, e.Name()))
 	}
 	ref := "refs/heads/" + branch
