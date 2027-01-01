@@ -316,3 +316,17 @@ func TestStartConcurrentClash(t *testing.T) {
 		})
 	}
 }
+
+func TestStartFailedJournalFreesTheScope(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	journal := filepath.Join(f.Common, "collab", "journal.jsonl")
+	require.NoError(t, os.MkdirAll(journal, dirMode))
+
+	_, err := task.Start(context.Background(), f.Deps, f.Dir, task.StartInput{ID: "a", Owner: "tester", Scope: []string{"pkg/a"}})
+	require.ErrorContains(t, err, "journal")
+	require.NoError(t, os.Remove(journal))
+
+	assert.Equal(t, registry.StateAbandoned, f.get(t, "a").State)
+	f.start(t, "b", "pkg/a")
+}

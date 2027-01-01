@@ -224,7 +224,12 @@ func (d Deps) record(t registry.Task, event string, fields map[string]string) er
 	if err := d.Reg.Put(t); err != nil {
 		return fmt.Errorf("store task %q: %w", t.ID, err)
 	}
-	return d.journal(event, t.ID, fields)
+	if err := d.journal(event, t.ID, fields); err != nil {
+		// The caller rolls the worktree back, so the record must not hold the scope.
+		t.State = registry.StateAbandoned
+		return errors.Join(err, d.Reg.Put(t))
+	}
+	return nil
 }
 
 // rollback removes what create made, so a failed start or adopt leaves no worktree or branch.
