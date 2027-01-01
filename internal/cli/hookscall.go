@@ -3,7 +3,6 @@ package cli
 import (
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/hook"
 )
@@ -22,14 +21,7 @@ func collabCalls(script string) [][]string {
 		if filepath.Base(words[0]) != collabProgram {
 			continue
 		}
-		args := slices.Clone(words[1:])
-		for i, arg := range args {
-			// A redirection can stick to the argument before it.
-			if j := strings.IndexAny(arg, "<>"); j >= 0 {
-				args[i] = arg[:j]
-			}
-		}
-		calls = append(calls, args)
+		calls = append(calls, slices.Clone(words[1:]))
 	}
 	return calls
 }

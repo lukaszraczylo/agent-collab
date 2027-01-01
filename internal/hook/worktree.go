@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -176,8 +175,6 @@ func WorktreeAddDirs(command, cwd string) []string {
 	}
 	return dirs
 }
-
-var redirection = regexp.MustCompile(`^[0-9]*>+\|?`)
 
 // worktreeAdds returns each directory in which words, the arguments of git, can add a worktree.
 func (l *location) worktreeAdds(words []string, vars shellVars) []string {
@@ -382,22 +379,12 @@ func cdArgs(args []string) (rest []string, checked bool) {
 	return operands(args), true
 }
 
-// operands drops a leading `--` and the output redirections.
+// operands drops a leading `--`.
 func operands(args []string) []string {
 	if len(args) > 0 && args[0] == flagEnd {
-		args = args[1:]
+		return args[1:]
 	}
-	var out []string
-	for i := 0; i < len(args); i++ {
-		op := redirection.FindString(args[i])
-		switch op {
-		case "":
-			out = append(out, args[i])
-		case args[i]: // the file is the next word
-			i++
-		}
-	}
-	return out
+	return args
 }
 
 // isDirOperand is false for a pushd that swaps or rotates the stack, or only edits it.

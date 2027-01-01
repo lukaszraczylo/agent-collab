@@ -59,7 +59,7 @@ Found: bash runs these as `git worktree add`, and the detector passed them.
 | `git worktree add <--detach ../x` | The target read as a flag. |
 | `setsid`, `stdbuf`, `ionice`, `caffeinate`, `builtin command`, `command -p`, `time -p`, `coproc`, `find -exec` before `git` | The prefix was unknown. |
 
-Fix: the lexer drops each redirection operator, its descriptor and its target (`unstripped_redirection_is_missed`, `leading_redirection_detected`, `both_outputs_detected`, `duplication_detected`, `inner_redirection_detected`, `target_is_no_word`). `commandWords` knows the prefixes (`new_wrappers_detected`, `builtin_and_option_leads_detected`, `coproc_detected`, `find_exec_detected`). `shellVars` still trusts no assignment with a redirection. Open: see the known limits and `second_exec_is_missed`.
+Fix: the lexer drops each redirection operator, its descriptor and its target (`unstripped_redirection_is_missed`, `leading_redirection_detected`, `both_outputs_detected`, `duplication_detected`, `inner_redirection_detected`, `target_is_no_word`). `commandWords` knows the prefixes (`new_wrappers_detected`, `builtin_and_option_leads_detected`, `coproc_detected`, `find_exec_detected`). `shellVars` still trusts no assignment with a redirection. Open: see the known limits and `second_exec_is_missed`. No later step strips redirections: `operands` and `collabCalls` read the words as the lexer gives them.
 
 ## Ratchet (`Collab/Ratchet.lean`)
 
