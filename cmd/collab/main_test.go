@@ -120,9 +120,11 @@ func exited(t *testing.T, cmd *exec.Cmd) error {
 }
 
 func TestSignalLeavesNoGate(t *testing.T) {
+	t.Parallel()
 	for _, command := range []string{"verify", "land"} {
 		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 			t.Run(command+" "+sig.String(), func(t *testing.T) {
+				t.Parallel()
 				if signal.Ignored(sig) {
 					t.Skip("the signal is ignored, as under nohup, and collab keeps it ignored")
 				}
@@ -150,6 +152,7 @@ func TestSignalLeavesNoGate(t *testing.T) {
 
 // nohup starts a command with SIGHUP ignored.
 func TestIgnoredHangupStaysIgnored(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	pidFile, release, done := filepath.Join(dir, "gate.pid"), filepath.Join(dir, "release"), filepath.Join(dir, "done")
 	repo, worktree := queued(t, "echo $$ > "+pidFile+".tmp && mv "+pidFile+".tmp "+pidFile+
@@ -170,6 +173,7 @@ func TestIgnoredHangupStaysIgnored(t *testing.T) {
 
 // A closed pipe is what `collab land 2>&1 | head -n1` leaves behind.
 func TestLandWithAClosedPipeCleansUp(t *testing.T) {
+	t.Parallel()
 	repo, worktree := queued(t, "true", "test -f pkg/x.txt")
 	mustCollab(t, repo, worktree, "submit")
 	tip := repo.Run("rev-parse", "main")
@@ -189,8 +193,10 @@ func TestLandWithAClosedPipeCleansUp(t *testing.T) {
 }
 
 func TestRepeatedSignalDoesNotCutTheCleanupShort(t *testing.T) {
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String(), func(t *testing.T) {
+			t.Parallel()
 			if signal.Ignored(sig) {
 				t.Skip("the signal is ignored, as under nohup, and collab keeps it ignored")
 			}
@@ -215,6 +221,7 @@ func TestRepeatedSignalDoesNotCutTheCleanupShort(t *testing.T) {
 }
 
 func TestOneSignalEndsAStdinRead(t *testing.T) {
+	t.Parallel()
 	commands := [][]string{
 		{"hook", "pre-write"},
 		{"hook", "pre-worktree"},
@@ -225,6 +232,7 @@ func TestOneSignalEndsAStdinRead(t *testing.T) {
 	for _, args := range commands {
 		for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
 			t.Run(strings.Join(args, " ")+" "+sig.String(), func(t *testing.T) {
+				t.Parallel()
 				if signal.Ignored(sig) {
 					t.Skip("the signal is ignored, as under nohup, and collab keeps it ignored")
 				}
@@ -248,6 +256,7 @@ func TestOneSignalEndsAStdinRead(t *testing.T) {
 
 // A read of a named brief file does not watch the signals, so only a second one ends it.
 func TestSecondInterruptKills(t *testing.T) {
+	t.Parallel()
 	repo, _ := queued(t, "true")
 	fifo := filepath.Join(t.TempDir(), "brief")
 	require.NoError(t, syscall.Mkfifo(fifo, 0o600))
