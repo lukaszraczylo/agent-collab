@@ -164,6 +164,32 @@ func TestRemove(t *testing.T) {
 		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
 	})
 
+	t.Run("bad commit on a detached HEAD is refused, discard drops it", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		f.RunIn(tk.Worktree, "switch", "--detach")
+		head := f.commitIn(t, tk.Worktree, "loose", map[string]string{"pkg/a/x.go": "package a\n"})
+		_, _, err := remove(f, "a", false)
+		require.ErrorIs(t, err, task.ErrStranded)
+		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
+		assert.Equal(t, head, f.RunIn(tk.Worktree, "rev-parse", "HEAD"))
+		_, _, err = remove(f, "a", true)
+		require.NoError(t, err)
+		assert.NoDirExists(t, tk.Worktree)
+	})
+
+	t.Run("good detached HEAD on a commit of another branch is removed", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		f.outsideBranch(t, "other", "main", map[string]string{"other/x.txt": "x\n"})
+		f.RunIn(tk.Worktree, "switch", "--detach", "other")
+		_, _, err := remove(f, "a", false)
+		require.NoError(t, err)
+		assert.NoDirExists(t, tk.Worktree)
+	})
+
 	t.Run("good landed branch is removed while the main checkout is on another branch", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, baseConfig)

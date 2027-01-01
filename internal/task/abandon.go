@@ -28,6 +28,9 @@ var ErrIgnored = errors.New("worktree has ignored files that no keep prefix cove
 // ErrUnlanded means the task branch holds commits that are not on the base branch.
 var ErrUnlanded = errors.New("task branch has commits that are not on the base branch")
 
+// ErrStranded means the detached HEAD of the task worktree holds commits that removal would strand.
+var ErrStranded = errors.New("worktree has commits on a detached HEAD")
+
 // Removal lists what Remove deleted. Empty fields mean nothing of that kind existed.
 type Removal struct {
 	Worktree string
@@ -128,6 +131,9 @@ func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t regis
 		if err := d.checkIgnored(ctx, dir, t); err != nil {
 			return "", err
 		}
+		if err := d.requireHeadKept(ctx, t); err != nil {
+			return "", err
+		}
 	}
 	if !d.branchExists(ctx, commonDir, t.Branch) {
 		return "", nil
@@ -156,6 +162,26 @@ func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t regis
 		return "", fmt.Errorf("%w: %d commit(s) on %s; land them, or pass --discard to drop them", ErrUnlanded, n, t.Branch)
 	}
 	return tip, nil
+}
+
+// requireHeadKept refuses a detached HEAD with commits that no surviving branch, tag or remote ref holds.
+func (d Deps) requireHeadKept(ctx context.Context, t registry.Task) error {
+	_, err := d.Git.Run(ctx, t.Worktree, "symbolic-ref", "--quiet", "HEAD")
+	if err == nil {
+		return nil
+	}
+	if gitx.ExitCode(err) != exitNegative {
+		return fmt.Errorf("read HEAD of %s: %w", t.Worktree, err)
+	}
+	n, err := d.Git.Run(ctx, t.Worktree, "rev-list", "--count", "HEAD", "--not",
+		"--exclude="+t.Branch, "--branches", "--tags", "--remotes")
+	if err != nil {
+		return fmt.Errorf("count commits of the detached HEAD of %s: %w", t.Worktree, err)
+	}
+	if n != "0" {
+		return fmt.Errorf("%w: %s commit(s) in %s; put them on a branch, or pass --discard to drop them", ErrStranded, n, t.Worktree)
+	}
+	return nil
 }
 
 // checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.
