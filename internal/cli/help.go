@@ -318,8 +318,11 @@ func wantsHelp(args []string) bool {
 		if a == argsEnd {
 			return false
 		}
-		if strings.HasPrefix(a, "-") && slices.Contains(valueFlags, strings.TrimLeft(a, "-")) {
-			i++
+		if name := strings.TrimLeft(a, "-"); name != a && slices.Contains(valueFlags, name) {
+			// No scope starts with "-", so a help flag there asks for help.
+			if name != "scope" {
+				i++
+			}
 			continue
 		}
 		if a == flagHelpLong || a == flagHelpShort {

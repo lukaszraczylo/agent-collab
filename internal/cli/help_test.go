@@ -35,6 +35,19 @@ func (h *harness) withGit(g gitx.Runner) *harness {
 }
 
 // A value that looks like a help flag belongs to its flag.
+func TestHelpFlagAsScopeValuePrintsHelp(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+
+	for _, args := range [][]string{{"start", "x", "--scope", "-h"}, {"start", "x", "-scope", "--help"}} {
+		r := h.cli(h.repo.Dir, "", args...)
+
+		assert.Equal(t, cli.ExitOK, r.code, "%v: %s", args, r.err)
+		assert.Contains(t, r.out, "usage: collab start", args)
+	}
+	assert.Contains(t, h.base("status").out, "no tasks")
+}
+
 func TestHelpFlagAsValueRunsTheCommand(t *testing.T) {
 	t.Parallel()
 	h := newCollab(t)
