@@ -87,11 +87,11 @@ func (d Deps) changeOf(ctx context.Context, dir, base, ref string) (refChange, e
 	if err != nil {
 		return refChange{}, err
 	}
-	out, err := d.Git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", baseSHA+".."+sha)
+	paths, err := gitx.DiffNames(ctx, d.Git, dir, baseSHA+".."+sha)
 	if err != nil {
 		return refChange{}, fmt.Errorf("list changes of %s: %w", ref, err)
 	}
-	return refChange{sha: sha, paths: splitNUL(out)}, nil
+	return refChange{sha: sha, paths: paths}, nil
 }
 
 // proposeScope picks for each changed path the shortest prefix that clashes with no live claim, then drops

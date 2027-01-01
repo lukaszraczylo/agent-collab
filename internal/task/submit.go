@@ -168,13 +168,13 @@ func (d Deps) requireInScope(ctx context.Context, t registry.Task, cfg *config.C
 // requirePathsAllowed refuses a diff range that changes paths outside the scope, shared paths and generated paths.
 // The label names the change in a git error; fix tells the worker what to do about a refused path.
 func (d Deps) requirePathsAllowed(ctx context.Context, dir, diffRange, label string, want []string, cfg *config.Config, fix string) error {
-	out, err := d.Git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", diffRange)
+	changed, err := gitx.DiffNames(ctx, d.Git, dir, diffRange)
 	if err != nil {
 		return fmt.Errorf("list changes of %s: %w", label, err)
 	}
 	generated := cfg.GeneratedPaths()
 	var bad []string
-	for _, p := range splitNUL(out) {
+	for _, p := range changed {
 		if !scope.Allowed(p, want, cfg.Shared, generated) {
 			bad = append(bad, p)
 		}

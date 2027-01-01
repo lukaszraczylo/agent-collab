@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
@@ -171,7 +172,7 @@ func (d Deps) removeFrom(ctx context.Context, t registry.Task, remove []string) 
 	if err := requireBase(t); err != nil {
 		return nil, err
 	}
-	changed, err := d.Git.Run(ctx, t.Worktree, "diff", "--name-only", "--no-renames", "-z",
+	changed, err := gitx.DiffNames(ctx, d.Git, t.Worktree,
 		t.Base+"..."+branchPrefix+t.Branch)
 	if err != nil {
 		return nil, fmt.Errorf("list changes of %s: %w", t.Branch, err)
@@ -181,7 +182,7 @@ func (d Deps) removeFrom(ctx context.Context, t registry.Task, remove []string) 
 		return nil, fmt.Errorf("list uncommitted changes of %s: %w", t.Branch, err)
 	}
 	var used []string
-	for _, p := range append(splitNUL(changed), statusPaths(pending)...) {
+	for _, p := range append(changed, statusPaths(pending)...) {
 		if scope.Allowed(p, remove) {
 			used = append(used, p)
 		}

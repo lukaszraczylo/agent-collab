@@ -165,15 +165,9 @@ func receivedBy(deps task.Deps, id, session, socket string) (bool, error) {
 }
 
 func stagedPaths(ctx context.Context, git gitx.Runner, top string) ([]string, error) {
-	out, err := git.Run(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z")
+	paths, err := gitx.DiffNames(ctx, git, top, "--cached")
 	if err != nil {
 		return nil, fmt.Errorf("list staged paths: %w", err)
-	}
-	var paths []string
-	for p := range strings.SplitSeq(out, "\x00") {
-		if p != "" {
-			paths = append(paths, p)
-		}
 	}
 	return paths, nil
 }
@@ -188,12 +182,12 @@ func ownChanges(ctx context.Context, git gitx.Runner, top, base string, staged [
 		}
 		return nil, fmt.Errorf("check the merged commit: %w", err)
 	}
-	out, err := git.Run(ctx, top, "diff", "--cached", "--name-only", "--no-renames", "-z", markerMerge)
+	changed, err := gitx.DiffNames(ctx, git, top, "--cached", markerMerge)
 	if err != nil {
 		return nil, fmt.Errorf("compare with the merged commit: %w", err)
 	}
 	differs := map[string]bool{}
-	for p := range strings.SplitSeq(out, "\x00") {
+	for _, p := range changed {
 		differs[p] = true
 	}
 	var own []string

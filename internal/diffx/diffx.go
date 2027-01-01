@@ -250,6 +250,7 @@ func DiffRenames(ctx context.Context, git gitx.Runner, dir, base, head string) (
 // that no attribute can hide line data. Binary files are told apart by NUL bytes in Parse.
 func diff(ctx context.Context, git gitx.Runner, dir, base, head, renames string) ([]File, error) {
 	out, err := git.Run(ctx, dir, "--attr-source="+base, "-c", "core.quotePath=false", "diff", "-U0", renames,
+		"--ignore-submodules=none", "--submodule=short", "--inter-hunk-context=0",
 		"--text", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
 	if err != nil {
 		return nil, fmt.Errorf("diff %s %s: %w", base, head, err)
@@ -263,11 +264,11 @@ func diff(ctx context.Context, git gitx.Runner, dir, base, head, renames string)
 
 // Names lists the paths that differ between base and head, sorted by git.
 func Names(ctx context.Context, git gitx.Runner, dir, base, head string) ([]string, error) {
-	out, err := git.Run(ctx, dir, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", base, head, "--")
+	names, err := gitx.DiffNames(ctx, git, dir, base, head, "--")
 	if err != nil {
 		return nil, fmt.Errorf("diff names %s %s: %w", base, head, err)
 	}
-	return SplitNUL(out), nil
+	return names, nil
 }
 
 // SplitNUL splits NUL-separated git output and drops empty items.

@@ -97,11 +97,22 @@ func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, erro
 	return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 }
 
+// DiffNames lists the paths that git diff reports for args, with a rename as both paths.
+// It lists submodule changes that the ignore key of .gitmodules would hide.
+func DiffNames(ctx context.Context, r Runner, dir string, args ...string) ([]string, error) {
+	list := []string{"diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "-z"}
+	out, err := r.Run(ctx, dir, append(list, args...)...)
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), nil
+}
+
 // ChangedPaths returns the paths that differ between two commits; a rename counts both paths.
 func ChangedPaths(ctx context.Context, r Runner, dir, from, to string) ([]string, error) {
-	out, err := r.Run(ctx, dir, "diff", "--name-only", "--no-renames", "-z", from, to, "--")
+	paths, err := DiffNames(ctx, r, dir, from, to, "--")
 	if err != nil {
 		return nil, fmt.Errorf("list changes from %s to %s: %w", from, to, err)
 	}
-	return strings.FieldsFunc(out, func(c rune) bool { return c == 0 }), nil
+	return paths, nil
 }

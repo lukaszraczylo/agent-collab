@@ -44,11 +44,11 @@ func (d Deps) requireReplayable(ctx context.Context, t registry.Task, base strin
 			return fmt.Errorf("merge the parents of %s: %w", commit, err)
 		}
 		tree, _, _ := strings.Cut(merged, "\n")
-		diff, err := d.Git.Run(ctx, t.Worktree, "diff", "--name-only", "--no-renames", "-z", tree, commit)
+		diff, err := gitx.DiffNames(ctx, d.Git, t.Worktree, tree, commit)
 		if err != nil {
 			return fmt.Errorf("list the own changes of %s: %w", commit, err)
 		}
-		for _, p := range splitNUL(diff) {
+		for _, p := range diff {
 			// Generated files are rebuilt.
 			if !scope.Allowed(p, nil, nil, cfg.GeneratedPaths()) && !slices.Contains(lost, p) {
 				lost = append(lost, p)
