@@ -94,7 +94,7 @@ It denies three tool calls:
 
 The hook acts when `.collab.yaml` is committed on the base branch of the live tasks, or on the checked-out branch when no task is live. It needs no live task: the first agent of a new batch is denied too.
 
-For a Bash command it reads `cwd` from the hook input and follows `cd <dir>`, `pushd <dir>` and `git -C <dir>` to find the repository. After `popd` it also checks each directory that a `pushd` left. It also keeps the old directory when the shell can reject a `pushd`, for example when the target is not a directory. It keeps the old directory when `||` can skip a `cd` or `pushd`. It also keeps the old directory after `! cd`, and after a `cd` to a directory that does not exist when `&&` does not follow and no command before it can create the directory. `cd -`, `pushd -`, `cd ~-` and `cd "$OLDPWD"` go to the previous directory. The hook knows that directory only when a `cd` to a directory that exists comes before, with no command except `cd`, `pushd` and `git` between them. If not, it reads the previous directory as the directory that the command starts in, and it still checks the current directories. `git -C "$OLDPWD"` follows the same rule. If it cannot read a directory, for example `$(mktemp -d)` or an unset variable, it stays on, so write a literal path or use `--detach`. It sees `git` with a full path, after `if`, `elif`, `while` and `until`, after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. It skips comments. It expands a variable when the command line shows its value. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`. So does a help request with `-h` or `--help`.
+For a Bash command it reads `cwd` from the hook input and follows `cd <dir>`, `pushd <dir>` and `git -C <dir>` to find the repository. After `popd` it also checks each directory that a `pushd` left. It also keeps the old directory when the shell can reject a `pushd`, for example when the target is not a directory. It keeps the old directory when `||` can skip a `cd` or `pushd`. It also keeps the old directory after `! cd`, and after a `cd` to a directory that does not exist when `&&` does not follow and no command before it can create the directory. `cd -`, `pushd -`, `cd ~-` and `cd "$OLDPWD"` go to the previous directory. The hook knows that directory only when a `cd` to a directory that exists comes before, with no command except `cd`, `pushd` and `git` between them. If not, it reads the previous directory as the directory that the command starts in, and it still checks the current directories. `git -C "$OLDPWD"` follows the same rule. If it cannot read a directory, for example `$(mktemp -d)` or an unset variable, it stays on, so write a literal path or use `--detach`. It sees `git` with a full path, after `if`, `elif`, `while` and `until`, after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. It also sees it after the wrappers `setsid`, `stdbuf`, `ionice` and `caffeinate`, after `builtin command`, `command -p`, `time -p` and `coproc`, and after the first `find -exec` that runs `git`. It drops redirections and their targets, such as `2>/dev/null`, `&>log`, `<in` and `{fd}>log`, before and between words. It skips comments. It expands a variable when the command line shows its value. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`. So does a help request with `-h` or `--help`.
 
 The deny response, one JSON line:
 
@@ -102,7 +102,16 @@ The deny response, one JSON line:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"`git worktree add` denied: this repository uses collab; run `collab start <id> --scope <prefix>` and work in the path that it prints; a throwaway `git worktree add --detach` is allowed; write a literal path in `cd` and `git -C`, because the guard stays on for a directory that it cannot read"}}
 ```
 
-The hook is a guard rail. It does not see a command inside `bash -c "..."`, `eval`, a script file or a shell variable.
+The hook is a guard rail. It does not see these commands:
+
+- A command inside `bash -c "..."`, `env -S "..."`, `eval`, a script file or a shell variable.
+- A word that an expansion builds, for example `git worktree ${x:-add}`.
+- An unquoted substitution between the words, for example `git $(true) worktree add` or `git > >(cat) worktree add`.
+- A wrapper that is not named above, for example `flock`, `doas`, `chrt` or `unbuffer`.
+- `command -- git` and `exec -a <name> git`.
+- `find` with a second `-exec` that runs `git`, or with a wrapper between `-exec` and `git`.
+
+After a wrapper, the hook reads the first `git` word. So it also denies `nohup echo git worktree add`.
 
 ### Install
 

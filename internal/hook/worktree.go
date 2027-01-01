@@ -463,17 +463,50 @@ func (l *location) mayGuard(dir string) bool {
 }
 
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.
-// After a wrapper program such as env or nohup, the command starts at the first git word.
+// After a wrapper program such as env or nohup, the command starts at the first git word. After find,
+// it starts at the git word of the first -exec that runs git.
 func commandWords(words []string) []string {
-	lead := []string{"{", "!", "if", "elif", "while", "until", "then", "do", "else", "time", "command", "exec"}
-	for len(words) > 0 && (slices.Contains(lead, words[0]) || isAssignment(words[0])) {
-		words = words[1:]
+	words = dropLead(words)
+	if len(words) == 0 {
+		return words
 	}
-	wrappers := []string{"env", "nice", "nohup", "sudo", "timeout", "gtimeout", "xargs"}
-	if len(words) > 0 && slices.Contains(wrappers, filepath.Base(words[0])) {
+	wrappers := []string{
+		"env", "nice", "nohup", "sudo", "timeout", "gtimeout", "xargs",
+		"setsid", "stdbuf", "ionice", "caffeinate",
+	}
+	switch name := filepath.Base(words[0]); {
+	case slices.Contains(wrappers, name):
 		if i := slices.IndexFunc(words, isGit); i > 0 {
 			return words[i:]
 		}
+	case name == "find":
+		actions := []string{"-exec", "-execdir", "-ok", "-okdir"}
+		for i := 1; i+1 < len(words); i++ {
+			if slices.Contains(actions, words[i]) && isGit(words[i+1]) {
+				return words[i+1:]
+			}
+		}
+	}
+	return words
+}
+
+func dropLead(words []string) []string {
+	lead := []string{"{", "!", "if", "elif", "while", "until", "then", "do", "else", "time", "command", "exec"}
+	for len(words) > 0 {
+		switch first := words[0]; {
+		case first == "coproc":
+			// `coproc NAME` takes a name only before a compound command.
+			if len(words) > 2 && slices.Contains(compoundWords, words[2]) {
+				words = words[1:]
+			}
+		// `builtin` runs only builtins, so it leads to `command` and `exec`, never to a program.
+		case first == "builtin" && len(words) > 1 && (words[1] == "command" || words[1] == "exec"):
+		case (first == "time" || first == "command") && len(words) > 1 && words[1] == "-p":
+			words = words[1:]
+		case !slices.Contains(lead, first) && !isAssignment(first):
+			return words
+		}
+		words = words[1:]
 	}
 	return words
 }

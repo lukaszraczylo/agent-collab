@@ -31,7 +31,7 @@ func literalVars(commands []shellCommand) map[string]string {
 			if isAssignment(word) {
 				name, value, appends := assigned(word)
 				changed[name]++
-				if !appends && onlyAssignments(words) && !strings.Contains(value, "$") {
+				if !appends && !command.redirected && onlyAssignments(words) && !strings.Contains(value, "$") {
 					values[name] = value
 				}
 				continue
@@ -63,7 +63,8 @@ func onlyAssignments(words []string) bool {
 }
 
 func (v shellVars) assign(command shellCommand) {
-	if !onlyAssignments(command.words) {
+	// A redirection can fail, and then the assignment does not happen.
+	if command.redirected || !onlyAssignments(command.words) {
 		return
 	}
 	for _, word := range command.words {

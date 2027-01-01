@@ -49,6 +49,18 @@ Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wr
 
 - `operands_add_branch`, `option_value_is_no_detach`: the model reads the flags of `worktree add` as `addsBranchTree` does. The value of `--reason` or `-b` is not a detach flag. No bug found.
 
+Found: bash runs these as `git worktree add`, and the detector passed them.
+
+| Command | Cause |
+|---|---|
+| `2>/dev/null git worktree add ../x`, `>log git …` | The redirection stayed a word before `git`. |
+| `<in git worktree add ../x` | The target of `<` stayed a word. |
+| `&>log git …`, `git 2>&1 worktree add` | The `&` of the operator split the command. |
+| `git worktree add <--detach ../x` | The target read as a flag. |
+| `setsid`, `stdbuf`, `ionice`, `caffeinate`, `builtin command`, `command -p`, `time -p`, `coproc`, `find -exec` before `git` | The prefix was unknown. |
+
+Fix: the lexer drops each redirection operator, its descriptor and its target (`unstripped_redirection_is_missed`, `leading_redirection_detected`, `both_outputs_detected`, `duplication_detected`, `inner_redirection_detected`, `target_is_no_word`). `commandWords` knows the prefixes (`new_wrappers_detected`, `builtin_and_option_leads_detected`, `coproc_detected`, `find_exec_detected`). `shellVars` still trusts no assignment with a redirection. Open: see the known limits and `second_exec_is_missed`.
+
 ## Ratchet (`Collab/Ratchet.lean`)
 
 - `newLines_count`: the ratchet reports a line exactly once when the head output holds it more often than the base output, and never otherwise. `newLines_nil_iff` gives the pass condition.
@@ -115,8 +127,10 @@ No new model and no new claim. `collab adopt` ends in the same task record that 
 
 - The clash test folds case with `strings.ToLower`. It does not apply Unicode normalisation (APFS treats NFC and NFD names as one).
 - A restored line that the tip still holds elsewhere in the file, or a line without a letter or digit, is not flagged.
-- The worktree hook does not see a command inside `bash -c`, `eval`, a script file or a shell variable.
+- The worktree hook does not see a command inside `bash -c`, `env -S`, `eval`, a script file or a shell variable.
+- The worktree hook misses a word that an expansion builds, an unquoted substitution between words, `command --`, `exec -a`, a second `find -exec` that runs git, and every wrapper that it does not name.
 - The worktree hook is not a shell. These can give it a wrong directory or value:
+  - A `cd` whose redirection fails does not run, but the hook moves.
   - The order of the `pushd` stack: after `popd` the hook keeps every directory that a `pushd` left.
   - A change of a variable by `eval`, `source`, `printf -v`, `mapfile`, `getopts`, `select`, `declare -n` or arithmetic.
   - More than 16 possible directories: the hook keeps 16, first those where the guard is on.

@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -12,6 +13,8 @@ const (
 	// literalTilde names a file called `~`.
 	literalTilde = "./~"
 )
+
+var fdPrefix = regexp.MustCompile(`^([0-9]+|\{[A-Za-z_]\w*\})$`)
 
 // The constructs that lexer.nest tracks.
 const (
@@ -29,8 +32,7 @@ const (
 	jointAnd
 	jointOr
 	jointPipe
-	// jointWord is `)`, a closing backquote or the `&` of a redirection: the next words can belong
-	// to the command before.
+	// jointWord is `)` or a closing backquote: the next words can belong to the command before.
 	jointWord
 )
 
@@ -52,10 +54,13 @@ type shellCommand struct {
 	chained bool
 	// afterOr is true when `||` stands before the command, which the shell can then skip and go on.
 	afterOr bool
+	// redirected is true when the command has a redirection, which can fail and stop it.
+	redirected bool
 }
 
 // shellCommands splits a shell command line into simple commands.
-// It honours quotes, backslashes, comments and heredocs, and expands nothing. It is a guard-rail parser, not a shell.
+// It honours quotes, backslashes, comments and heredocs, drops redirections with their targets, and expands
+// nothing. It is a guard-rail parser, not a shell.
 func shellCommands(src string) []shellCommand {
 	l := &lexer{src: []rune(src)}
 	for l.pos < len(l.src) {
@@ -89,8 +94,6 @@ type lexer struct {
 	pos      int
 	// list is the index of the first command of the current and-or list.
 	list int
-	// redirected is the position after the last unquoted '<' or '>'.
-	redirected int
 	// arithmetic is the position where the open `((` ends; before it `<<` is a shift.
 	arithmetic int
 	before     joint
@@ -98,6 +101,10 @@ type lexer struct {
 	compound   bool
 	// escaped is true when a quote or a backslash wrote a part of the current word.
 	escaped bool
+	// redirected is true when the current command has a redirection.
+	redirected bool
+	// target is true when the next word is the target of a redirection.
+	target bool
 }
 
 type heredoc struct {
@@ -106,6 +113,10 @@ type heredoc struct {
 }
 
 func (l *lexer) endWord() {
+	if l.inWord && l.target {
+		l.word.Reset()
+		l.inWord, l.escaped, l.target = false, false, false
+	}
 	if l.inWord {
 		word := l.word.String()
 		// The shell keeps a quoted tilde as written, so it must not read as the home directory.
@@ -118,21 +129,24 @@ func (l *lexer) endWord() {
 	}
 }
 
-// endCommand reports whether there was a command to end.
+// endCommand reports whether there were words to end.
 func (l *lexer) endCommand() bool {
 	l.endWord()
+	redirected := l.redirected
+	l.redirected, l.target = false, false
 	if len(l.words) == 0 {
 		return false
 	}
 	l.compound = l.compound || opensCompound(l.words)
 	runs := !l.compound && l.before == jointList
 	l.commands = append(l.commands, shellCommand{
-		words:   l.words,
-		groups:  slices.Clone(l.groups),
-		certain: runs && len(l.nest) == 0,
-		runs:    runs,
-		chained: l.before == jointAnd || l.before == jointWord,
-		afterOr: l.before == jointOr,
+		words:      l.words,
+		groups:     slices.Clone(l.groups),
+		certain:    runs && len(l.nest) == 0,
+		runs:       runs,
+		chained:    l.before == jointAnd || l.before == jointWord,
+		afterOr:    l.before == jointOr,
+		redirected: redirected,
 	})
 	l.words = nil
 	return true
@@ -217,7 +231,9 @@ func (l *lexer) step() {
 		l.endWord()
 	case '\n':
 		// A line that ends in an operator goes on in the next line.
-		if l.endCommand() || (l.before != jointAnd && l.before != jointOr && l.before != jointPipe) {
+		// A redirection alone is a command too.
+		redirected := l.redirected
+		if l.endCommand() || redirected || (l.before != jointAnd && l.before != jointOr && l.before != jointPipe) {
 			l.endList()
 		}
 		l.skipHeredocs()
@@ -252,8 +268,7 @@ func (l *lexer) step() {
 	case '<':
 		l.less()
 	case '>':
-		l.put(r)
-		l.redirected = l.pos
+		l.greater()
 	default:
 		l.put(r)
 	}
@@ -266,17 +281,61 @@ func (l *lexer) closeBrace() {
 	}
 }
 
-// less runs after one '<'. Inside `${...}` it is text and starts no heredoc.
+// text reports a position where '<' and '>' are no redirection operators.
+func (l *lexer) text() bool { return l.top() == parameter || l.pos <= l.arithmetic }
+
+// less runs after one '<'.
 func (l *lexer) less() {
-	if l.top() == parameter || l.pos <= l.arithmetic {
+	if l.text() {
 		l.put('<')
 		return
 	}
-	if !l.heredocStart() {
-		l.endWord()
+	l.operator()
+	if l.heredocStart() {
+		return
 	}
-	l.redirected = l.pos
+	if l.next('&') || l.next('>') {
+		l.pos++
+	}
+	l.expectTarget()
 }
+
+// greater runs after one '>'.
+func (l *lexer) greater() {
+	if l.text() {
+		l.put('>')
+		return
+	}
+	l.operator()
+	if l.next('>') || l.next('&') || l.next('|') {
+		l.pos++
+	}
+	l.expectTarget()
+}
+
+// bothOutputs runs after the '&' of `&>` and `&>>`. A number before it is an argument.
+func (l *lexer) bothOutputs() {
+	l.endWord()
+	l.redirected = true
+	l.pos++
+	if l.next('>') {
+		l.pos++
+	}
+	l.expectTarget()
+}
+
+// operator ends the word before '<' or '>'. A `2` or `{fd}` that touches the operator is part of it.
+func (l *lexer) operator() {
+	if l.inWord && !l.escaped && fdPrefix.MatchString(l.word.String()) {
+		l.word.Reset()
+		l.inWord = false
+	}
+	l.endWord()
+	l.redirected = true
+}
+
+// expectTarget drops the next word. `<(` and `>(` start a process substitution, whose commands stay.
+func (l *lexer) expectTarget() { l.target = !l.next(subshell) }
 
 // arithmeticEnd returns the position of the `))` that closes the `((` before start. It returns 0 when
 // the text can be two subshells, or holds a quote, a comment or a command substitution.
@@ -319,14 +378,15 @@ func (l *lexer) hash() {
 
 // ampersand runs after one '&'.
 func (l *lexer) ampersand() {
-	redirect := (l.redirected > 0 && l.redirected == l.pos-1) || l.next('>')
+	if l.next('>') && l.top() != parameter {
+		l.bothOutputs()
+		return
+	}
 	ended := l.endCommand()
 	switch {
 	case l.next('&'):
 		l.pos++
 		l.before = jointAnd
-	case redirect:
-		l.before = jointWord
 	case !ended && l.before == jointPipe: // `|&`
 	default:
 		// `&` runs the whole list before it in a subshell.
@@ -340,14 +400,11 @@ func (l *lexer) ampersand() {
 
 // bar runs after one '|'.
 func (l *lexer) bar() {
-	redirect := l.redirected > 0 && l.redirected == l.pos-1
 	ended := l.endCommand()
 	switch {
 	case l.next('|'):
 		l.pos++
 		l.before = jointOr
-	case redirect: // `>|`
-		l.before = jointWord
 	default:
 		if ended {
 			l.doubt(len(l.commands) - 1)
@@ -428,7 +485,6 @@ func (l *lexer) heredocStart() bool {
 		l.pos++
 		return false
 	}
-	l.endWord()
 	doc := heredoc{}
 	if l.pos < len(l.src) && l.src[l.pos] == heredocStrip {
 		doc.strip = true
