@@ -1,8 +1,10 @@
 package cli_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/cli"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
@@ -63,6 +66,25 @@ func (h *harness) stateFiles() map[string]string {
 		return err
 	}))
 	return out
+}
+
+// terminal is a character device that is not an *os.File, as the stdin of the entry point is.
+type terminal struct{ t *testing.T }
+
+func (terminal) Stat() (os.FileInfo, error) { return os.Stat(os.DevNull) }
+
+func (s terminal) Read([]byte) (int, error) {
+	s.t.Error("a run in a terminal must not wait for input")
+	return 0, io.EOF
+}
+
+func TestStatuslineDoesNotReadATerminal(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+
+	code := cli.Run(context.Background(), cli.Env{Git: h.git, Stdin: terminal{t}, Dir: h.repo.Dir}, []string{"statusline"})
+
+	assert.Equal(t, cli.ExitOK, code)
 }
 
 func TestStatuslineSilent(t *testing.T) {

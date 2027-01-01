@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,21 +95,6 @@ func TestPreWriteDeniesAnInputOverOneMegabyte(t *testing.T) {
 	r := h.mustOK(h.cli(h.repo.Dir, string(data), "hook", "pre-write"))
 
 	assert.Contains(t, r.out, `"deny"`)
-}
-
-// Unhandled, SIGHUP kills the test binary.
-func TestLandHandlesHangup(t *testing.T) {
-	if signal.Ignored(syscall.SIGHUP) {
-		t.Skip("SIGHUP is ignored, as under nohup, and land keeps it ignored")
-	}
-	h := newHarness(t, "base: main\ngates:\n  - 'kill -HUP $PPID; sleep 5'\n", map[string]string{"pkg/.keep": ""})
-	h.submitWork("one", "pkg/one", map[string]string{"pkg/one/x.txt": "x\n"})
-	tip := h.mainTip()
-
-	r := h.base("land")
-
-	assert.NotEqual(t, cli.ExitOK, r.code, r.out)
-	assert.Equal(t, tip, h.mainTip())
 }
 
 func TestClearKeepsAway(t *testing.T) {

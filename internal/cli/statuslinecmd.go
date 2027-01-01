@@ -59,7 +59,7 @@ func (a *app) statuslineCmd(ctx context.Context, args []string) int {
 
 // sessionDir returns the directory that Claude Code names on stdin, else the working directory.
 func (a *app) sessionDir() string {
-	if f, ok := a.env.Stdin.(*os.File); ok {
+	if f, ok := a.env.Stdin.(interface{ Stat() (os.FileInfo, error) }); ok {
 		// A run by hand in a terminal must not wait for input.
 		if info, err := f.Stat(); err != nil || info.Mode()&os.ModeCharDevice != 0 {
 			return a.env.Dir

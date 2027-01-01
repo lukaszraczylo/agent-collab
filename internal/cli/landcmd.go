@@ -2,11 +2,8 @@ package cli
 
 import (
 	"context"
-	"os"
-	"os/signal"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/lukaszraczylo/agent-collab/internal/check"
@@ -47,14 +44,6 @@ func (a *app) landCmd(ctx context.Context, args []string) int {
 	if commits := a.auditBase(ctx, a.registry(commonDir), commonDir, nil); len(commits) > 0 {
 		a.printf(a.env.Stderr, "%s%s\n", warnPrefix, unjournalledLine(len(commits)))
 	}
-	// An interrupt cancels the run, so Land journals land-failed before the process exits.
-	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
-	// Notify would turn an ignored SIGHUP on again, and nohup must keep its effect.
-	if !signal.Ignored(syscall.SIGHUP) {
-		signals = append(signals, syscall.SIGHUP)
-	}
-	ctx, stop := signal.NotifyContext(ctx, signals...)
-	defer stop()
 	// The ahead run reports from its own goroutine, so every callback shares one lock.
 	var mu sync.Mutex
 	locked := func(f func()) {
