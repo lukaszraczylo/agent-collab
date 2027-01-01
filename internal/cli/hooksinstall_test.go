@@ -184,6 +184,64 @@ func TestHooksInstallClaude(t *testing.T) {
 		})
 	}
 
+	kept := []string{
+		"/opt/homebrew/bin/collab hook pre-write",
+		"command -v collab >/dev/null 2>&1 && ~/bin/collab hook pre-write || true",
+	}
+	for _, have := range kept {
+		t.Run("good own path is kept and widened: "+have, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			writeSettings(t, s.account(), preToolUse("Edit|Write", command(have)))
+
+			s.mustOK(s.base("hooks", "install"))
+
+			assert.Equal(t, []string{"Edit|Write|NotebookEdit " + have, worktreeEntry},
+				commandsByMatcher(t, s.account(), "PreToolUse"))
+		})
+	}
+
+	for _, have := range []string{
+		"/usr/local/bin/notify;/opt/bin/collab hook stop",
+		"/usr/local/bin/notify&&/opt/bin/collab hook stop",
+		"notify\n/opt/bin/collab hook stop",
+		"$(which x)/collab hook stop",
+	} {
+		t.Run("bad joined command stays untouched: "+have, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			writeSettings(t, s.account(), `{"hooks":{"Stop":[{"hooks":[`+command(have)+`]}]}}`)
+
+			s.mustOK(s.base("hooks", "install"))
+
+			assert.Contains(t, commandsByMatcher(t, s.account(), "Stop"), " "+have)
+		})
+	}
+
+	for _, have := range []string{"echo collab hook stop", "true # collab hook stop", "printf 'x; collab hook stop'"} {
+		t.Run("bad mention does not count: "+have, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			writeSettings(t, s.account(), `{"hooks":{"Stop":[{"hooks":[`+command(have)+`]}]}}`)
+
+			r := s.mustOK(s.base("hooks", "install"))
+
+			assert.Equal(t, []string{" " + have, " command -v collab >/dev/null 2>&1 && collab hook stop || true"},
+				commandsByMatcher(t, s.account(), "Stop"))
+			assert.Contains(t, r.err, "does not run it")
+		})
+	}
+
+	t.Run("good dry run shows the old and new command", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		writeSettings(t, s.account(), preToolUse("Edit|Write|NotebookEdit", command("collab hook pre-write")))
+
+		r := s.mustOK(s.base("hooks", "install", "--dry-run"))
+
+		assert.Contains(t, r.out, "update PreToolUse: collab hook pre-write -> "+preWriteCmd)
+	})
+
 	broken := map[string]string{
 		"bad invalid JSON":         `{"hooks":`,
 		"bad not an object":        `[]`,
@@ -365,6 +423,54 @@ func TestHooksInstallGit(t *testing.T) {
 		s.mustOK(s.base("hooks", "install", "--git", "--force"))
 
 		assert.Equal(t, chained, readSettings(t, filepath.Join(dir, "pre-commit")))
+	})
+	foreign := []struct {
+		name, hook, content, why string
+	}{
+		{"comment only", "pre-commit", "#!/bin/sh\n# collab check-commit\nlint\n", "only in a comment or text"},
+		{"echo only", "post-commit", "#!/bin/sh\necho \"run collab radar\"\n", "only in a comment or text"},
+		{"merge hook without --merge", "pre-merge-commit", "#!/bin/sh\nexec collab check-commit\n", "without --merge"},
+	}
+	for _, tt := range foreign {
+		t.Run("bad "+tt.name+" is foreign", func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			dir := filepath.Join(s.repo.Dir, ".git", "hooks")
+			writeHook(t, dir, tt.hook, tt.content)
+
+			r := s.base("hooks", "install", "--git")
+
+			assert.Equal(t, cli.ExitError, r.code, r.out)
+			assert.Contains(t, r.err, tt.why)
+			assert.Equal(t, tt.content, readSettings(t, filepath.Join(dir, tt.hook)))
+		})
+	}
+	t.Run("good wrapped collab calls count", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		dir := filepath.Join(s.repo.Dir, ".git", "hooks")
+		writeHook(t, dir, "pre-commit", "#!/bin/sh\nif ! /opt/bin/collab check-commit; then exit 1; fi\n")
+		writeHook(t, dir, "pre-merge-commit", "#!/bin/sh\nexec env X=1 collab check-commit --merge\n")
+		writeHook(t, dir, "post-commit", "#!/bin/sh\ntimeout 5 collab radar --quiet>/dev/null || true\n")
+
+		r := s.mustOK(s.base("hooks", "install", "--git"))
+
+		assert.Equal(t, 3, strings.Count(r.out, "unchanged "), r.out)
+	})
+	t.Run("good global uses a system core.hooksPath", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		system := filepath.Join(s.home, "system.conf")
+		dir := filepath.Join(s.home, "system-hooks")
+		writeSettings(t, system, "[core]\n\thooksPath = "+dir+"\n")
+		env := s.git.(gitx.Exec).Env
+		s.git = gitx.Exec{Env: append(slices.Clone(env), "GIT_CONFIG_SYSTEM="+system, "GIT_CONFIG_NOSYSTEM=0")}
+
+		r := s.mustOK(s.base("hooks", "install", "--git", "--global"))
+
+		assertExampleHooks(t, dir)
+		assert.NoFileExists(t, s.gitconfig)
+		assert.Contains(t, r.err, "system core.hooksPath")
 	})
 	t.Run("good own hook without the mode is made executable", func(t *testing.T) {
 		t.Parallel()

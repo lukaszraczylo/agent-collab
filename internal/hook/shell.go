@@ -65,6 +65,18 @@ func shellCommands(src string) []shellCommand {
 	return l.commands
 }
 
+// Commands returns the words of each command of a shell script, from its program name on.
+// Comments, quoted text and heredoc bodies are not commands.
+func Commands(script string) [][]string {
+	var out [][]string
+	for _, c := range shellCommands(script) {
+		if words := commandWords(c.words); len(words) > 0 {
+			out = append(out, words)
+		}
+	}
+	return out
+}
+
 type lexer struct {
 	word     strings.Builder
 	src      []rune

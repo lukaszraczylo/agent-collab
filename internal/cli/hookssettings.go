@@ -32,14 +32,26 @@ type wantedHook struct {
 	raw                          json.RawMessage
 }
 
-// own reports a command that holds nothing but this collab hook, in any form that collab documented.
-func (w wantedHook) own(command string) bool {
-	return regexp.MustCompile(`^\s*(command -v collab >/dev/null 2>&1 && )?(\S*/)?collab hook ` +
-		regexp.QuoteMeta(w.sub) + `( \|\| true)?\s*$`).MatchString(command)
+// own reports a command that holds nothing but this collab hook: the shipped form or its bare call,
+// also with a plain path to collab, which holds no shell syntax. path is that path.
+func (w wantedHook) own(command string) (path string, ok bool) {
+	m := regexp.MustCompile(`^[ \t]*(?:command -v collab >/dev/null 2>&1 && )?([A-Za-z0-9_.+@~/-]*/)?collab hook ` +
+		regexp.QuoteMeta(w.sub) + `(?: \|\| true)?[ \t]*$`).FindStringSubmatch(command)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
 }
 
 // calls reports a command that runs this collab hook, also as a part of a longer command.
 func (w wantedHook) calls(command string) bool {
+	return slices.ContainsFunc(collabCalls(command), func(args []string) bool {
+		return len(args) > 1 && args[0] == "hook" && args[1] == w.sub
+	})
+}
+
+// mentions reports a command that holds the text of this collab hook, run or not.
+func (w wantedHook) mentions(command string) bool {
 	return regexp.MustCompile(`collab hook ` + regexp.QuoteMeta(w.sub) + `($|[^\w-])`).MatchString(command)
 }
 
@@ -84,30 +96,31 @@ func wantedHooks() ([]wantedHook, error) {
 	return out, nil
 }
 
-// mergeHooks adds the example hooks to the settings and returns one line for each change.
-func mergeHooks(keys map[string]json.RawMessage) ([]string, error) {
+// mergeHooks adds the example hooks to the settings. It returns one line for each change, and one
+// note for each command that names a collab hook and does not run it.
+func mergeHooks(keys map[string]json.RawMessage) (changes, notes []string, err error) {
 	wanted, err := wantedHooks()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	events := map[string]json.RawMessage{}
 	if raw, ok := keys[hooksKey]; ok {
 		if err := json.Unmarshal(raw, &events); err != nil {
-			return nil, fmt.Errorf("%s: %w", hooksKey, err)
+			return nil, nil, fmt.Errorf("%s: %w", hooksKey, err)
 		}
 		if events == nil {
 			events = map[string]json.RawMessage{}
 		}
 	}
-	var changes []string
 	for _, w := range wanted {
 		groups, err := parseGroups(events[w.event])
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", hooksKey, w.event, err)
+			return nil, nil, fmt.Errorf("%s.%s: %w", hooksKey, w.event, err)
 		}
+		notes = append(notes, unrun(groups, w)...)
 		groups, done, err := mergeHook(groups, w)
 		if err != nil {
-			return nil, fmt.Errorf("%s.%s: %w", hooksKey, w.event, err)
+			return nil, nil, fmt.Errorf("%s.%s: %w", hooksKey, w.event, err)
 		}
 		if len(done) == 0 {
 			continue
@@ -118,15 +131,29 @@ func mergeHooks(keys map[string]json.RawMessage) ([]string, error) {
 			raws[i] = g.raw
 		}
 		if events[w.event], err = rawJSON(raws); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if len(changes) > 0 {
 		if keys[hooksKey], err = rawJSON(events); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return changes, nil
+	return changes, notes, nil
+}
+
+// unrun describes each command of the groups that mentions w without a call of it.
+func unrun(groups []hookGroupEntry, w wantedHook) []string {
+	var notes []string
+	for _, g := range groups {
+		for _, raw := range g.hooks {
+			var h hookCommand
+			if json.Unmarshal(raw, &h) == nil && w.mentions(h.Command) && !w.calls(h.Command) {
+				notes = append(notes, fmt.Sprintf("%s hook %q names `collab hook %s` but does not run it; it stays", w.event, h.Command, w.sub))
+			}
+		}
+	}
+	return notes
 }
 
 func parseGroups(raw json.RawMessage) ([]hookGroupEntry, error) {
@@ -173,13 +200,15 @@ func mergeHook(groups []hookGroupEntry, w wantedHook) ([]hookGroupEntry, []strin
 				continue
 			}
 			matchers = append(matchers, g.matcher)
-			if !w.own(h.Command) {
+			path, own := w.own(h.Command)
+			if !own {
 				continue
 			}
 			if ownGroup < 0 {
 				ownGroup, ownHook = i, j
 			}
-			if h.Command == w.command {
+			// The user chose the path, so the command stays.
+			if path != "" || h.Command == w.command {
 				continue
 			}
 			updated, err := setKey(raw, commandKey, w.command)
@@ -190,7 +219,7 @@ func mergeHook(groups []hookGroupEntry, w wantedHook) ([]hookGroupEntry, []strin
 			if err := g.setHooks(); err != nil {
 				return nil, nil, err
 			}
-			changes = append(changes, fmt.Sprintf("update %s: %s", w.event, w.command))
+			changes = append(changes, fmt.Sprintf("update %s: %s -> %s", w.event, h.Command, w.command))
 		}
 	}
 	if len(matchers) == 0 {
@@ -214,7 +243,7 @@ func mergeHook(groups []hookGroupEntry, w wantedHook) ([]hookGroupEntry, []strin
 	}
 	g := &groups[ownGroup]
 	matcher := strings.Join(append([]string{g.matcher}, missing...), matcherSep)
-	changes = append(changes, fmt.Sprintf("set %s matcher %s: %s", w.event, matcher, w.command))
+	changes = append(changes, fmt.Sprintf("set %s matcher %s -> %s for collab hook %s", w.event, g.matcher, matcher, w.sub))
 	if len(g.hooks) == 1 {
 		var err error
 		if g.raw, err = setKey(g.raw, matcherKey, matcher); err != nil {

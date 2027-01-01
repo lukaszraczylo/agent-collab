@@ -221,8 +221,8 @@ func commandDocs() map[string]commandDoc {
 				"with --local into .claude/settings.local.json of the main checkout. " +
 				"It keeps the other keys and hooks, updates an older collab entry, and follows a symlink. " +
 				"`install --git` writes pre-commit, pre-merge-commit and post-commit into the hooks directory that git uses for this repository. " +
-				"With --global it writes them into the global core.hooksPath, and sets it to $HOME/.config/git/hooks when it is unset. " +
-				"A hook of another tool stops the install and stays, unless you pass --force. A hook that calls collab stays. " +
+				"With --global it writes them into the global or system core.hooksPath, and sets the global one to $HOME/.config/git/hooks when both are unset. " +
+				"A hook of another tool stops the install and stays, unless you pass --force. A hook that already runs its collab command stays. " +
 				"It prints each file.",
 			exits: []exitText{exitOKText, {text: "usage error, a settings file that is not valid, or a hook of another tool", code: ExitError}},
 		},

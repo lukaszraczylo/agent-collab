@@ -108,7 +108,7 @@ The hook is a guard rail. It does not see a command inside `bash -c "..."`, `eva
 
 Run `collab hooks install`. It merges the hooks of [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json), which the binary carries, into `settings.json` of `CLAUDE_CONFIG_DIR`, else `~/.claude`. With `--local`, it writes `.claude/settings.local.json` of the main checkout instead. With `--dry-run`, it prints the changes and makes none.
 
-The command keeps all other keys and hooks. It updates an older `collab` entry and adds no second one. It widens a matcher only when the entry holds nothing but that `collab` hook. A `collab hook` call inside a longer command stays as it is. The command stops on a file that is not valid JSON, and it follows a symlink.
+The command keeps all other keys and hooks. It updates an older `collab` entry and adds no second one. A command that calls `collab` by a path stays as written. It widens a matcher only when the entry holds nothing but that `collab` hook. A `collab hook` call inside a longer command stays as it is. Text in a comment or an `echo` does not count as a call. The command stops on a file that is not valid JSON, and it follows a symlink.
 
 To install by hand, copy the `hooks` entry of the sample file into one of these files:
 
@@ -194,7 +194,7 @@ The commit always succeeds. During a rebase that `collab land` or `collab verify
 collab hooks install --git
 ```
 
-It writes into the hooks directory that git uses for the repository, so it honours `core.hooksPath`, linked worktrees and bare layouts. A hook that calls `collab` already stays. A hook of another tool stops the whole install and stays: the command prints the lines to [add to it](#the-one-directory-trap). `--force` replaces it. `--dry-run` prints the changes and makes none.
+It writes into the hooks directory that git uses for the repository, so it honours `core.hooksPath`, linked worktrees and bare layouts. A hook that runs the `collab` command of that hook already stays; `pre-merge-commit` needs `--merge`. A comment or `echo` text does not count. A hook of another tool stops the whole install and stays: the command prints the lines to [add to it](#the-one-directory-trap). `--force` replaces it. `--dry-run` prints the changes and makes none.
 
 To install by hand:
 
@@ -211,7 +211,7 @@ The files are executable in the repository. Run `chmod +x` on the copies if your
 collab hooks install --git --global
 ```
 
-It writes the hooks into `~/.config/git/hooks` and sets the global `core.hooksPath` to that directory. If the global `core.hooksPath` is set already, it writes into that directory and keeps the setting. It stops when that value is a relative path. `--force` and `--dry-run` work as for one repository.
+It writes the hooks into `~/.config/git/hooks` and sets the global `core.hooksPath` to that directory. If the global or system `core.hooksPath` is set already, it writes into that directory and keeps the setting. It stops when that value is a relative path. `--force` and `--dry-run` work as for one repository.
 
 To install by hand:
 

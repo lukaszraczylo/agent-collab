@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/examples/hooks"
@@ -24,18 +25,44 @@ const (
 // gitHook is one git hook that collab installs.
 type gitHook struct {
 	name string
-	// marker is the text that shows that a hook calls collab already.
-	marker string
+	// command is the collab command that the hook must run; merge also needs --merge.
+	command string
 	// chain is what to add to a hook of another tool.
 	chain string
+	merge bool
 }
 
 func gitHooks() []gitHook {
 	const guard = "if command -v collab >/dev/null 2>&1; then\n  collab %s || exit $?\nfi"
 	return []gitHook{
-		{name: "pre-commit", marker: "collab check-commit", chain: fmt.Sprintf(guard, "check-commit")},
-		{name: "pre-merge-commit", marker: "collab check-commit", chain: fmt.Sprintf(guard, "check-commit --merge")},
-		{name: "post-commit", marker: "collab radar", chain: "command -v collab >/dev/null 2>&1 && collab radar --quiet || true"},
+		{name: "pre-commit", command: "check-commit", chain: fmt.Sprintf(guard, "check-commit")},
+		{name: "pre-merge-commit", command: "check-commit", merge: true, chain: fmt.Sprintf(guard, "check-commit --merge")},
+		{name: "post-commit", command: "radar", chain: "command -v collab >/dev/null 2>&1 && collab radar --quiet || true"},
+	}
+}
+
+// foreign returns why the script does not do the job of the hook, "" when it does.
+func (h gitHook) foreign(script string) string {
+	ran := false
+	for _, args := range collabCalls(script) {
+		if len(args) == 0 || args[0] != h.command {
+			continue
+		}
+		ran = true
+		merge := slices.Contains(args, "--merge") || slices.Contains(args, "-merge")
+		if h.command != "check-commit" || merge == h.merge {
+			return ""
+		}
+	}
+	switch {
+	case ran && h.merge:
+		return "it runs `collab check-commit` without --merge"
+	case ran:
+		return "it runs `collab check-commit` only with --merge"
+	case strings.Contains(script, "collab "+h.command):
+		return "it names `collab " + h.command + "` only in a comment or text"
+	default:
+		return "it is not a collab hook"
 	}
 }
 
@@ -85,9 +112,12 @@ func (a *app) installClaudeHooks(ctx context.Context, local, dryRun bool) error 
 	if err != nil {
 		return err
 	}
-	changes, err := mergeHooks(f.keys)
+	changes, notes, err := mergeHooks(f.keys)
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	for _, note := range notes {
+		a.printf(a.env.Stderr, noteHooks+"%s\n", note)
 	}
 	switch {
 	case len(changes) == 0:
@@ -133,17 +163,19 @@ func (a *app) installRepoGitHooks(ctx context.Context, force, dryRun bool) error
 	return a.writeGitHooks(dir, force, dryRun)
 }
 
-// installGlobalGitHooks installs into the global core.hooksPath, and sets it only when it is unset.
+// installGlobalGitHooks installs into the global or system core.hooksPath, and sets the global one
+// only when both are unset.
 func (a *app) installGlobalGitHooks(ctx context.Context, force, dryRun bool) error {
-	dir, err := a.env.Git.Run(ctx, a.env.Dir, "config", "--global", "--includes", "--path", "--get", hooksPathKey)
-	set := err == nil
+	scope, dir, err := a.sharedHooksPath(ctx)
+	if err != nil {
+		return err
+	}
+	set := scope != ""
 	switch {
 	case set && !filepath.IsAbs(dir):
-		return fmt.Errorf("the global %s %q is relative, so it names no single directory; change it or install without --global", hooksPathKey, dir)
+		return fmt.Errorf("the %s %s %q is relative, so it names no single directory; change it or install without --global", scope, hooksPathKey, dir)
 	case set:
-		a.printf(a.env.Stderr, noteHooks+"the global %s is already %s; the hooks go there and the setting stays\n", hooksPathKey, dir)
-	case gitx.ExitCode(err) != 1:
-		return fmt.Errorf("read the global %s: %w", hooksPathKey, err)
+		a.printf(a.env.Stderr, noteHooks+"the %s %s is already %s; the hooks go there and the setting stays\n", scope, hooksPathKey, dir)
 	default:
 		home := a.env.Getenv("HOME")
 		if !filepath.IsAbs(home) {
@@ -164,6 +196,22 @@ func (a *app) installGlobalGitHooks(ctx context.Context, force, dryRun bool) err
 	}
 	a.printf(a.env.Stderr, noteHooks+"with a global %s, git no longer runs the hooks in .git/hooks of any repository\n", hooksPathKey)
 	return nil
+}
+
+// sharedHooksPath returns the core.hooksPath that applies to every repository, and its scope.
+// The scope is "" when neither the global nor the system config sets it.
+func (a *app) sharedHooksPath(ctx context.Context) (scope, dir string, err error) {
+	out, err := a.env.Git.Run(ctx, a.env.Dir, "config", "--show-scope", "--path", "--get-all", hooksPathKey)
+	if err != nil && gitx.ExitCode(err) != 1 {
+		return "", "", fmt.Errorf("read %s: %w", hooksPathKey, err)
+	}
+	// git lists the system values first and the global ones after them, so the last one applies.
+	for line := range strings.SplitSeq(out, "\n") {
+		if name, value, _ := strings.Cut(line, "\t"); name == "global" || name == "system" {
+			scope, dir = name, value
+		}
+	}
+	return scope, dir, nil
 }
 
 // hookStep is what the install does with one hook file.
@@ -199,8 +247,9 @@ func (a *app) writeGitHooks(dir string, force, dryRun bool) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("read %s: %w", step.path, err)
 		}
+		why := h.foreign(string(old))
 		switch {
-		case strings.Contains(string(old), h.marker):
+		case why == "":
 			info, err := os.Stat(step.path)
 			if err != nil {
 				return fmt.Errorf("read %s: %w", step.path, err)
@@ -215,7 +264,7 @@ func (a *app) writeGitHooks(dir string, force, dryRun bool) error {
 		case force:
 			step.verb = "replace"
 		default:
-			refused = append(refused, fmt.Sprintf("%s is not a collab hook. Add these lines to it:\n%s", step.path, h.chain))
+			refused = append(refused, fmt.Sprintf("%s: %s. Add these lines to it:\n%s", step.path, why, h.chain))
 		}
 		steps = append(steps, step)
 	}
