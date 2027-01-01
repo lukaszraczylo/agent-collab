@@ -166,6 +166,20 @@ func TestRemove(t *testing.T) {
 		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
 	})
 
+	t.Run("bad deleted worktree names the command that frees the branch", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		require.NoError(t, os.RemoveAll(tk.Worktree))
+		_, _, err := remove(f, "a", true)
+		require.ErrorContains(t, err, "git worktree remove")
+		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
+		f.Run("worktree", "remove", tk.Worktree)
+		_, rm, err := remove(f, "a", true)
+		require.NoError(t, err)
+		assert.Equal(t, tk.Branch, rm.Branch)
+	})
+
 	t.Run("bad commit on a detached HEAD is refused, discard drops it", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, baseConfig)

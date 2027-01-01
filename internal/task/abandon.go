@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -193,7 +194,28 @@ func (d Deps) requireBranchFree(ctx context.Context, commonDir string, t registr
 	if worktreeExists(t.Worktree) {
 		removing = t.Worktree
 	}
-	return queue.BranchInUse(ctx, d.Git, commonDir, t.Branch, removing)
+	err := queue.BranchInUse(ctx, d.Git, commonDir, t.Branch, removing)
+	if err != nil && removing == "" && d.staleCheckout(ctx, commonDir, t) {
+		// Not "git worktree prune", which also drops entries that alone hold detached commits.
+		return fmt.Errorf("%w; the directory of the task worktree is gone: run git worktree remove %q, then run this command again", err, t.Worktree)
+	}
+	return err
+}
+
+// staleCheckout reports a prunable entry at the task worktree path with the task branch checked out.
+func (d Deps) staleCheckout(ctx context.Context, commonDir string, t registry.Task) bool {
+	out, err := d.Git.Run(ctx, commonDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	for entry := range strings.SplitSeq(out, "\n\n") {
+		lines := strings.Split(entry, "\n")
+		if lines[0] == "worktree "+t.Worktree {
+			return slices.Contains(lines, "branch "+branchPrefix+t.Branch) &&
+				slices.ContainsFunc(lines, func(l string) bool { return strings.HasPrefix(l, "prunable") })
+		}
+	}
+	return false
 }
 
 // checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.
