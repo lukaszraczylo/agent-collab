@@ -348,6 +348,25 @@ func TestLandSkipsATaskUnsubmittedDuringTheRun(t *testing.T) {
 	assert.Equal(t, registry.StateActive, e.task("b").State)
 }
 
+func TestGateKilledBySignalRejectsAndRunContinues(t *testing.T) {
+	t.Parallel()
+	gate := "if [ -f a.txt ]; then kill -9 $$; fi"
+	e := newEnv(t, "base: main\ngates:\n  - '"+gate+"'\n", nil)
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	e.addTask("t2", map[string]string{"b.txt": "b\n"})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 2)
+	assert.Equal(t, registry.StateRejected, out[0].State, out[0].Detail)
+	assert.Equal(t, registry.StateLanded, out[1].State, out[1].Detail)
+	rejected := e.events(queue.EventRejected)
+	require.Len(t, rejected, 1)
+	assert.Equal(t, queue.ClassTest, rejected[0].Fields[queue.FieldReasonClass])
+	assert.Contains(t, rejected[0].Fields[queue.FieldReason], "killed by a signal")
+	e.requireNoLandDirs()
+}
+
 func TestDeleteBranchKeepsBranchInUse(t *testing.T) {
 	t.Parallel()
 	const branch = "topic"

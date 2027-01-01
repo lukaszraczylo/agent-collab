@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -327,6 +328,10 @@ func (l *lander) runGates(ctx context.Context, wt string, gates []string, limit 
 		}
 		began := time.Now()
 		res, timedOut, err := runGate(ctx, sh, wt, gate, limit, logFile)
+		// A signal with a live context is the gate's own end; as a run error it would block the queue.
+		if signalled(err) && ctx.Err() == nil {
+			return rejectedByCommand(gate, "gate killed by a signal: "+gate, res, time.Since(began)), nil
+		}
 		if err != nil {
 			return nil, fmt.Errorf("gate %q: %w", gate, err)
 		}
@@ -412,6 +417,11 @@ func runGate(ctx context.Context, sh cmdx.Runner, wt, gate string, limit time.Du
 		return res, true, nil
 	}
 	return res, false, err
+}
+
+func signalled(err error) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() < 0
 }
 
 func gateTimedOut(gate string, limit time.Duration, res cmdx.Result, elapsed time.Duration) *verdict {
