@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -15,6 +16,18 @@ import (
 
 // cancelGrace is how long git gets to clean up after SIGINT before it is killed.
 const cancelGrace = 10 * time.Second
+
+// pinned overrides the user settings that change what git reports to the checks.
+var pinned = []string{
+	"-c", "status.showUntrackedFiles=normal",
+	"-c", "log.showSignature=false",
+	"-c", "diff.interHunkContext=0",
+	"-c", "diff.submodule=short",
+	"-c", "diff.ignoreSubmodules=none",
+}
+
+// droppedEnv overrides the diff context from outside the command line.
+const droppedEnv = "GIT_DIFF_OPTS="
 
 // ErrNotRepo is returned by Discover when dir is not inside a git repository.
 var ErrNotRepo = errors.New("not a git repository")
@@ -60,9 +73,9 @@ type Exec struct {
 // Run implements Runner.
 func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, error) {
 	// The binary name is fixed; only arguments vary and they never pass through a shell.
-	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed binary, no shell
+	cmd := exec.CommandContext(ctx, "git", slices.Concat(pinned, args)...) // #nosec G204 -- fixed binary, no shell
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), e.Env...)
+	cmd.Env = slices.DeleteFunc(append(os.Environ(), e.Env...), func(kv string) bool { return strings.HasPrefix(kv, droppedEnv) })
 	// SIGINT lets git remove its lock files; SIGKILL would leave them behind.
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
 	cmd.WaitDelay = cancelGrace
