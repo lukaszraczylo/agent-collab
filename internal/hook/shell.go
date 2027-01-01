@@ -9,6 +9,8 @@ const (
 	heredocOp     = "<<"
 	heredocStrip  = '-'
 	hereStringEnd = '<'
+	// literalTilde names a file called `~`.
+	literalTilde = "./~"
 )
 
 // The constructs that lexer.nest tracks.
@@ -78,6 +80,8 @@ type lexer struct {
 	before     joint
 	inWord     bool
 	compound   bool
+	// escaped is true when a quote or a backslash wrote a part of the current word.
+	escaped bool
 }
 
 type heredoc struct {
@@ -87,9 +91,14 @@ type heredoc struct {
 
 func (l *lexer) endWord() {
 	if l.inWord {
-		l.words = append(l.words, l.word.String())
+		word := l.word.String()
+		// The shell keeps a quoted tilde as written, so it must not read as the home directory.
+		if l.escaped && word == homeTilde {
+			word = literalTilde
+		}
+		l.words = append(l.words, word)
 		l.word.Reset()
-		l.inWord = false
+		l.inWord, l.escaped = false, false
 	}
 }
 
@@ -181,6 +190,7 @@ func (l *lexer) step() {
 		if l.pos < len(l.src) {
 			if l.src[l.pos] != '\n' { // backslash-newline is a line continuation
 				l.put(l.src[l.pos])
+				l.escaped = true
 			}
 			l.pos++
 		}
@@ -340,7 +350,7 @@ func (l *lexer) skipComment() {
 
 // quoted consumes up to the closing quote. An unterminated quote swallows the rest of the input.
 func (l *lexer) quoted(quote rune) {
-	l.inWord = true
+	l.inWord, l.escaped = true, true
 	for l.pos < len(l.src) {
 		r := l.src[l.pos]
 		l.pos++

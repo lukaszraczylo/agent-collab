@@ -2,6 +2,7 @@ package hook_test
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -53,6 +54,9 @@ func TestCheckWorktree(t *testing.T) {
 			assert.False(t, d.Allow)
 			assert.Contains(t, d.Reason, want[src])
 			assert.Contains(t, d.Reason, "collab start")
+			if src == hook.SourceGit {
+				assert.Contains(t, d.Reason, "literal path")
+			}
 		}
 	})
 	t.Run("bad subdirectory of an enabled repo is denied", func(t *testing.T) {
@@ -91,6 +95,11 @@ func TestCheckWorktree(t *testing.T) {
 func TestWorktreeAddDirs(t *testing.T) {
 	t.Parallel()
 	const cwd = "/repo"
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	here, other := t.TempDir(), t.TempDir()
+	file := filepath.Join(here, "f")
+	require.NoError(t, os.WriteFile(file, nil, 0o600))
 	cases := []struct {
 		name    string
 		command string
@@ -208,6 +217,47 @@ func TestWorktreeAddDirs(t *testing.T) {
 		{"edge unterminated quote", `git commit -m "git worktree add`, nil},
 		{"edge option value that looks like a subcommand", "git --git-dir worktree worktree add wt", []string{"/repo"}},
 		{"edge detach after the separator is a path", "git worktree add -- --detach", []string{"/repo"}},
+		{"good cd after --", "cd -- " + here + " && git worktree add w", []string{here}},
+		{"good cd with -P", "cd -P " + here + " && git worktree add w", []string{here}},
+		{"edge cd with only a flag does not move", "cd -P && git worktree add w", []string{"/repo"}},
+		{"edge cd to the previous directory stays unresolved", "cd - && git worktree add w", []string{"/repo/-"}},
+		{"bad cd -@ is not an option", "cd -@ " + here + " && git worktree add w", []string{"/repo/-@"}},
+		{"bad cd -e is not an option in zsh", "cd -e " + here + " && git worktree add w", []string{"/repo/-e"}},
+		{"bad cd to a quoted tilde", `cd "~" && git worktree add w`, []string{"/repo/~"}},
+		{"bad cd to an escaped tilde", `cd \~ && git worktree add w`, []string{"/repo/~"}},
+		{"bad cd to a tilde from a variable", `D="~"; cd $D && git worktree add w`, []string{"/repo/~"}},
+		{"edge cd after -- to a missing directory", "cd -- /n && git worktree add w", []string{"/repo", "/n"}},
+		{"edge cd after -- with a second operand", "cd -- " + here + " x; git worktree add w", []string{"/repo", here}},
+		{"edge command cd after -- can stay", "command cd -- " + here + "; git worktree add w", []string{"/repo", here}},
+		{"good cd to a bare tilde", "cd ~ && git worktree add w", []string{home}},
+		{"good -C with a bare tilde", "git -C ~ worktree add w", []string{home}},
+		{"good pushd to a literal directory", "pushd " + here + " && git worktree add w", []string{here}},
+		{"good pushd after --", "pushd -- " + here + " && git worktree add w", []string{here}},
+		{"good pushd with redirections", "pushd " + here + " >/dev/null 2> /dev/null && git worktree add w", []string{here}},
+		{"bad pushd to a missing directory", "pushd /n; git worktree add w", []string{"/repo", "/n"}},
+		{"bad pushd to a file", "pushd " + file + "; git worktree add w", []string{"/repo", file}},
+		{"bad pushd through a missing directory", "pushd " + here + "/n/..; git worktree add w", []string{"/repo", here}},
+		{"bad pushd with a second operand", "pushd " + here + " x; git worktree add w", []string{"/repo", here}},
+		{"bad pushd with a trailing -n", "pushd " + here + " -n; git worktree add w", []string{"/repo", here}},
+		{"bad pushd with # inside a word", "pushd " + here + "#x; git worktree add w", []string{"/repo", here + "#x"}},
+		{"bad pushd with a redirection and a newline", "pushd /n 2>/dev/null\ngit worktree add w", []string{"/repo", "/n"}},
+		{"bad pushd with ||", "pushd /n || git worktree add w", []string{"/repo", "/n"}},
+		{"bad command pushd", "command pushd " + here + "; git worktree add w", []string{"/repo", here}},
+		{"edge popd keeps the pushed-from directory", "pushd " + here + "; popd; git worktree add w", []string{here, "/repo"}},
+		{"edge popd after two pushd keeps both", "pushd " + here + "; pushd " + other + "; popd; git worktree add w", []string{other, "/repo", here}},
+		{"edge pushd rotation keeps the pushed-from directory", "pushd " + here + "; pushd +1; git worktree add w", []string{here, "/repo"}},
+		{"edge pushd in a subshell does not move", "(pushd /n); git worktree add w", []string{"/repo"}},
+		{"bad detach in a flag group", "git worktree add -fd /tmp/probe", nil},
+		{"bad detach in a quiet flag group", "git worktree add -qd /tmp/probe", nil},
+		{"bad short help", "git worktree add -h", nil},
+		{"bad long help", "git worktree add --help", nil},
+		{"edge d in a branch name is not a detach", "git worktree add -bd ../w", []string{"/repo"}},
+		{"edge help as an option value is not help", "git worktree add --reason --help ../w", []string{"/repo"}},
+		{"edge $PWD stays unresolved", `git -C "$PWD" worktree add w`, []string{"/repo/$PWD"}},
+		{"edge unset variable stays unresolved", `git -C "$NOPE" worktree add w`, []string{"/repo/$NOPE"}},
+		{"edge cd to a substitution stays unresolved", `cd "$(git rev-parse --show-toplevel)" && git worktree add w`, []string{"/repo/$(git rev-parse --show-toplevel)"}},
+		{"edge mktemp directory stays unresolved", "T=$(mktemp -d ./XXXXXX); git -C $T worktree add w", []string{"/repo/$T"}},
+		{"edge pushd to an unset variable stays unresolved", `pushd "$NOPE" && git worktree add w`, []string{"/repo", "/repo/$NOPE"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

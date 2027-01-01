@@ -88,16 +88,16 @@ It denies three tool calls:
 |---|---|
 | Agent (older name: Task) | `isolation` is `worktree`. |
 | EnterWorktree | The call creates a worktree. A call with `path`, which enters an existing worktree, is allowed. |
-| Bash | The command runs `git worktree add` without `--detach`. |
+| Bash | The command runs `git worktree add` without `--detach` or `-d`. |
 
 The hook acts when `.collab.yaml` is committed on the base branch of the live tasks, or on the checked-out branch when no task is live. It needs no live task: the first agent of a new batch is denied too.
 
-For a Bash command it reads `cwd` from the hook input and follows `cd <dir>` and `git -C <dir>` to find the repository. It sees `git` with a full path, after `if`, `elif`, `while` and `until`, after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. It skips comments. It expands a variable when the command line shows its value. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`.
+For a Bash command it reads `cwd` from the hook input and follows `cd <dir>`, `pushd <dir>` and `git -C <dir>` to find the repository. After `popd` it also checks each directory that a `pushd` left. It also keeps the old directory when the shell can reject a `pushd`, for example when the target is not a directory. If it cannot read a directory, for example `$(mktemp -d)` or an unset variable, it stays on, so write a literal path or use `--detach`. It sees `git` with a full path, after `if`, `elif`, `while` and `until`, after the wrappers `env`, `nice`, `nohup`, `sudo`, `timeout`, `gtimeout` and `xargs`, inside a backquoted substitution, and across a backslash line continuation. It skips comments. It expands a variable when the command line shows its value. Text in quotes and in a heredoc is not a command, so a commit message that names `git worktree add` passes. A detached worktree for a check passes: `git worktree add --detach <path>`. So does a help request with `-h` or `--help`.
 
 The deny response, one JSON line:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"`git worktree add` denied: this repository uses collab; run `collab start <id> --scope <prefix>` and work in the path that it prints; a throwaway `git worktree add --detach` is allowed"}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"`git worktree add` denied: this repository uses collab; run `collab start <id> --scope <prefix>` and work in the path that it prints; a throwaway `git worktree add --detach` is allowed; write a literal path in `cd` and `git -C`, because the guard stays on for a directory that it cannot read"}}
 ```
 
 The hook is a guard rail. It does not see a command inside `bash -c "..."`, `eval`, a script file or a shell variable.

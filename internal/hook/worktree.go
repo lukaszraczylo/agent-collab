@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -32,10 +33,12 @@ const (
 	worktreeAddWord = "add"
 	gitProgram      = "git"
 	cdBuiltin       = "cd"
+	pushdBuiltin    = "pushd"
+	popdBuiltin     = "popd"
 	flagDir         = "-C"
 	flagConfig      = "-c"
 	flagEnd         = "--"
-	homePrefix      = "~/"
+	homeTilde       = "~"
 	worktreeAdvice  = "this repository uses collab; run `collab start <id> --scope <prefix>` and %s"
 )
 
@@ -49,7 +52,8 @@ func (s WorktreeSource) denial() string {
 			fmt.Sprintf(worktreeAdvice, "enter the path that it prints")
 	default:
 		return "`git worktree add` denied: " +
-			fmt.Sprintf(worktreeAdvice, "work in the path that it prints; a throwaway `git worktree add --detach` is allowed")
+			fmt.Sprintf(worktreeAdvice, "work in the path that it prints; a throwaway `git worktree add --detach` is allowed; "+
+				"write a literal path in `cd` and `git -C`, because the guard stays on for a directory that it cannot read")
 	}
 }
 
@@ -123,11 +127,28 @@ func WorktreeAddDirs(command, cwd string) []string {
 		if len(words) == 0 {
 			continue
 		}
+		// `command` and `exec` make zsh look for an external program, which cannot move the shell.
+		external := slices.ContainsFunc(c.words[:len(c.words)-len(words)], func(w string) bool {
+			return w == "command" || w == "exec"
+		})
 		switch {
-		case words[0] == cdBuiltin:
-			if len(words) > 1 {
+		case words[0] == cdBuiltin && len(words) > 1:
+			args, checked := cdArgs(words[1:])
+			switch {
+			case !checked:
 				at.cd(vars.expand(words[1]), c.runs)
+			case len(args) > 0:
+				at.tryCd(args, vars, external, c.runs)
 			}
+		case words[0] == pushdBuiltin:
+			if args := operands(words[1:]); isDirOperand(args) {
+				at.pushed = union(at.pushed, at.dirs)
+				at.tryCd(args, vars, external, c.runs)
+			} else {
+				at.pop()
+			}
+		case words[0] == popdBuiltin:
+			at.pop()
 		case isGit(words[0]):
 			for _, dir := range at.dirs {
 				if d, ok := worktreeAddDir(words[1:], dir, vars); ok {
@@ -139,6 +160,8 @@ func WorktreeAddDirs(command, cwd string) []string {
 	return dirs
 }
 
+var redirection = regexp.MustCompile(`^[0-9]*>+\|?`)
+
 // maxDirs bounds the directories that uncertain cd commands can add up to.
 const maxDirs = 16
 
@@ -147,6 +170,8 @@ type shellDirs struct {
 	dirs []string
 	// stayed holds where the shell is when a cd of the current `&&` chain did not run.
 	stayed []string
+	// pushed holds every directory that a pushd left.
+	pushed []string
 }
 
 // location follows the directory through a command line, one command at a time.
@@ -189,6 +214,75 @@ func (l *location) cd(target string, runs bool) {
 		l.stayed = union(l.stayed, l.dirs)
 	}
 	l.dirs = union(nil, moved)
+}
+
+// pop handles popd and the stack rotations. It does not track the stack order, so the shell
+// can then be in any directory that a pushd left.
+func (l *location) pop() { l.dirs = union(l.dirs, l.pushed) }
+
+// tryCd moves to the first of args. It also keeps each directory from which the shell can reject the move:
+// more than one operand, an external cd, or a target that is not a directory.
+func (l *location) tryCd(args []string, vars shellVars, external, runs bool) {
+	target := vars.expand(args[0])
+	var kept []string
+	for _, dir := range l.dirs {
+		if external || len(args) > 1 || !isDir(dir, target) {
+			kept = append(kept, dir)
+		}
+	}
+	l.cd(target, runs)
+	l.dirs = union(kept, l.dirs)
+}
+
+// isDir does not clean the path first: the shell rejects `missing/..` and `file/..`.
+func isDir(dir, target string) bool {
+	path := target
+	switch {
+	case target == homeTilde || strings.HasPrefix(target, homeTilde+"/"):
+		path = joinDir(dir, target)
+	case !filepath.IsAbs(target):
+		path = dir + string(filepath.Separator) + target
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// cdArgs returns the operands of a cd with `--`, -L, -P or a bare tilde. checked is false for every
+// other form: its first argument is the target as written.
+func cdArgs(args []string) (rest []string, checked bool) {
+	isOption := func(arg string) bool {
+		return len(arg) > 1 && arg[0] == '-' && strings.Trim(arg[1:], "LP") == ""
+	}
+	if !isOption(args[0]) && args[0] != flagEnd && args[0] != homeTilde {
+		return nil, false
+	}
+	for len(args) > 0 && isOption(args[0]) {
+		args = args[1:]
+	}
+	return operands(args), true
+}
+
+// operands drops a leading `--` and the output redirections.
+func operands(args []string) []string {
+	if len(args) > 0 && args[0] == flagEnd {
+		args = args[1:]
+	}
+	var out []string
+	for i := 0; i < len(args); i++ {
+		op := redirection.FindString(args[i])
+		switch op {
+		case "":
+			out = append(out, args[i])
+		case args[i]: // the file is the next word
+			i++
+		}
+	}
+	return out
+}
+
+// isDirOperand is false for a pushd that swaps or rotates the stack, or only edits it.
+func isDirOperand(args []string) bool {
+	return len(args) > 0 && !strings.HasPrefix(args[0], "+") && !strings.HasPrefix(args[0], "-")
 }
 
 // union returns the directories of a, then the new ones of b, at most maxDirs of them.
@@ -235,7 +329,7 @@ func isAssignment(word string) bool {
 	return true
 }
 
-// worktreeAddDir reads the words after `git`. ok is true for `worktree add` without a detach flag.
+// worktreeAddDir reads the words after `git`. ok is true for `worktree add` without a detach or help flag.
 func worktreeAddDir(words []string, dir string, vars shellVars) (string, bool) {
 	valued := []string{"--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", flagConfig}
 	i := 0
@@ -252,21 +346,40 @@ func worktreeAddDir(words []string, dir string, vars shellVars) (string, bool) {
 	if i+1 >= len(words) || words[i] != worktreeWord || words[i+1] != worktreeAddWord {
 		return "", false
 	}
-	for _, arg := range words[i+2:] {
-		if arg == flagEnd {
-			break
-		}
-		if arg == "--detach" || arg == "-d" {
-			return "", false
-		}
+	if !addsBranchTree(words[i+2:]) {
+		return "", false
 	}
 	return dir, true
 }
 
+// addsBranchTree reads the arguments of `worktree add`. It is false when they detach or ask for help.
+func addsBranchTree(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == flagEnd:
+			return true
+		case arg == "--detach" || arg == "--help":
+			return false
+		case arg == "--reason":
+			i++
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--"):
+			// The first letter that is not a plain switch decides: -b and -B take the rest as a value.
+			switch rest := strings.TrimLeft(arg[1:], "fq"); {
+			case rest == "":
+			case rest[0] == 'd' || rest[0] == 'h':
+				return false
+			case rest == "b" || rest == "B":
+				i++
+			}
+		}
+	}
+	return true
+}
+
 func joinDir(dir, next string) string {
-	if strings.HasPrefix(next, homePrefix) {
+	if rest, ok := strings.CutPrefix(next, homeTilde); ok && (rest == "" || rest[0] == '/') {
 		if home, err := os.UserHomeDir(); err == nil {
-			return filepath.Join(home, next[len(homePrefix):])
+			return filepath.Join(home, rest)
 		}
 	}
 	if filepath.IsAbs(next) {

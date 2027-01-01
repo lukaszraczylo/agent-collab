@@ -75,7 +75,7 @@ func (v shellVars) assign(command shellCommand) {
 
 // expand replaces $name and ${name} where the value is known, and keeps every other one as written.
 func (v shellVars) expand(word string) string {
-	return varRef.ReplaceAllStringFunc(word, func(ref string) string {
+	expanded := varRef.ReplaceAllStringFunc(word, func(ref string) string {
 		name := strings.Trim(ref, "${}")
 		if value, ok := v.values[name]; ok && v.set[name] {
 			return value
@@ -87,4 +87,9 @@ func (v shellVars) expand(word string) string {
 		}
 		return ref
 	})
+	// The shell does not expand a tilde that comes from a variable.
+	if expanded == homeTilde && word != homeTilde {
+		return literalTilde
+	}
+	return expanded
 }
