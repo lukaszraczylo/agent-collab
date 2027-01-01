@@ -17,7 +17,8 @@ import (
 // maxRebaseStops bounds the conflict stops one rebase can resolve.
 const maxRebaseStops = 1000
 
-const noRebaseMessage = "No rebase in progress"
+// noRebaseMessage is matched in lower case, because git versions differ in the first letter.
+const noRebaseMessage = "no rebase in progress"
 
 // mergeLostFormat names no `collab sync`, because a sync drops the same content.
 const mergeLostFormat = "a merge commit holds changes that land would drop: %s; " +
@@ -110,7 +111,7 @@ func (l *lander) resolveStop(ctx context.Context, wt string, cfg *config.Config,
 // abortRebase ends a stopped rebase; it accepts that none is running.
 func (l *lander) abortRebase(ctx context.Context, wt string) error {
 	_, err := l.rebaseCmd(context.WithoutCancel(ctx), wt, "rebase", "--abort")
-	if err != nil && !strings.Contains(err.Error(), noRebaseMessage) {
+	if err != nil && !strings.Contains(strings.ToLower(err.Error()), noRebaseMessage) {
 		return fmt.Errorf("abort rebase: %w", err)
 	}
 	return nil
