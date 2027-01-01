@@ -26,7 +26,7 @@ for dir in internal/*/; do
 done
 
 # The tests run as a normal user: root would pass permission checks that must fail.
-docker run --rm -v "$out":/bins:ro "$image" sh -c '
+docker run --rm -v "$out":/bins:ro -v "$root":/src:ro "$image" sh -c '
 	apk add --no-cache git openssh-keygen >/dev/null
 	git --version
 	adduser -D tester >/dev/null
@@ -35,7 +35,8 @@ docker run --rm -v "$out":/bins:ro "$image" sh -c '
 		name=$(basename "$bin" .test)
 		work=/tmp/work/$name
 		mkdir -p "$work" && chown tester "$work"
-		if su tester -c "cd $work && HOME=$work $bin -test.count=1" >"$work.log" 2>&1; then
+		# Tests read repository files by path from their package directory.
+		if su tester -c "cd /src/internal/$name && HOME=$work $bin -test.count=1" >"$work.log" 2>&1; then
 			echo "ok   $name"
 		else
 			echo "FAIL $name"
