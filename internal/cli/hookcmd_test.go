@@ -109,3 +109,37 @@ func TestExampleSettingsGuardNotebookEdit(t *testing.T) {
 	require.Contains(t, guard.Hooks[0].Command, "hook pre-write")
 	assert.Regexp(t, regexp.MustCompile("^(?:"+guard.Matcher+")$"), "NotebookEdit")
 }
+
+func TestHookCorruptTaskRecordDeniesWriteAndCommit(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+	wt := h.start("a", "pkg/a")
+	record := filepath.Join(h.repo.Dir, ".git", "collab", "tasks", "bad.json")
+	require.NoError(t, os.WriteFile(record, []byte("{"), fileMode))
+	require.NoError(t, os.MkdirAll(filepath.Join(wt, "pkg", "a"), dirMode))
+	require.NoError(t, os.WriteFile(filepath.Join(wt, "pkg", "a", "x.go"), []byte("x\n"), fileMode))
+	h.gitIn(wt, "add", "pkg/a/x.go")
+	input, err := json.Marshal(map[string]any{
+		"tool_name": "Write", "tool_input": map[string]string{"file_path": filepath.Join(wt, "pkg", "a", "x.go")},
+	})
+	require.NoError(t, err)
+
+	write := h.cli(wt, string(input), "hook", "pre-write")
+	commit := h.cli(wt, "", "check-commit")
+
+	assert.Contains(t, write.out, `"permissionDecision":"deny"`)
+	assert.Contains(t, write.out, "bad.json")
+	assert.Contains(t, write.out, "collab doctor")
+	assert.Equal(t, cli.ExitDenied, commit.code)
+	assert.Contains(t, commit.err, "bad.json")
+
+	h.env["COLLAB_HOOK_FAIL_OPEN"] = "1"
+	write = h.cli(wt, string(input), "hook", "pre-write")
+	assert.Empty(t, write.out)
+	assert.Contains(t, write.err, "bad.json")
+	assert.Equal(t, cli.ExitOK, h.cli(wt, "", "check-commit").code)
+
+	delete(h.env, "COLLAB_HOOK_FAIL_OPEN")
+	require.NoError(t, os.WriteFile(record, []byte(`{"id":"bad","version":99}`), fileMode))
+	assert.Equal(t, cli.ExitOK, h.cli(wt, "", "check-commit").code, "a newer record format fails open")
+}

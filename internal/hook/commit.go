@@ -67,8 +67,8 @@ func CheckCommitBy(ctx context.Context, git gitx.Runner, open Opener, dir string
 	return d.withWarnings(p), err
 }
 
-func commitBroken(ctx context.Context, git gitx.Runner, be *brokenConfigError) (Decision, error) {
-	staged, err := stagedPaths(ctx, git, be.top)
+func commitBroken(ctx context.Context, git gitx.Runner, be brokenState) (Decision, error) {
+	staged, err := stagedPaths(ctx, git, be.checkout())
 	if err != nil {
 		return Decision{}, err
 	}

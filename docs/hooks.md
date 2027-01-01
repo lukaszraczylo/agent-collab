@@ -15,7 +15,7 @@ Each guard hook acts only in a repository with a `.collab.yaml` file. The git `p
 
 On an internal error, such as a git failure, the hooks fail open. They print a one-line warning and allow the action. A tool problem never blocks an editor or a commit.
 
-One case fails closed: a `.collab.yaml` on the base tip that does not parse. See [A broken `.collab.yaml`](#a-broken-collabyaml).
+Two cases fail closed: a `.collab.yaml` on the base tip that does not parse, and a corrupt task record. See [A broken `.collab.yaml`](#a-broken-collabyaml) and [A corrupt task record](#a-corrupt-task-record).
 
 The hooks print each unknown-key warning of `.collab.yaml` on stderr as `collab: warning: .collab.yaml: line <n>: unknown key "<key>" is ignored`. The warning does not change the decision.
 
@@ -39,7 +39,11 @@ To restore the old fail-open behaviour, set `COLLAB_HOOK_FAIL_OPEN=1` in the env
 COLLAB_HOOK_FAIL_OPEN=1 collab check-write "$PWD/internal/login/login.go"
 ```
 
-Only the value `1` switches the denial off. The variable has no effect on any other decision.
+Only the value `1` switches the denial off. The variable also covers [a corrupt task record](#a-corrupt-task-record), and has no effect on any other decision.
+
+## A corrupt task record
+
+A task record in `<git common dir>/collab/tasks/` that `collab` cannot decode hides the scope of a live task. The editor hook and the git `pre-commit` and `pre-merge-commit` hooks then deny, and the denial names the file. Move that file aside and run `collab doctor`. `COLLAB_HOOK_FAIL_OPEN=1` turns this denial off too. A record that a newer `collab` wrote does not deny: the hooks warn and allow the action.
 
 ## Protected paths
 

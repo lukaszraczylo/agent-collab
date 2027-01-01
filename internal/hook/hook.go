@@ -32,7 +32,7 @@ type Decision struct {
 	// Warnings are config warnings to print once; they never change the verdict.
 	Warnings []string
 	Allow    bool
-	// Broken marks a denial for a config that does not parse; COLLAB_HOOK_FAIL_OPEN turns it off.
+	// Broken marks a denial for a config that does not parse or a corrupt task record; COLLAB_HOOK_FAIL_OPEN turns it off.
 	Broken bool
 }
 
@@ -60,6 +60,9 @@ func loadPolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Rep
 // ok is false when collab is not enabled there or nothing restricts the checkout.
 func basePolicy(ctx context.Context, git gitx.Runner, open Opener, repo gitx.Repo) (p policy, ok bool, err error) {
 	tasks, err := open(repo.CommonDir).List()
+	if errors.Is(err, registry.ErrCorrupt) {
+		return policy{}, false, &brokenRecordError{top: repo.Top, err: err}
+	}
 	if err != nil {
 		return policy{}, false, fmt.Errorf("list tasks: %w", err)
 	}

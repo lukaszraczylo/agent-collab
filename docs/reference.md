@@ -37,7 +37,7 @@ This page lists commands, configuration keys, variables, files, exit codes and j
 | `help [<command>]` | Print the command list, or the help of one command. |
 | `<command> --help` | Print the synopsis, flags and exit codes of one command. |
 
-The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. One exception exists: a `.collab.yaml` on the base tip that does not parse makes the guard hooks deny. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch that denial off. See [A broken `.collab.yaml`](hooks.md#a-broken-collabyaml). All other commands fail closed. [Hooks](hooks.md) shows how to install the hooks.
+The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-worktree`, the session hooks and `radar --quiet` fail open on an internal error. They print a one-line warning and exit 0, so a tool problem never blocks an editor or a commit. Two exceptions make the guard hooks deny: a `.collab.yaml` on the base tip that does not parse, and a corrupt task record. Set `COLLAB_HOOK_FAIL_OPEN=1` to switch those denials off. See [A broken `.collab.yaml`](hooks.md#a-broken-collabyaml) and [A corrupt task record](hooks.md#a-corrupt-task-record). All other commands fail closed. [Hooks](hooks.md) shows how to install the hooks.
 
 ## Configuration keys
 
@@ -68,7 +68,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-wor
 | Variable | Effect |
 |---|---|
 | `COLLAB_OWNER` | The default task owner. |
-| `COLLAB_HOOK_FAIL_OPEN` | The value `1` turns off the denial for a [broken `.collab.yaml`](hooks.md#a-broken-collabyaml). |
+| `COLLAB_HOOK_FAIL_OPEN` | The value `1` turns off the denial for a [broken `.collab.yaml`](hooks.md#a-broken-collabyaml) or a [corrupt task record](hooks.md#a-corrupt-task-record). |
 | `COLLAB_PHASE`, `COLLAB_TASK`, `COLLAB_BASE_TIP`, `COLLAB_HEAD` | Set for each gate. See [Gate environment](running.md#gate-environment). |
 | `COLLAB_SPAWN` | `collab` sets it for a session that it spawns. |
 | `CLAUDE_CONFIG_DIR` | The account of a session. The default is `$HOME/.claude`. |
