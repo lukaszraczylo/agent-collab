@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// killGrace bounds the wait for output pipes that a cancelled command's children keep open.
+// killGrace bounds the wait for output pipes that children of a command keep open.
 const killGrace = time.Second
 
 // groupPoll is the interval at which Run checks that a cancelled command's process group has exited.
@@ -95,7 +95,8 @@ func (s Sh) RunTee(ctx context.Context, dir, command string, w io.Writer) (Resul
 		}
 		return Result{Output: string(out), Code: -1}, fmt.Errorf("run %q: %w", command, ctxErr)
 	}
-	if err == nil {
+	// ErrWaitDelay means the command passed and a child of it still holds the output pipe.
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 		return Result{Output: string(out)}, nil
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {

@@ -90,6 +90,10 @@ func (e Exec) Run(ctx context.Context, dir string, args ...string) (string, erro
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), ctxErr)
 	}
+	// Git passed, but a child of one of its hooks still holds the output pipe.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		return out, nil
+	}
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
 		return out, &Error{Args: args, Stdout: out, Stderr: stderr.String(), Code: ee.ExitCode()}

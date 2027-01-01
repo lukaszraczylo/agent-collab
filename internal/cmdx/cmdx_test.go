@@ -242,3 +242,19 @@ func TestWithEnvUsesOptionalInterface(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []string{"A=1"}, stub.got)
 }
+
+// A passing command that leaves a child holding the output pipe is a pass, and the child runs on.
+func TestShRunPassWithLingeringChild(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	res, err := cmdx.Sh{}.Run(context.Background(), dir, `sleep 30 & echo $! > pid; echo ok`)
+
+	require.NoError(t, err)
+	assert.Equal(t, cmdx.Result{Output: "ok\n"}, res)
+	b, err := os.ReadFile(filepath.Join(dir, "pid")) // #nosec G304 -- path under the test dir
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+	assert.NoError(t, syscall.Kill(pid, syscall.SIGKILL), "the child is left running")
+}
