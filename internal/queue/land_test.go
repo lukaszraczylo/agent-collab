@@ -647,3 +647,16 @@ func TestLandCancelledContextCleansUp(t *testing.T) {
 	assert.Equal(t, before, e.baseSHA())
 	e.requireNoLandDirs()
 }
+
+func TestLandDeletesBranchWhileMainCheckoutIsOffBase(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, map[string]string{"a.txt": "a\n"})
+	e.git(e.repo.Dir, "switch", "-c", "feature")
+	e.addTask("t1", map[string]string{"b.txt": "b\n"})
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	require.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
+	assert.False(t, e.branchExists("t1"), out[0].Detail)
+}

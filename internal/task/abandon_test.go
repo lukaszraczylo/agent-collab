@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
@@ -23,6 +24,19 @@ func remove(f *fixture, id string, discard bool) (registry.Task, task.Removal, e
 func (f *fixture) branchExists(branch string) bool {
 	_, err := f.Git.Run(context.Background(), f.Dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	return err == nil
+}
+
+// beforeRemove runs run just before git removes a worktree.
+type beforeRemove struct {
+	gitx.Runner
+	run func()
+}
+
+func (b beforeRemove) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	if len(args) > 1 && args[0] == "worktree" && args[1] == "remove" {
+		b.run()
+	}
+	return b.Runner.Run(ctx, dir, args...)
 }
 
 func TestRemove(t *testing.T) {
@@ -121,6 +135,33 @@ func TestRemove(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, want, string(got))
 		}
+	})
+
+	t.Run("bad commit made after the safety check keeps the branch", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		var late string
+		f.Deps.Git = beforeRemove{Runner: f.Git, run: func() {
+			late = f.commitIn(t, tk.Worktree, "late", map[string]string{"pkg/a/late.go": "package a\n"})
+		}}
+		_, rm, err := remove(f, "a", false)
+		require.ErrorContains(t, err, "delete branch")
+		assert.Empty(t, rm.Branch)
+		assert.Equal(t, late, f.Run("rev-parse", "refs/heads/"+tk.Branch))
+	})
+
+	t.Run("bad branch checked out elsewhere is kept", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, baseConfig)
+		tk := f.start(t, "a", "pkg/a")
+		f.RunIn(tk.Worktree, "switch", "--detach")
+		f.Run("switch", tk.Branch)
+		_, _, err := remove(f, "a", false)
+		require.ErrorContains(t, err, "checked out")
+		assert.True(t, f.branchExists(tk.Branch))
+		assert.DirExists(t, tk.Worktree)
+		assert.Equal(t, registry.StateActive, f.get(t, "a").State)
 	})
 
 	t.Run("good landed branch is removed while the main checkout is on another branch", func(t *testing.T) {

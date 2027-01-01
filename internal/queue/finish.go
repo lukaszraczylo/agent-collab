@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/diffx"
@@ -12,6 +16,7 @@ import (
 )
 
 const (
+	linkedGitDirs = "worktrees" // under the common dir, one git directory per linked worktree
 	noteSep       = "; "
 	blockedFormat = "held: untracked files in the base checkout %s are in the way of this task: %s; " +
 		"move or remove them, then run collab land"
@@ -202,12 +207,100 @@ func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep
 		}
 		fallthrough
 	default:
-		if _, err := l.git(ctx, l.commonDir, "branch", "-d", branch); err != nil {
+		if err := DeleteBranch(ctx, l.o.Git, l.commonDir, branch, head); err != nil {
 			notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
 		}
 	}
 	res.note = strings.Join(notes, noteSep)
 	return res.withKept()
+}
+
+// DeleteBranch deletes branch only while it is at tip and no worktree uses it. Use it when tip
+// is known to be safe to drop; git branch -d would judge the branch against HEAD.
+func DeleteBranch(ctx context.Context, git gitx.Runner, commonDir, branch, tip string) error {
+	if err := BranchInUse(ctx, git, commonDir, branch, ""); err != nil {
+		return err
+	}
+	if _, err := git.Run(ctx, commonDir, "update-ref", "-d", "refs/heads/"+branch, tip); err != nil {
+		return err
+	}
+	// Drop the branch settings, as git branch -d does; git fails when there are none.
+	_, _ = git.Run(ctx, commonDir, "config", "--remove-section", "branch."+branch)
+	return nil
+}
+
+// BranchInUse errors when a worktree has branch checked out, or is rebasing or bisecting it.
+// It ignores the worktree at removing, which the caller is about to remove; "" ignores none.
+func BranchInUse(ctx context.Context, git gitx.Runner, commonDir, branch, removing string) error {
+	ref := "refs/heads/" + branch
+	out, err := git.Run(ctx, commonDir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return fmt.Errorf("list worktrees: %w", err)
+	}
+	path := ""
+	for line := range strings.SplitSeq(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, porcelainWorktree):
+			path = strings.TrimPrefix(line, porcelainWorktree)
+		case line == porcelainBranch+ref && !sameFile(path, removing):
+			return fmt.Errorf("%s is checked out in a worktree", branch)
+		}
+	}
+	return branchHeld(ctx, git, commonDir, branch, removing)
+}
+
+// branchHeld finds a stopped rebase or a bisect of branch. Git lists such a worktree as
+// detached, so only the state files in its git directory name the branch.
+func branchHeld(ctx context.Context, git gitx.Runner, commonDir, branch, removing string) error {
+	var own string
+	if removing != "" {
+		var err error
+		if own, err = git.Run(ctx, removing, "rev-parse", "--absolute-git-dir"); err != nil {
+			return fmt.Errorf("locate the git directory of %s: %w", removing, err)
+		}
+	}
+	linked := filepath.Join(commonDir, linkedGitDirs)
+	entries, err := os.ReadDir(linked)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("list worktree git directories: %w", err)
+	}
+	dirs := []string{commonDir}
+	for _, e := range entries {
+		dirs = append(dirs, filepath.Join(linked, e.Name()))
+	}
+	ref := "refs/heads/" + branch
+	// The line of each file that names the branch; BISECT_START holds the short name.
+	states := map[string]string{
+		"rebase-merge/head-name":   ref,
+		"rebase-merge/update-refs": ref,
+		"rebase-apply/head-name":   ref,
+		"BISECT_START":             branch,
+	}
+	for _, dir := range dirs {
+		if sameFile(dir, own) {
+			continue
+		}
+		for name, want := range states {
+			data, err := os.ReadFile(filepath.Join(dir, name)) // #nosec G304 -- git state file under the common dir
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("read git state: %w", err)
+			}
+			if slices.Contains(strings.Split(string(data), "\n"), want) {
+				return fmt.Errorf("%s is being rebased or bisected in a worktree (%s)", branch, filepath.Join(dir, name))
+			}
+		}
+	}
+	return nil
+}
+
+// sameFile reports whether both paths exist and name one file.
+func sameFile(a, b string) bool {
+	ai, errA := os.Stat(a)
+	bi, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(ai, bi)
 }
 
 // checkWorktreeHead errors when removing the task worktree could strand the commit at its HEAD.

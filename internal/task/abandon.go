@@ -12,6 +12,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/keep"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
@@ -100,8 +101,9 @@ func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry
 		return t, Removal{}, fmt.Errorf("%w: task %q is %s, only a live or abandoned task can be removed", ErrState, id, t.State)
 	}
 	// Check first, so a refusal leaves the task live and a rerun with discard still works.
+	var tip string
 	if !discard {
-		if err := d.checkRemovable(ctx, dir, repo.CommonDir, t); err != nil {
+		if tip, err = d.checkRemovable(ctx, dir, repo.CommonDir, t); err != nil {
 			return t, Removal{}, err
 		}
 	}
@@ -110,37 +112,50 @@ func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry
 			return t, Removal{}, err
 		}
 	}
-	rm, err := d.removeTask(ctx, dir, repo.CommonDir, t, discard)
+	rm, err := d.removeTask(ctx, dir, repo.CommonDir, t, tip, discard)
 	return t, rm, err
 }
 
-func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t registry.Task) error {
+// checkRemovable returns the branch tip that it judged, or "" when the branch does not exist.
+func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t registry.Task) (string, error) {
 	if err := requireBase(t); err != nil {
-		return err
+		return "", err
 	}
 	if worktreeExists(t.Worktree) {
 		if err := requireClean(ctx, d.Git, t.Worktree); err != nil {
-			return fmt.Errorf("%w; commit it, or pass --discard to drop it", err)
+			return "", fmt.Errorf("%w; commit it, or pass --discard to drop it", err)
 		}
 		if err := d.checkIgnored(ctx, dir, t); err != nil {
-			return err
+			return "", err
 		}
 	}
 	if !d.branchExists(ctx, commonDir, t.Branch) {
-		return nil
+		return "", nil
 	}
-	out, err := d.Git.Run(ctx, commonDir, "rev-list", "--count", branchPrefix+t.Base+".."+branchPrefix+t.Branch)
+	// The delete checks again; this one refuses before anything changes.
+	var removing string
+	if worktreeExists(t.Worktree) {
+		removing = t.Worktree
+	}
+	if err := queue.BranchInUse(ctx, d.Git, commonDir, t.Branch, removing); err != nil {
+		return "", err
+	}
+	tip, err := d.Git.Run(ctx, commonDir, "rev-parse", "--verify", branchPrefix+t.Branch)
 	if err != nil {
-		return fmt.Errorf("count commits of %s: %w", t.Branch, err)
+		return "", fmt.Errorf("resolve %s: %w", t.Branch, err)
+	}
+	out, err := d.Git.Run(ctx, commonDir, "rev-list", "--count", branchPrefix+t.Base+".."+tip)
+	if err != nil {
+		return "", fmt.Errorf("count commits of %s: %w", t.Branch, err)
 	}
 	n, err := strconv.Atoi(out)
 	if err != nil {
-		return fmt.Errorf("parse commit count of %s: %w", t.Branch, err)
+		return "", fmt.Errorf("parse commit count of %s: %w", t.Branch, err)
 	}
 	if n > 0 {
-		return fmt.Errorf("%w: %d commit(s) on %s; land them, or pass --discard to drop them", ErrUnlanded, n, t.Branch)
+		return "", fmt.Errorf("%w: %d commit(s) on %s; land them, or pass --discard to drop them", ErrUnlanded, n, t.Branch)
 	}
-	return nil
+	return tip, nil
 }
 
 // checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.
@@ -179,12 +194,25 @@ func (d Deps) branchExists(ctx context.Context, commonDir, branch string) bool {
 	return err == nil
 }
 
+// deleteBranch forces the delete with discard. Otherwise the branch must still be at the tip
+// that checkRemovable judged against the base; git branch -d would judge it against HEAD.
+func (d Deps) deleteBranch(ctx context.Context, commonDir, branch, tip string, discard bool) error {
+	if discard {
+		_, err := d.Git.Run(ctx, commonDir, "branch", "-D", "--", branch)
+		return err
+	}
+	if tip == "" {
+		return errors.New("the branch appeared after the safety check")
+	}
+	return queue.DeleteBranch(ctx, d.Git, commonDir, branch, tip)
+}
+
 func worktreeExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
 }
 
-func (d Deps) removeTask(ctx context.Context, dir, commonDir string, t registry.Task, discard bool) (Removal, error) {
+func (d Deps) removeTask(ctx context.Context, dir, commonDir string, t registry.Task, tip string, discard bool) (Removal, error) {
 	var rm Removal
 	if worktreeExists(t.Worktree) {
 		kept, err := d.keepIgnored(ctx, dir, commonDir, t)
@@ -202,8 +230,7 @@ func (d Deps) removeTask(ctx context.Context, dir, commonDir string, t registry.
 		rm.Worktree = t.Worktree
 	}
 	if d.branchExists(ctx, commonDir, t.Branch) {
-		// checkRemovable judged the branch against the base; git branch -d would judge it against HEAD.
-		if _, err := d.Git.Run(ctx, commonDir, "branch", "-D", "--", t.Branch); err != nil {
+		if err := d.deleteBranch(ctx, commonDir, t.Branch, tip, discard); err != nil {
 			return rm, fmt.Errorf("delete branch %s: %w", t.Branch, err)
 		}
 		rm.Branch = t.Branch

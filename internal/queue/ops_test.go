@@ -347,3 +347,79 @@ func TestLandSkipsATaskUnsubmittedDuringTheRun(t *testing.T) {
 	require.Len(t, out, 1)
 	assert.Equal(t, registry.StateActive, e.task("b").State)
 }
+
+func TestDeleteBranchKeepsBranchInUse(t *testing.T) {
+	t.Parallel()
+	const branch = "topic"
+	// setup leaves branch in use by dir without a "branch" line in git worktree list.
+	tests := []struct {
+		setup  func(e *env, dir string)
+		name   string
+		linked bool
+	}{
+		{name: "bad stopped rebase in the main checkout", setup: func(e *env, dir string) {
+			_, err := e.tryGit(dir, "rebase", "main")
+			require.Error(e.t, err, "the rebase must stop on a conflict")
+		}},
+		{name: "bad stopped apply rebase in a linked worktree", linked: true, setup: func(e *env, dir string) {
+			_, err := e.tryGit(dir, "rebase", "--apply", "main")
+			require.Error(e.t, err, "the rebase must stop on a conflict")
+		}},
+		{name: "bad bisect in a linked worktree", linked: true, setup: func(e *env, dir string) {
+			e.git(dir, "bisect", "start")
+			e.git(dir, "bisect", "bad")
+			e.git(dir, "bisect", "good", "HEAD~2")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnv(t, "base: main\n", nil)
+			dir := e.repo.Dir
+			if tt.linked {
+				dir = e.worktreePath(branch)
+				e.git(e.common, "worktree", "add", "-b", branch, dir, "main")
+			} else {
+				e.git(dir, "switch", "-c", branch)
+			}
+			e.commitIn(dir, "one", map[string]string{"c.txt": "one\n"})
+			e.commitIn(dir, "two", map[string]string{"c.txt": "two\n"})
+			tip := e.git(e.common, "rev-parse", "refs/heads/"+branch)
+			if !tt.linked {
+				e.git(dir, "switch", "main")
+			}
+			e.commitOnMain("conflict", map[string]string{"c.txt": "main\n"})
+			if !tt.linked {
+				e.git(dir, "switch", branch)
+			}
+			tt.setup(e, dir)
+			require.NotContains(t, e.git(e.common, "worktree", "list", "--porcelain"), "branch refs/heads/"+branch)
+
+			err := queue.DeleteBranch(context.Background(), e.repo.Git, e.common, branch, tip)
+
+			require.ErrorContains(t, err, "rebased or bisected")
+			assert.Equal(t, tip, e.git(e.common, "rev-parse", "refs/heads/"+branch))
+		})
+	}
+}
+
+func TestDeleteBranchKeepsBranchOfRebaseUpdateRefs(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, "base: main\n", nil)
+	dir := e.repo.Dir
+	e.git(dir, "switch", "-c", "lower")
+	e.commitIn(dir, "one", map[string]string{"c.txt": "one\n"})
+	e.git(dir, "switch", "-c", "upper")
+	e.commitIn(dir, "two", map[string]string{"c.txt": "two\n"})
+	e.git(dir, "switch", "main")
+	e.commitOnMain("conflict", map[string]string{"c.txt": "main\n"})
+	e.git(dir, "switch", "upper")
+	_, err := e.tryGit(dir, "rebase", "--update-refs", "main")
+	require.Error(t, err, "the rebase must stop on a conflict")
+	tip := e.git(e.common, "rev-parse", "refs/heads/lower")
+
+	err = queue.DeleteBranch(context.Background(), e.repo.Git, e.common, "lower", tip)
+
+	require.ErrorContains(t, err, "rebased or bisected")
+	assert.Equal(t, tip, e.git(e.common, "rev-parse", "refs/heads/lower"))
+}
