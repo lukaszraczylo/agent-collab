@@ -526,27 +526,43 @@ func worktreeAddDir(words []string, dir, prev string, vars shellVars) (string, b
 }
 
 // addsBranchTree reads the arguments of `worktree add`. It is false when they detach or ask for help.
+// As in git, the last detach flag wins and a long flag can be shortened.
 func addsBranchTree(args []string) bool {
+	detached := false
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == flagEnd:
-			return true
-		case arg == "--detach" || arg == "--help":
+			return !detached
+		case arg == "--help":
 			return false
+		case isLongFlag(arg, "--", "detach"):
+			detached = true
+		case isLongFlag(arg, "--no-", "detach"):
+			detached = false
 		case arg == "--reason":
 			i++
 		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--"):
-			// The first letter that is not a plain switch decides: -b and -B take the rest as a value.
-			switch rest := strings.TrimLeft(arg[1:], "fq"); {
-			case rest == "":
-			case rest[0] == 'd' || rest[0] == 'h':
+			// -b and -B take the rest of the group, or the next argument, as their value.
+			rest := strings.TrimLeft(arg[1:], "fq")
+			if strings.HasPrefix(rest, "d") {
+				detached = true
+				rest = strings.TrimLeft(rest, "dfq")
+			}
+			switch {
+			case strings.HasPrefix(rest, "h"):
 				return false
 			case rest == "b" || rest == "B":
 				i++
 			}
 		}
 	}
-	return true
+	return !detached
+}
+
+// isLongFlag reports arg as prefix plus name, or plus the start of name.
+func isLongFlag(arg, prefix, name string) bool {
+	rest, ok := strings.CutPrefix(arg, prefix)
+	return ok && rest != "" && strings.HasPrefix(name, rest)
 }
 
 func joinDir(dir, next string) string {
