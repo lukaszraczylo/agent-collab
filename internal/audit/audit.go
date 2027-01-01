@@ -37,7 +37,8 @@ type Commit struct {
 // landing or a landing intent in the journal. A commit that several tasks saw appears once.
 // Commits from before a task started are never reported.
 func Unjournalled(ctx context.Context, git gitx.Runner, dir string, tasks []registry.Task, entries []registry.Entry) ([]Commit, error) {
-	a := &auditor{git: git, dir: dir, journalled: journalledRanges(entries), seen: map[string]bool{}}
+	a := &auditor{git: git, dir: dir, journalled: journalledRanges(entries), seen: map[string]bool{},
+		exists: map[string]bool{}, listed: map[span]bool{}}
 	for _, t := range tasks {
 		if !t.State.Live() || t.Base == "" || !ValidSHA(t.BaseSHA) {
 			continue
@@ -57,23 +58,29 @@ type auditor struct {
 	git        gitx.Runner
 	covered    map[span]map[string]bool
 	seen       map[string]bool
+	exists     map[string]bool // base branch name to whether it resolves
+	listed     map[span]bool   // ranges already audited, as base SHA to base name
 	dir        string
 	journalled []span
 	found      []Commit
 }
 
 func (a *auditor) task(ctx context.Context, t registry.Task) error {
+	// Tasks that started at one commit of one base see the same commits.
+	since := span{from: t.BaseSHA, to: t.Base}
+	if a.listed[since] {
+		return nil
+	}
 	ref := headsPrefix + t.Base
-	if _, err := a.git.Run(ctx, a.dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}"); err != nil {
-		if gitx.ExitCode(err) == 1 {
-			return nil
-		}
-		return fmt.Errorf("resolve base %s of %s: %w", t.Base, t.ID, err)
+	exists, err := a.resolves(ctx, t)
+	if err != nil || !exists {
+		return err
 	}
 	out, err := a.git.Run(ctx, a.dir, "log", "--first-parent", "--reverse", logFormat, t.BaseSHA+rangeSep+ref)
 	if err != nil {
 		return fmt.Errorf("list base commits since %s: %w", t.ID, err)
 	}
+	a.listed[since] = true
 	commits := parseLog(out)
 	if len(commits) == 0 {
 		return nil
@@ -93,6 +100,19 @@ func (a *auditor) task(ctx context.Context, t registry.Task) error {
 		}
 	}
 	return nil
+}
+
+// resolves reports whether the base branch of t exists, and asks git once for each base.
+func (a *auditor) resolves(ctx context.Context, t registry.Task) (bool, error) {
+	if exists, ok := a.exists[t.Base]; ok {
+		return exists, nil
+	}
+	_, err := a.git.Run(ctx, a.dir, "rev-parse", "--verify", "--quiet", headsPrefix+t.Base+"^{commit}")
+	if err != nil && gitx.ExitCode(err) != 1 {
+		return false, fmt.Errorf("resolve base %s of %s: %w", t.Base, t.ID, err)
+	}
+	a.exists[t.Base] = err == nil
+	return err == nil, nil
 }
 
 // coveredBy expands the journalled ranges whose head is on the base, one rev-list for each range.

@@ -229,10 +229,11 @@ func TestUnjournalledCostIsBounded(t *testing.T) {
 	f.work(wtA, "a", "package a\n")
 	f.submit(t, wtA)
 	f.land(t)
+	f.start(t, "d")
 
 	assert.Empty(t, f.audit(t))
 
-	assert.EqualValues(t, 2, f.counts.logs.Load(), "one log per live task")
+	assert.EqualValues(t, 2, f.counts.logs.Load(), "one log for each base commit that live tasks started at")
 	assert.EqualValues(t, 1, f.counts.revLists.Load(), "one rev-list per landed range, shared by the tasks")
 }
 
