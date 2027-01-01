@@ -660,3 +660,25 @@ func TestLandDeletesBranchWhileMainCheckoutIsOffBase(t *testing.T) {
 	require.Equal(t, registry.StateLanded, out[0].State, out[0].Detail)
 	assert.False(t, e.branchExists("t1"), out[0].Detail)
 }
+
+func TestLandHoldsForIgnoredFileWhereAHiddenSubmoduleGoes(t *testing.T) {
+	t.Parallel()
+	// The base checkout must already have the setting, because git reads .gitmodules from there.
+	e := newEnv(t, plainCfg, map[string]string{
+		".gitignore":  "*.ign\n",
+		".gitmodules": "[submodule \"s\"]\n\tpath = x.ign\n\turl = ./x\n\tignore = all\n",
+	})
+	e.addTask("t1", map[string]string{"a.txt": "a\n"})
+	wt := e.worktreePath("t1")
+	e.git(wt, "update-index", "--add", "--cacheinfo", "160000,"+e.baseSHA()+",x.ign")
+	e.git(wt, "commit", "-m", "add submodule")
+	require.NoError(t, os.Mkdir(filepath.Join(wt, "x.ign"), dirMode))
+	e.setTask("t1", func(task *registry.Task) { task.SubmittedSHA = e.git(wt, "rev-parse", "HEAD") })
+	require.NoError(t, os.WriteFile(filepath.Join(e.repo.Dir, "x.ign"), []byte("local\n"), fileMode))
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateQueued, out[0].State, out[0].Detail)
+	assert.Equal(t, []string{"x.ign"}, out[0].Held)
+}

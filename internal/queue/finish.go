@@ -94,7 +94,7 @@ func (l *lander) untrackedIn(ctx context.Context, wt, baseTip, head string) ([]s
 // ignoredIn lists the ignored files of the base checkout wt that are in the way of a path that
 // head adds.
 func (l *lander) ignoredIn(ctx context.Context, wt, baseTip, head string) ([]string, error) {
-	out, err := l.git(ctx, wt, "diff", "--name-only", "--no-renames", "--no-ext-diff", "--diff-filter=A", "-z", baseTip, head, "--")
+	out, err := l.git(ctx, wt, "diff", "--name-only", "--no-renames", "--no-ext-diff", "--ignore-submodules=none", "--diff-filter=A", "-z", baseTip, head, "--")
 	if err != nil {
 		return nil, fmt.Errorf("list paths that %s adds: %w", head, err)
 	}
