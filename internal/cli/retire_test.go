@@ -66,19 +66,31 @@ func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
 	assert.Len(t, f.ended, 1)
 }
 
-// In a container claude can be process 1.
-func TestClaudeAsProcessOneRetires(t *testing.T) {
+// In a container claude can be process 1, which collab records but cannot end.
+func TestClaudeAsProcessOneIsKept(t *testing.T) {
 	h, f, a, b := spawnSetup(t)
 	b.socket = newSessionAt(t, h, b.id, ".claude-two", 1).socket
 	f.procs = map[int]string{1: "0 " + f.ps}
 	h.mustOK(a.offer("one"))
 	b.startSpawned(f.launches[0])
 	h.mustOK(b.run("", "handoff", "accept", "one"))
-	h.mustOK(h.base("abandon", "one"))
 	b.stopInput(nil)
+	records, err := filepath.Glob(filepath.Join(h.repo.Dir, ".git", "collab", "spawns", "*.json"))
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	record, err := os.ReadFile(records[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(record), `"started"`)
 
-	assert.Contains(t, b.retire().out, "ended session "+b.id)
-	assert.Equal(t, []int{1}, f.ended)
+	r := h.mustOK(h.base("retire", "--session", b.id, "--after", "0s", "--idle"))
+
+	assert.Contains(t, r.out, "the session stays: process 1 cannot be ended")
+	assert.Empty(t, f.ended)
+	assert.Contains(t, h.readFile(".git/collab/offers/one.json"), `"state":"accepted"`)
+	assert.NotContains(t, h.base("status").out, "no tasks")
+	record, err = os.ReadFile(records[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(record), `"retired"`)
 }
 
 // The landing removes the worktree before the last stop of the session that worked in it.

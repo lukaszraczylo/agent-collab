@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,10 @@ func (f *fakeExec) Detach(dir string, argv []string) error {
 }
 
 func (f *fakeExec) Terminate(pid int) error {
+	// The real Terminate refuses these ids.
+	if pid <= 1 {
+		return fmt.Errorf("process %d cannot be ended", pid)
+	}
 	f.ended = append(f.ended, pid)
 	return nil
 }

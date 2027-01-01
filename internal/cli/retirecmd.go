@@ -77,6 +77,10 @@ func (a *app) retire(ctx context.Context, session string, after time.Duration, i
 	}
 	check := func(p peers.Peer, started task.Process) error {
 		pid, ok := peers.PID(p.Socket)
+		// Terminate refuses it, which must show before the session is marked and its task released.
+		if ok && pid <= 1 {
+			return fmt.Errorf("%w: process %d cannot be ended", task.ErrKeep, pid)
+		}
 		if ok {
 			now, err := a.identify(ctx, pid)
 			if err == nil && isClaude(now.Args) && started.Matches(now) {
