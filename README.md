@@ -47,6 +47,15 @@ make install
 collab version
 ```
 
+The hooks are optional. To add them without a copy of this repository:
+
+```sh
+collab hooks install          # Claude Code hooks, for your account
+collab hooks install --git    # git hooks, in the current repository
+```
+
+[Hooks](docs/hooks.md) describes what they do and how to remove them.
+
 [Setup](docs/setup.md#install) covers release archives and the checksum file. Before you upgrade, read [Upgrading](docs/operations.md#upgrading).
 
 ## Quick start

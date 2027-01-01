@@ -214,6 +214,18 @@ func commandDocs() map[string]commandDoc {
 				"Every hook fails open on an internal error.",
 			exits: []exitText{{text: "allowed, denied with a JSON response, done, or an internal error", code: ExitOK}, {text: "usage error", code: ExitError}},
 		},
+		"hooks": {
+			synopsis: "install [--local] [--git [--global] [--force]] [--dry-run]", flagged: true,
+			about: "Installs the hooks that ship with this binary. " +
+				"`install` merges the Claude Code hooks into settings.json of CLAUDE_CONFIG_DIR, else $HOME/.claude; " +
+				"with --local into .claude/settings.local.json of the main checkout. " +
+				"It keeps the other keys and hooks, updates an older collab entry, and follows a symlink. " +
+				"`install --git` writes pre-commit, pre-merge-commit and post-commit into the hooks directory that git uses for this repository. " +
+				"With --global it writes them into the global core.hooksPath, and sets it to $HOME/.config/git/hooks when it is unset. " +
+				"A hook of another tool stops the install and stays, unless you pass --force. A hook that calls collab stays. " +
+				"It prints each file.",
+			exits: []exitText{exitOKText, {text: "usage error, a settings file that is not valid, or a hook of another tool", code: ExitError}},
+		},
 		"statusline": {
 			synopsis: "[install [--global] [--force]]",
 			about: "Prints one line about the repository of the session directory, for the Claude Code status line. " +

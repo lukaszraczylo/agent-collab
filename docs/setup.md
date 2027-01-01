@@ -106,12 +106,16 @@ write to internal/login/login.go denied: this repository runs in strict mode: th
 
 The hooks deny a bad write or commit early. Without them, `submit` and `land` still check the scope of each task.
 
-1. Copy the `hooks` entry of [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) into your Claude Code settings. See [Claude Code hook](hooks.md#claude-code-hook).
-2. Copy the git hooks into the clone:
+1. Add the Claude Code hooks to the settings of your account. See [Claude Code hook](hooks.md#claude-code-hook).
 
    ```sh
-   cp examples/hooks/pre-commit examples/hooks/pre-merge-commit examples/hooks/post-commit \
-     "$(git rev-parse --path-format=absolute --git-common-dir)/hooks/"
+   collab hooks install
+   ```
+
+2. Install the git hooks, from a checkout of your repository. See [Git hooks](hooks.md#git-hooks).
+
+   ```sh
+   collab hooks install --git
    ```
 
 3. Run the [smoke test](hooks.md#smoke-test).

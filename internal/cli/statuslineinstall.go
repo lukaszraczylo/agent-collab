@@ -33,6 +33,8 @@ const (
 	maxSettingsLinks = 255
 )
 
+var errNoMainCheckout = errors.New("no main checkout")
+
 type statusLineEntry struct {
 	Type            string `json:"type"`
 	Command         string `json:"command"`
@@ -51,7 +53,7 @@ func (a *app) statuslineInstall(ctx context.Context, args []string) int {
 	if len(pos) > 0 {
 		return a.usageError("statusline install takes no argument")
 	}
-	path, err := a.settingsPath(ctx, *global)
+	path, err := a.statuslinePath(ctx, *global)
 	if err != nil {
 		return a.fail(err)
 	}
@@ -72,20 +74,34 @@ func (a *app) statuslineInstall(ctx context.Context, args []string) int {
 	return ExitOK
 }
 
-func (a *app) settingsPath(ctx context.Context, global bool) (string, error) {
+func (a *app) statuslinePath(ctx context.Context, global bool) (string, error) {
 	if global {
-		dir := peers.ConfigDir(a.env.Getenv)
-		if !filepath.IsAbs(dir) {
-			return "", fmt.Errorf("config dir %q is not absolute: set HOME or CLAUDE_CONFIG_DIR", dir)
-		}
-		return filepath.Join(dir, globalSettings), nil
+		return a.accountSettingsPath()
 	}
+	path, err := a.localSettingsPath(ctx)
+	if errors.Is(err, errNoMainCheckout) {
+		return "", fmt.Errorf("%w: use --global", err)
+	}
+	return path, err
+}
+
+// accountSettingsPath returns the settings file of the Claude Code account.
+func (a *app) accountSettingsPath() (string, error) {
+	dir := peers.ConfigDir(a.env.Getenv)
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("config dir %q is not absolute: set HOME or CLAUDE_CONFIG_DIR", dir)
+	}
+	return filepath.Join(dir, globalSettings), nil
+}
+
+// localSettingsPath returns the local settings file of the main checkout.
+func (a *app) localSettingsPath(ctx context.Context) (string, error) {
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {
 		return "", fmt.Errorf("locate repository: %w", err)
 	}
 	if repo.Bare || filepath.Base(repo.CommonDir) != gitDirName {
-		return "", fmt.Errorf("%s has no main checkout: use --global", repo.CommonDir)
+		return "", fmt.Errorf("%s has %w", repo.CommonDir, errNoMainCheckout)
 	}
 	return filepath.Join(filepath.Dir(repo.CommonDir), claudeDir, localSettings), nil
 }
@@ -145,38 +161,71 @@ func foreignStatusLine(path string) error {
 	return fmt.Errorf("%s has another %s: use --force to replace it", path, statusLineKey)
 }
 
+// settingsFile is a Claude Code settings file, read for a change.
+type settingsFile struct {
+	keys map[string]json.RawMessage
+	// path is the name that the user knows; target is the file behind its links.
+	path   string
+	target string
+	mode   fs.FileMode
+}
+
+// readSettingsFile reads the JSON object at path. A missing file is an empty object.
+func readSettingsFile(path string) (settingsFile, error) {
+	target, err := followLinks(path)
+	if err != nil {
+		return settingsFile{}, err
+	}
+	f := settingsFile{keys: map[string]json.RawMessage{}, path: path, target: target, mode: settingsMode}
+	data, err := os.ReadFile(target) // #nosec G304 -- the settings file that the user asked to change
+	if errors.Is(err, fs.ErrNotExist) {
+		return f, nil
+	}
+	if err != nil {
+		return settingsFile{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := json.Unmarshal(data, &f.keys); err != nil {
+		return settingsFile{}, fmt.Errorf("parse %s: %w", path, err)
+	}
+	if f.keys == nil {
+		return settingsFile{}, fmt.Errorf("parse %s: not a JSON object", path)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		return settingsFile{}, fmt.Errorf("read %s: %w", path, err)
+	}
+	f.mode = info.Mode().Perm()
+	return f, nil
+}
+
+// write replaces the file with its keys and keeps its mode.
+func (f settingsFile) write() error {
+	var out bytes.Buffer
+	if err := jsonEncoder(&out).Encode(f.keys); err != nil {
+		return fmt.Errorf("encode %s: %w", f.path, err)
+	}
+	return replaceFile(f.target, out.Bytes(), f.mode)
+}
+
+// jsonEncoder indents and leaves `<`, `>` and `&` of shell commands as they are.
+func jsonEncoder(out *bytes.Buffer) *json.Encoder {
+	enc := json.NewEncoder(out)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	return enc
+}
+
 // installStatusLine writes the entry into the settings file at path and reports whether the file changed.
 func installStatusLine(path string, force bool) (bool, error) {
-	target, err := followLinks(path)
+	f, err := readSettingsFile(path)
 	if err != nil {
 		return false, err
 	}
-	settings := map[string]json.RawMessage{}
-	mode := fs.FileMode(settingsMode)
-	data, err := os.ReadFile(target) // #nosec G304 -- the settings file that the user asked to change
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return false, fmt.Errorf("read %s: %w", path, err)
-	default:
-		if err := json.Unmarshal(data, &settings); err != nil {
-			return false, fmt.Errorf("parse %s: %w", path, err)
-		}
-		if settings == nil {
-			return false, fmt.Errorf("parse %s: not a JSON object", path)
-		}
-		info, err := os.Stat(target)
-		if err != nil {
-			return false, fmt.Errorf("read %s: %w", path, err)
-		}
-		mode = info.Mode().Perm()
-	}
-
 	entry, err := json.Marshal(statusLineEntry{Type: "command", Command: statusLineCommand, RefreshInterval: statusLineRefresh})
 	if err != nil {
 		return false, fmt.Errorf("encode status line: %w", err)
 	}
-	if old, found := settings[statusLineKey]; found {
+	if old, found := f.keys[statusLineKey]; found {
 		var current struct {
 			Command string `json:"command"`
 		}
@@ -189,16 +238,8 @@ func installStatusLine(path string, force bool) (bool, error) {
 			return false, foreignStatusLine(path)
 		}
 	}
-	settings[statusLineKey] = entry
-
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(settings); err != nil {
-		return false, fmt.Errorf("encode %s: %w", path, err)
-	}
-	return true, replaceFile(target, out.Bytes(), mode)
+	f.keys[statusLineKey] = entry
+	return true, f.write()
 }
 
 func sameJSON(a, b []byte) bool {

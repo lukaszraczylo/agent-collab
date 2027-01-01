@@ -77,6 +77,7 @@ func TestCommandHelp(t *testing.T) {
 		{name: "check-write"},
 		{name: "check-commit", flags: []string{"  --merge"}},
 		{name: "hook"},
+		{name: "hooks", flags: []string{"--local", "--git", "--global", "--force", "--dry-run"}},
 		{name: "peers"},
 		{name: "handoff", flags: []string{"--scope", "--brief", "--gate"}},
 		{name: "version"},

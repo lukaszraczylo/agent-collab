@@ -153,6 +153,7 @@ func commands() map[string]handler {
 		"check-write":  (*app).checkWriteCmd,
 		"check-commit": (*app).checkCommitCmd,
 		"hook":         (*app).hookCmd,
+		"hooks":        (*app).hooksCmd,
 		"peers":        (*app).peersCmd,
 		"handoff":      (*app).handoffCmd,
 		"spawn":        (*app).spawnCmd,
@@ -197,6 +198,10 @@ Commands:
   hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
   hook session-start|prompt|stop|session-end|stop-failure
                           Claude Code session hooks that tell sessions about each other; read JSON on stdin
+  hooks install [--local] [--dry-run]
+                          add the Claude Code hooks to the settings of this account, or with --local to this repository
+  hooks install --git [--global] [--force] [--dry-run]
+                          install the git hooks for this repository, or with --global for every one
   peers [away|back]       list the sessions of this repository; away and back stop and allow handoffs to this session
   handoff <id> --scope <prefix> [--scope ...] [--gate <name> ...] [--brief <file|->]
                           create a task and offer it to an idle session

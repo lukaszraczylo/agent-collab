@@ -106,7 +106,11 @@ The hook is a guard rail. It does not see a command inside `bash -c "..."`, `eva
 
 ### Install
 
-Copy the `hooks` entry of [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) into one of these files:
+Run `collab hooks install`. It merges the hooks of [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json), which the binary carries, into `settings.json` of `CLAUDE_CONFIG_DIR`, else `~/.claude`. With `--local`, it writes `.claude/settings.local.json` of the main checkout instead. With `--dry-run`, it prints the changes and makes none.
+
+The command keeps all other keys and hooks. It updates an older `collab` entry and adds no second one. It widens a matcher only when the entry holds nothing but that `collab` hook. A `collab hook` call inside a longer command stays as it is. The command stops on a file that is not valid JSON, and it follows a symlink.
+
+To install by hand, copy the `hooks` entry of the sample file into one of these files:
 
 - `~/.claude/settings.json` applies to every project (user scope).
 - `<repo>/.claude/settings.json` applies to one repository and can go into git (project scope).
@@ -152,7 +156,7 @@ Run the [smoke test](#smoke-test) below.
 
 ### Remove
 
-Delete the entries from `settings.json`.
+Delete the entries that run `collab hook` from the settings file that you installed into. `collab` has no command for this. Keep the entries of other tools.
 
 ## Session peers
 
@@ -168,7 +172,7 @@ One session offers a task to an idle session. See [Session handoff](sessions.md#
 
 ## Git hooks
 
-Install `pre-commit`, `pre-merge-commit` and `post-commit` from [`examples/hooks/`](../examples/hooks/). All scripts are POSIX `sh`. All do nothing when `collab` is not on `PATH`.
+Install `pre-commit`, `pre-merge-commit` and `post-commit` from [`examples/hooks/`](../examples/hooks/). All scripts are POSIX `sh`. All do nothing when `collab` is not on `PATH`. The binary carries them, so `collab hooks install --git` needs no copy of this repository.
 
 `pre-commit` runs `collab check-commit`. It exits 2 on denial, which stops the commit. On the base branch it allows a commit that git makes during a merge or a rebase. In a session with `CLAUDE_CODE_MESSAGING_SOCKET`, it denies a commit to a task that moved away from that session. `check-commit --merge` does the same for a merge commit. A terminal without the variable is not affected.
 
@@ -187,6 +191,14 @@ The commit always succeeds. During a rebase that `collab land` or `collab verify
 ### Install for one repository
 
 ```sh
+collab hooks install --git
+```
+
+It writes into the hooks directory that git uses for the repository, so it honours `core.hooksPath`, linked worktrees and bare layouts. A hook that calls `collab` already stays. A hook of another tool stops the whole install and stays: the command prints the lines to [add to it](#the-one-directory-trap). `--force` replaces it. `--dry-run` prints the changes and makes none.
+
+To install by hand:
+
+```sh
 cp examples/hooks/pre-commit examples/hooks/pre-merge-commit examples/hooks/post-commit \
   "$(git rev-parse --path-format=absolute --git-common-dir)/hooks/"
 ```
@@ -194,6 +206,14 @@ cp examples/hooks/pre-commit examples/hooks/pre-merge-commit examples/hooks/post
 The files are executable in the repository. Run `chmod +x` on the copies if your copy tool drops the mode.
 
 ### Install for every repository
+
+```sh
+collab hooks install --git --global
+```
+
+It writes the hooks into `~/.config/git/hooks` and sets the global `core.hooksPath` to that directory. If the global `core.hooksPath` is set already, it writes into that directory and keeps the setting. It stops when that value is a relative path. `--force` and `--dry-run` work as for one repository.
+
+To install by hand:
 
 ```sh
 mkdir -p ~/.config/git/hooks
