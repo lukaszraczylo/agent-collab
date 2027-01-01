@@ -106,6 +106,23 @@ func TestRemove(t *testing.T) {
 		assert.NoDirExists(t, tk.Worktree)
 	})
 
+	t.Run("good keep of a reused id keeps both contents", func(t *testing.T) {
+		t.Parallel()
+		f := newFixture(t, keepConfig)
+		for _, round := range []string{"first", "second"} {
+			tk := f.start(t, "a", "pkg/a")
+			require.NoError(t, os.MkdirAll(filepath.Join(tk.Worktree, "bin"), dirMode))
+			require.NoError(t, os.WriteFile(filepath.Join(tk.Worktree, "bin", "tool"), []byte(round), fileMode))
+			_, _, err := remove(f, "a", false)
+			require.NoError(t, err)
+		}
+		for dir, want := range map[string]string{"a": "first", "a.2": "second"} {
+			got, err := os.ReadFile(filepath.Join(f.Common, "collab", "kept", dir, "bin", "tool")) // #nosec G304 -- path under the test repo
+			require.NoError(t, err)
+			assert.Equal(t, want, string(got))
+		}
+	})
+
 	t.Run("good landed branch is removed while the main checkout is on another branch", func(t *testing.T) {
 		t.Parallel()
 		f := newFixture(t, baseConfig)

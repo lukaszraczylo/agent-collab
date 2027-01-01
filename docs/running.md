@@ -108,9 +108,9 @@ A prefix for a new file or directory gets no warning.
 
 To release a task without landing it, run `collab abandon <id>`. The worktree and branch stay until you remove them. `collab doctor` prints the command for each leftover and never runs it.
 
-To release a task and remove its worktree and branch in one step, run `collab abandon --remove <id>`. The command refuses uncommitted changes and commits that are not on the base branch. It also refuses when the worktree holds ignored files that no `keep` prefix covers. It prints up to 20 of them and the number that remain. Add `--discard` to drop all of these. `--discard` needs `--remove`. The command makes every check before it changes anything. Then it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`, removes the worktree, and deletes the branch.
+To release a task and remove its worktree and branch in one step, run `collab abandon --remove <id>`. The command refuses uncommitted changes and commits that are not on the base branch. It also refuses when the worktree holds ignored files that no `keep` prefix covers. It prints up to 20 of them and the number that remain. Add `--discard` to drop all of these. `--discard` needs `--remove`. It makes every check before it changes anything. Then it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`, removes the worktree, and deletes the branch. If that directory exists, the files go to `kept/<id>.2/` or a higher number. The command prints the directory that it used.
 
-When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`. `land` does not remove a worktree whose `HEAD` is at a commit that did not land. It keeps the worktree and the task branch and records a note.
+When `land` removes the worktree of a landed task, it moves the ignored files under the `keep` prefixes to `<git common dir>/collab/kept/<id>/`, or to `kept/<id>.2/` and higher numbers when that directory exists. `land` does not remove a worktree whose `HEAD` is at a commit that did not land. It keeps the worktree and the task branch and records a note.
 
 ## Protected paths
 
@@ -222,7 +222,7 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 - If a land run stops with an error, or an interrupt (SIGINT, SIGTERM or SIGHUP) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
 - If the task branch moves after `submit`, `land` bounces the task. The task returns to `active`. For a moved tip, the detail reads `branch tip moved <old>..<new> after submit; run collab sync, re-run the gate, then collab submit`. The `bounced` journal entry holds the `old_tip`, the `new_tip` and a `cause`, and the new tip again in `tip`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
 - The task worktree can have a detached `HEAD` or another branch checked out. If that `HEAD` is at a commit that did not land, `land` keeps the worktree and the task branch and records a note with the commit.
-- After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`. It records the directory in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
+- After a landing, `land` moves the ignored files that a `keep` prefix covers to `<git common dir>/collab/kept/<id>/`, or to `kept/<id>.2/` and higher numbers when that directory exists. It records the directory that it used in the `kept` field of the `landed` journal event. If the move fails, `land` keeps the worktree and the branch.
 
 ## Landing outcomes
 

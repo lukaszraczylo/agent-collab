@@ -8,20 +8,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
+	"github.com/lukaszraczylo/agent-collab/internal/keep"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
-	"github.com/lukaszraczylo/agent-collab/internal/scope"
 )
 
 const (
 	keptDir       = "kept"
 	collabDirName = "collab"
-	ignoredMarker = "!! "
-	dirSuffix     = "/"
-	keptDirMode   = 0o750
 	maxIgnored    = 20
 )
 
@@ -86,7 +82,8 @@ func Abandon(ctx context.Context, d Deps, _ string, id string) (out registry.Tas
 
 // Remove abandons the task if it is still live, then deletes its worktree and branch.
 // It refuses uncommitted changes and commits that are not on the base unless discard is set.
-// Ignored files that a keep prefix covers move to <git common dir>/collab/kept/<id> first.
+// Ignored files that a keep prefix covers move to <git common dir>/collab/kept/<id> first,
+// or to <id>.2 and up when that directory exists.
 func Remove(ctx context.Context, d Deps, dir, id string, discard bool) (registry.Task, Removal, error) {
 	if err := registry.ValidID(id); err != nil {
 		return registry.Task{}, Removal{}, err
@@ -148,16 +145,16 @@ func (d Deps) checkRemovable(ctx context.Context, dir, commonDir string, t regis
 
 // checkIgnored refuses when the worktree holds ignored files that no keep prefix covers.
 func (d Deps) checkIgnored(ctx context.Context, dir string, t registry.Task) error {
-	var keep []string
+	var prefixes []string
 	cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
 	switch {
 	case errors.Is(err, config.ErrNotEnabled):
 	case err != nil:
 		return err
 	default:
-		keep = cfg.Keep
+		prefixes = cfg.Keep
 	}
-	lost, err := d.uncoveredIgnored(ctx, t.Worktree, keep)
+	_, lost, err := keep.Split(ctx, d.Git, t.Worktree, prefixes)
 	if err != nil {
 		return fmt.Errorf("list ignored files: %w", err)
 	}
@@ -174,34 +171,6 @@ func (d Deps) checkIgnored(ctx context.Context, dir string, t registry.Task) err
 	}
 	b.WriteString("\npass --discard to drop them")
 	return fmt.Errorf("%w: %s", ErrIgnored, b.String())
-}
-
-// uncoveredIgnored lists the ignored entries of wt that removal would delete, because no keep prefix covers them.
-func (d Deps) uncoveredIgnored(ctx context.Context, wt string, keep []string) ([]string, error) {
-	ignored, err := d.ignoredPaths(ctx, wt)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, p := range ignored {
-		rel := strings.TrimSuffix(p, dirSuffix)
-		switch {
-		case covered(keep, rel):
-		case rel != p && hasKeepUnder(keep, rel):
-			files, err := d.ignoredPaths(ctx, wt, rel)
-			if err != nil {
-				return nil, err
-			}
-			for _, f := range files {
-				if !covered(keep, f) {
-					out = append(out, f)
-				}
-			}
-		default:
-			out = append(out, p)
-		}
-	}
-	return out, nil
 }
 
 // branchExists treats any rev-parse failure as a missing branch; the delete reports a real git fault.
@@ -242,8 +211,7 @@ func (d Deps) removeTask(ctx context.Context, dir, commonDir string, t registry.
 	return rm, nil
 }
 
-// keepIgnored moves the ignored files that a keep prefix covers out of the worktree. The queue
-// package does the same after a landing, but its helper is private to it, so the git calls repeat here.
+// keepIgnored moves the ignored files that a keep prefix covers out of the worktree.
 func (d Deps) keepIgnored(ctx context.Context, dir, commonDir string, t registry.Task) (string, error) {
 	cfg, err := loadBaseConfig(ctx, d.Git, dir, t)
 	if errors.Is(err, config.ErrNotEnabled) {
@@ -255,97 +223,9 @@ func (d Deps) keepIgnored(ctx context.Context, dir, commonDir string, t registry
 	if len(cfg.Keep) == 0 {
 		return "", nil
 	}
-	moves, err := d.keepPaths(ctx, t.Worktree, cfg.Keep)
+	moves, _, err := keep.Split(ctx, d.Git, t.Worktree, cfg.Keep)
 	if err != nil {
 		return "", fmt.Errorf("list ignored files: %w", err)
 	}
-	if len(moves) == 0 {
-		return "", nil
-	}
-	dest := filepath.Join(commonDir, collabDirName, keptDir, t.ID)
-	moved := false
-	for _, rel := range moves {
-		target := filepath.Join(dest, rel)
-		err := os.MkdirAll(filepath.Dir(target), keptDirMode)
-		if err == nil {
-			err = os.Rename(filepath.Join(t.Worktree, rel), target)
-		}
-		if errors.Is(err, syscall.EXDEV) {
-			err = fmt.Errorf("%w: the worktree and %s are on different devices", err, dest)
-		}
-		if err != nil {
-			err = fmt.Errorf("keep ignored %s: %w", rel, err)
-			if moved {
-				return dest, err
-			}
-			return "", err
-		}
-		moved = true
-	}
-	return dest, nil
-}
-
-// keepPaths lists the ignored paths of wt that a keep prefix covers.
-func (d Deps) keepPaths(ctx context.Context, wt string, keep []string) ([]string, error) {
-	ignored, err := d.ignoredPaths(ctx, wt)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, p := range ignored {
-		rel := strings.TrimSuffix(p, dirSuffix)
-		switch {
-		case covered(keep, rel):
-			out = append(out, rel)
-		case rel != p && hasKeepUnder(keep, rel):
-			// An ignored directory is listed whole; a keep prefix below it needs the files.
-			files, err := d.ignoredPaths(ctx, wt, rel)
-			if err != nil {
-				return nil, err
-			}
-			for _, f := range files {
-				if covered(keep, f) {
-					out = append(out, f)
-				}
-			}
-		}
-	}
-	return out, nil
-}
-
-func (d Deps) ignoredPaths(ctx context.Context, wt string, within ...string) ([]string, error) {
-	args := []string{"--literal-pathspecs", "status", "--porcelain", "--ignored", "-z"}
-	if len(within) > 0 {
-		args = append(args, "--untracked-files=all", "--")
-		args = append(args, within...)
-	}
-	out, err := d.Git.Run(ctx, wt, args...)
-	if err != nil {
-		return nil, err
-	}
-	var paths []string
-	for _, entry := range splitNUL(out) {
-		if p, ok := strings.CutPrefix(entry, ignoredMarker); ok {
-			paths = append(paths, p)
-		}
-	}
-	return paths, nil
-}
-
-func covered(keep []string, rel string) bool {
-	for _, k := range keep {
-		if scope.Covers(k, rel) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasKeepUnder(keep []string, dir string) bool {
-	for _, k := range keep {
-		if scope.Covers(dir, k) {
-			return true
-		}
-	}
-	return false
+	return keep.Move(filepath.Join(commonDir, collabDirName, keptDir), t.ID, t.Worktree, moves)
 }

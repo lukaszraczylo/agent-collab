@@ -101,7 +101,7 @@ State lives under `<git common dir>/collab/`. Every worktree of the clone shares
 - `green/` holds the green records, one file for each key. `land` deletes records older than 7 days.
 - `logs/<id>.log` holds the gate output of the last landing of the task.
 - `rejected/<id>/` holds the `artifacts` of a rejected task and a copy of its gate log.
-- `kept/<id>/` holds the ignored files that `keep` saved.
+- `kept/<id>/` holds the ignored files that `keep` saved. If that directory exists from an earlier task with the same id, the files go to `kept/<id>.2/`, then `kept/<id>.3/`, and so on. For a landing, the `kept` journal field names the directory that was used.
 
 When `log_retention` is above 0, `land` trims `logs/` and `rejected/` to the newest `log_retention` entries by modification time at the end of a run. It keeps the entries of every queued task and of the task that lands.
 
