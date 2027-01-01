@@ -69,8 +69,9 @@ func (l *lander) commitGenerated(ctx context.Context, wt string, g config.Genera
 	if _, err := l.gitLit(ctx, wt, "add", "-A", "--", g.Path); err != nil {
 		return "", fmt.Errorf("stage %s: %w", g.Path, err)
 	}
-	// A tool commit: the gates run next, and global commit hooks must not veto it.
-	if _, err := l.gitLit(ctx, wt, "commit", "--no-verify", "-m", regenerateSubject+g.Path, "--", g.Path); err != nil {
+	// A tool commit: the gates run next, and global commit hooks must not veto it. LandingKey
+	// reaches post-commit, which --no-verify does not skip.
+	if _, err := l.gitLit(ctx, wt, "-c", LandingKey+"=true", "commit", "--no-verify", "-m", regenerateSubject+g.Path, "--", g.Path); err != nil {
 		return "", fmt.Errorf("commit regenerated %s: %w", g.Path, err)
 	}
 	head, err := l.git(ctx, wt, "rev-parse", headRef)
