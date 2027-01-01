@@ -271,3 +271,31 @@ func TestSpawnUnreadableRecordCountsUntilItIsOld(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoFileExists(t, path)
 }
+
+func TestRetireRepeatsAfterAFailedRelease(t *testing.T) {
+	h := newHandoffFixture(t)
+	sender, child := h.peer(1, 0), h.child(2)
+	child.Spawned = true
+	_, s, err := h.spawn(sender, "a")
+	require.NoError(t, err)
+	h.running(child.Socket)
+	require.True(t, h.bind(t, s.Token, child))
+
+	var ended int
+	retire := func() error {
+		return task.Retire(context.Background(), h.Deps,
+			func() (peers.Peer, error) { return child, nil },
+			func(peers.Peer, task.Process) error { return nil },
+			func(peers.Peer) error { ended++; return nil }, true)
+	}
+	journal := filepath.Join(h.Common, "collab", "journal.jsonl")
+	require.NoError(t, os.Remove(journal))
+	require.NoError(t, os.Mkdir(journal, dirMode))
+	require.ErrorContains(t, retire(), "release task")
+	require.Zero(t, ended)
+	require.NoError(t, os.Remove(journal))
+
+	require.NoError(t, retire())
+	assert.Equal(t, 1, ended)
+	require.ErrorIs(t, retire(), task.ErrKeep)
+}

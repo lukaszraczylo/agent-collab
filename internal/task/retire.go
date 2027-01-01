@@ -126,11 +126,6 @@ func Retire(ctx context.Context, d Deps, current func() (peers.Peer, error),
 		if err := check(self, Process{Started: rec.Started, Args: rec.Args}); err != nil {
 			return err
 		}
-		// Marked first, so that a failed signal is not repeated.
-		rec.Retired = true
-		if err := d.writeSpawn(rec); err != nil {
-			return err
-		}
 		if idle {
 			held, err := d.held(rec, self)
 			if err != nil {
@@ -141,6 +136,11 @@ func Retire(ctx context.Context, d Deps, current func() (peers.Peer, error),
 					return fmt.Errorf("release task %q: %w", o.Task, err)
 				}
 			}
+		}
+		// Marked before the signal, so that a failed signal is not repeated.
+		rec.Retired = true
+		if err := d.writeSpawn(rec); err != nil {
+			return err
 		}
 		return end(self)
 	})
