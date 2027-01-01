@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/check"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 // onceRun returns a func that runs fn on its first call only.
@@ -94,7 +95,7 @@ func TestLandSkipsStaleSnapshot(t *testing.T) {
 			e.addTask("b", map[string]string{"b.txt": "b\n"})
 			// Land lists the queue again after each task, so the change must hit the window between that
 			// listing and the landing of b.
-			e.opts.Reg = &raceReg{Registry: e.reg, id: "b", fire: onceRun(func() { e.setTask("b", m.mutate) })}
+			e.opts.Reg = &raceReg{Registry: testrepo.Patient{FS: e.reg}, id: "b", fire: onceRun(func() { e.setTask("b", m.mutate) })}
 
 			out := e.mustLand()
 

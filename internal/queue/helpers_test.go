@@ -81,7 +81,7 @@ func newEnvFrom(t *testing.T, repo *testrepo.Repo, dir, common, trees string, ba
 	reg.Now = clk.Now
 	return &env{
 		t: t, repo: repo, reg: reg, clock: clk, dir: dir, common: common, trees: trees, bare: bare,
-		opts: queue.Options{Git: repo.Git, Sh: cmdx.Sh{Env: repo.Env}, Reg: reg},
+		opts: queue.Options{Git: repo.Git, Sh: cmdx.Sh{Env: repo.Env}, Reg: testrepo.Patient{FS: reg}},
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/spawn"
+	"github.com/lukaszraczylo/agent-collab/internal/task"
 	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
@@ -28,6 +29,8 @@ const (
 	testUser   = "tester"
 	hookScript = "#!/bin/sh\n# collab check-commit\n"
 	hookMode   = 0o700
+
+	landLockPoll = 20 * time.Millisecond
 
 	configYAML = `base: main
 gates:
@@ -121,13 +124,27 @@ func (h *harness) cli(dir, stdin string, args ...string) result {
 	return h.run(context.Background(), dir, stdin, args...)
 }
 
+// run retries a command that found the land lock busy; see testrepo.LockPatience.
 func (h *harness) run(ctx context.Context, dir, stdin string, args ...string) result {
-	var out, errb bytes.Buffer
-	code := cli.Run(ctx, cli.Env{
-		Git: h.git, Sh: h.sh, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb,
-		Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now, Exec: h.exec, PID: collabPID,
-	}, args)
-	return result{code: code, out: out.String(), err: errb.String()}
+	deadline := time.Now().Add(testrepo.LockPatience)
+	for {
+		var out, errb bytes.Buffer
+		code := cli.Run(ctx, cli.Env{
+			Git: h.git, Sh: h.sh, Stdin: strings.NewReader(stdin), Stdout: &out, Stderr: &errb,
+			Dir: dir, Getenv: func(k string) string { return h.env[k] }, Now: h.clock.now, Exec: h.exec, PID: collabPID,
+		}, args)
+		r := result{code: code, out: out.String(), err: errb.String()}
+		if !landLockBusy(r) || time.Now().After(deadline) {
+			return r
+		}
+		time.Sleep(landLockPoll)
+	}
+}
+
+// landLockBusy reports the two refusals that come from a busy land lock, before any change.
+func landLockBusy(r result) bool {
+	return r.code != cli.ExitOK && (strings.Contains(r.err, "take land lock") && strings.Contains(r.err, registry.ErrBusy.Error()) ||
+		strings.Contains(r.err, task.ErrLanding.Error()))
 }
 
 // base runs the CLI in the base checkout.

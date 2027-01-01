@@ -14,6 +14,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 const deadPID = 999999999
@@ -72,7 +73,7 @@ func TestUnsubmit(t *testing.T) {
 	t.Run("bad: the task that is landing right now is refused", func(t *testing.T) {
 		queue("busy")
 		f.markLanding(t, "busy", os.Getpid())
-		unlock, err := registry.NewFS(f.Common).LandLock(context.Background(), false)
+		unlock, err := testrepo.Patient{FS: registry.NewFS(f.Common)}.LandLock(context.Background(), false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, unlock()) })
 
@@ -84,7 +85,7 @@ func TestUnsubmit(t *testing.T) {
 	t.Run("good: another queued task goes while a land run works", func(t *testing.T) {
 		queue("next")
 		f.markLanding(t, "busy", os.Getpid())
-		unlock, err := registry.NewFS(f.Common).LandLock(context.Background(), false)
+		unlock, err := testrepo.Patient{FS: registry.NewFS(f.Common)}.LandLock(context.Background(), false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, unlock()) })
 

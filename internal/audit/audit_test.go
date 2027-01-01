@@ -57,7 +57,9 @@ func newFixture(t *testing.T, cfg string, files map[string]string) *fixture {
 	return &fixture{Repo: r, reg: registry.NewFS(repo.CommonDir), common: repo.CommonDir, counts: &countingGit{Runner: r.Git}}
 }
 
-func (f *fixture) deps() task.Deps { return task.Deps{Git: f.Git, Reg: f.reg} }
+func (f *fixture) deps() task.Deps {
+	return task.Deps{Git: f.Git, Reg: testrepo.Patient{FS: f.reg}}
+}
 
 func (f *fixture) start(t *testing.T, id string) string {
 	t.Helper()
@@ -74,7 +76,7 @@ func (f *fixture) work(wt, id, content string) {
 
 func (f *fixture) land(t *testing.T) {
 	t.Helper()
-	out, err := queue.Land(context.Background(), f.Dir, queue.Options{Git: f.Git, Sh: cmdx.Sh{Env: f.Env}, Reg: f.reg})
+	out, err := queue.Land(context.Background(), f.Dir, queue.Options{Git: f.Git, Sh: cmdx.Sh{Env: f.Env}, Reg: testrepo.Patient{FS: f.reg}})
 	require.NoError(t, err)
 	for _, o := range out {
 		require.Equal(t, registry.StateLanded, o.State, o.Detail)

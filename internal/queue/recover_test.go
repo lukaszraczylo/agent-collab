@@ -15,6 +15,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 var errCrash = errors.New("injected crash")
@@ -53,7 +54,7 @@ func isFastForward(args []string) bool {
 // crashAfterFastForward makes the next Land stop with an error right after the base moved.
 func (e *env) crashAfterFastForward() {
 	e.t.Helper()
-	reg := &crashReg{Registry: e.reg}
+	reg := &crashReg{Registry: testrepo.Patient{FS: e.reg}}
 	e.opts.Reg = reg
 	e.opts.Git = afterGit{Runner: e.repo.Git, after: func(args []string) {
 		if isFastForward(args) {
@@ -64,7 +65,7 @@ func (e *env) crashAfterFastForward() {
 
 // restoreDeps puts the real registry and git runner back.
 func (e *env) restoreDeps() {
-	e.opts.Reg = e.reg
+	e.opts.Reg = testrepo.Patient{FS: e.reg}
 	e.opts.Git = e.repo.Git
 }
 
@@ -180,7 +181,7 @@ func TestLandWritesIntentBeforeFastForward(t *testing.T) {
 	e := newEnv(t, plainCfg, nil)
 	task := e.addTask("a", map[string]string{"a.txt": "a\n"})
 	before := e.baseSHA()
-	e.opts.Reg = failJournal{Registry: e.reg, event: queue.EventLandingIntent}
+	e.opts.Reg = failJournal{Registry: testrepo.Patient{FS: e.reg}, event: queue.EventLandingIntent}
 
 	_, err := e.land(context.Background())
 

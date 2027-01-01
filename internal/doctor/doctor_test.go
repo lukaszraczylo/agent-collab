@@ -138,7 +138,7 @@ func TestInspectFindings(t *testing.T) {
 			name: "abandoned task keeps worktree and branch",
 			setup: func(t *testing.T, f *fixture) {
 				f.start(t, "a")
-				_, err := task.Abandon(context.Background(), task.Deps{Git: f.Git, Reg: f.reg}, f.Dir, "a")
+				_, err := task.Abandon(context.Background(), task.Deps{Git: f.Git, Reg: testrepo.Patient{FS: f.reg}}, f.Dir, "a")
 				require.NoError(t, err)
 			},
 			want: []string{doctor.KindOrphanBranch, doctor.KindOrphanWorktree},

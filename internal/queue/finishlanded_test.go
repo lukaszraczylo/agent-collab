@@ -9,6 +9,7 @@ import (
 
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 func gitCall(name, sub string) func(args []string) bool {
@@ -32,7 +33,7 @@ func TestLandFinishesLandedTaskAfterCrash(t *testing.T) {
 			e := newEnv(t, plainCfg, nil)
 			e.addTask("a", map[string]string{"a.txt": "a\n"})
 			e.opts.Git = &failOnce{Runner: e.repo.Git, match: tc.match}
-			e.opts.Reg = failJournal{Registry: e.reg, event: queue.EventLanded}
+			e.opts.Reg = failJournal{Registry: testrepo.Patient{FS: e.reg}, event: queue.EventLanded}
 
 			_, err := e.land(context.Background())
 			require.ErrorIs(t, err, errCrash)

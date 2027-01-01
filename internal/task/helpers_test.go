@@ -43,7 +43,7 @@ func newPlain(t *testing.T) *fixture {
 	f := &fixture{Repo: r, Common: common}
 	f.Reg = registry.NewFS(common)
 	f.Reg.Now = func() time.Time { return epoch.Add(time.Duration(f.ticks.Add(1)) * time.Second) }
-	f.Deps = task.Deps{Git: r.Git, Reg: f.Reg, Now: func() time.Time { return queuedAt }}
+	f.Deps = task.Deps{Git: r.Git, Reg: testrepo.Patient{FS: f.Reg}, Now: func() time.Time { return queuedAt }}
 	return f
 }
 

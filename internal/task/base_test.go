@@ -12,6 +12,7 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/config"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
+	"github.com/lukaszraczylo/agent-collab/internal/testrepo"
 )
 
 const (
@@ -130,7 +131,7 @@ func TestAbandonDuringLanding(t *testing.T) {
 	f := newFixture(t, baseConfig)
 	hold := func(t *testing.T) {
 		t.Helper()
-		unlock, err := registry.NewFS(f.Common).LandLock(context.Background(), false)
+		unlock, err := testrepo.Patient{FS: registry.NewFS(f.Common)}.LandLock(context.Background(), false)
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, unlock()) })
 	}
