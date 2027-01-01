@@ -127,15 +127,21 @@ func WorktreeAddDirs(command, cwd string) []string {
 		}
 		vars.assign(c)
 		words := commandWords(c.words)
+		lead := c.words[:len(c.words)-len(words)]
+		// A negated cd can go on after a failure, so the old directories stay, as after `||`.
+		if slices.Contains(lead, "!") {
+			c.afterOr = true
+		}
 		// Only cd, pushd and git leave the previous directory known: any other command may change it.
 		if len(words) == 0 || !slices.Contains([]string{cdBuiltin, pushdBuiltin}, words[0]) && !isGit(words[0]) {
 			at.prev = nil
 		}
 		if len(words) == 0 {
+			at.made = at.made || mayCreateDirs(c.words)
 			continue
 		}
 		// `command` and `exec` make zsh look for an external program, which cannot move the shell.
-		external := slices.ContainsFunc(c.words[:len(c.words)-len(words)], func(w string) bool {
+		external := slices.ContainsFunc(lead, func(w string) bool {
 			return w == "command" || w == "exec"
 		})
 		plain := len(words) == len(c.words) && len(operands(words[1:])) == 1
@@ -164,6 +170,7 @@ func WorktreeAddDirs(command, cwd string) []string {
 		case isGit(words[0]):
 			dirs = append(dirs, at.worktreeAdds(words[1:], vars)...)
 		}
+		at.made = at.made || mayCreateDirs(words)
 	}
 	return dirs
 }
@@ -213,6 +220,8 @@ type location struct {
 	// outer holds the directories to go back to when each open group ends.
 	outer  []shellDirs
 	groups []int
+	// made is true after a command that can create a directory, which the hook then cannot see yet.
+	made bool
 }
 
 func newLocation(cwd string) *location {
@@ -271,6 +280,9 @@ func (l *location) cd(target string, plain bool, c shellCommand) {
 			succeeds = succeeds && isDir(dir, target)
 		}
 	}
+	// A cd to a missing directory leaves the shell where it is, unless `&&` skips what follows.
+	missing := !previous && !l.made && isLiteral(target) &&
+		slices.ContainsFunc(l.dirs, func(dir string) bool { return !isDir(dir, target) })
 	old := l.dirs
 	l.prev = nil
 	// A directory that does not exist means that an earlier cd failed.
@@ -290,10 +302,27 @@ func (l *location) cd(target string, plain bool, c shellCommand) {
 	case c.afterOr || (previous && !succeeds):
 		l.dirs = union(l.dirs, moved)
 		return
-	case !c.runs:
+	case !c.runs || missing:
 		l.stayed = union(l.stayed, l.dirs)
 	}
 	l.dirs = union(nil, moved)
+}
+
+// mayCreateDirs is false for cd, pushd and for words that run no program.
+func mayCreateDirs(words []string) bool {
+	if len(words) > 0 && (words[0] == cdBuiltin || words[0] == pushdBuiltin) {
+		return false
+	}
+	// A quoted substitution in an assignment runs a program that the lexer does not split off.
+	return slices.ContainsFunc(words, func(w string) bool {
+		return !isAssignment(w) || strings.Contains(w, "$(") || strings.ContainsRune(w, backquote)
+	})
+}
+
+// isLiteral reports a target that the shell does not rewrite, apart from a leading `~/`.
+func isLiteral(target string) bool {
+	return !strings.ContainsAny(target, "$`*?[{") && (!strings.HasPrefix(target, homeTilde) || target == homeTilde ||
+		strings.HasPrefix(target, homeTilde+"/"))
 }
 
 // isPreviousDir reports a target that names the directory the shell was in before.
