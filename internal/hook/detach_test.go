@@ -32,6 +32,10 @@ func TestWorktreeAddDirsDetachFlagsMatchGit(t *testing.T) {
 		"--det --no-d",
 		"--no-d --det",
 		"--detach --no-detach --detach",
+		"--lock --reason --detach",
+		"--lock --reas --detach",
+		"--lock --rea -d",
+		"--lock --reas=x --detach",
 	} {
 		t.Run(flags, func(t *testing.T) {
 			t.Parallel()

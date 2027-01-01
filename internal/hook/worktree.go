@@ -539,7 +539,8 @@ func addsBranchTree(args []string) bool {
 			detached = true
 		case isLongFlag(arg, "--no-", "detach"):
 			detached = false
-		case arg == "--reason":
+		// Only the value as a separate argument is skipped; `--reason=x` holds it.
+		case isLongFlag(arg, "--", "reason"):
 			i++
 		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--"):
 			// -b and -B take the rest of the group, or the next argument, as their value.
