@@ -276,7 +276,7 @@ If you run `collab abandon` on the task of a receiver, the offer closes as `with
 
 An older `collab` binary on the same clone does not know the `withdrawn` state. It reports the offer file as invalid and skips it. Update each binary that uses the clone.
 
-`collab hook pre-write` denies edits in the worktree of a `withdrawn`, `expired` or `lost` task. The guard stops Edit and Write calls only. It does not stop a shell command or a commit. In a bare clone, it does not cover a removed worktree.
+`collab hook pre-write` denies edits in the worktree of a `withdrawn`, `expired` or `lost` task. The guard stops Edit, Write and NotebookEdit calls only. It does not stop a shell command or a commit. In a bare clone, it does not cover a removed worktree.
 
 ### Continue a released task
 
@@ -374,7 +374,7 @@ The tasks that move are the offers that the session accepted and the tasks that 
 
 `collab` prefers the account of the sender. It never picks the account that failed, or an account that failed in the last hour. The new session reads a fixed text and the original brief with `collab handoff accept`. A carried task still goes back to its sender if the new session does not take it. A takeover counts the carry as one of the two moves of the task. A carry that the receiver did not take, or gave back, does not count.
 
-The earlier session cannot edit the worktree with Edit or Write, and its next prompt says that the task moved. The guard does not stop a shell command.
+The earlier session cannot edit the worktree with Edit, Write or NotebookEdit, and its next prompt says that the task moved. The guard does not stop a shell command.
 
 The [account list](setup.md#limit-the-accounts-that-can-take-work) also applies. An excluded account or a list that `collab` cannot read stops the move.
 

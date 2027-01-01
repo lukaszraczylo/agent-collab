@@ -186,7 +186,7 @@ func commandDocs() map[string]commandDoc {
 			},
 		},
 		"check-commit": {
-			synopsis: "[--merge]",
+			synopsis: "[--merge]", flagged: true,
 			about: "Git pre-commit hook. It checks the staged paths against the scope of the task of the current directory. " +
 				"With --merge it is the pre-merge-commit hook: it denies a merge commit on the base branch that does not come from `collab land`. " +
 				"It changes nothing on disk and fails open on an internal error.",
@@ -199,7 +199,7 @@ func commandDocs() map[string]commandDoc {
 			synopsis: "pre-write|pre-worktree|session-start|prompt|stop|session-end|stop-failure",
 			about: "Claude Code hooks. Each reads the hook JSON on stdin. " +
 				"pre-write and pre-worktree are PreToolUse hooks that print a deny response on stdout. " +
-				"pre-write (Edit, Write) denies a write outside the scope, and in the worktree of a withdrawn, expired or lost handoff. " +
+				"pre-write (Edit, Write, NotebookEdit) denies a write outside the scope, and in the worktree of a withdrawn, expired or lost handoff. " +
 				"pre-worktree (Agent, Bash, EnterWorktree) denies a worktree made outside `collab start` in an enabled repository: " +
 				"an agent call with worktree isolation, a new EnterWorktree, and `git worktree add` without --detach. " +
 				"The PreToolUse hooks change nothing on disk. " +

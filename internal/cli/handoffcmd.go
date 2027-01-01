@@ -60,7 +60,7 @@ func (a *app) handoffCmd(ctx context.Context, args []string) int {
 	case answer && len(pos) == 2 && len(scopes) == 0 && len(gates) == 0 && *brief == "":
 	case !answer && len(pos) == 1:
 	default:
-		return a.usageError("handoff takes <id> [--scope <path>] [--gate <name>] [--brief <file|->], or accept <id>, or decline <id>")
+		return a.usageError("handoff takes <id> [--scope <prefix>] [--gate <name>] [--brief <file|->], or accept <id>, or decline <id>")
 	}
 	repo, err := gitx.Discover(ctx, a.env.Git, a.env.Dir)
 	if err != nil {

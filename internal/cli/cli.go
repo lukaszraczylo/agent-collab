@@ -160,7 +160,7 @@ Commands:
                           claim a scope and create a worktree; prints its path
   adopt <id> --branch <ref> --scope <prefix> [--scope ...] [--owner <name>] [--fetch <remote>] [--propose]
                           register a branch made outside collab start as a task; prints its worktree path
-  intake [--remote <name>] [--pattern <glob>] [--adopt]
+  intake [--remote <name>] [--pattern <glob>] [--adopt] [--owner <name>]
                           report remote branches with a proposed scope and clashes; --adopt takes those that the config allows
   submit [<id>] [--supersedes <sha>:<path> ... --reason <text>]
                           queue the task for landing
@@ -184,7 +184,7 @@ Commands:
   doctor                  list leftovers and the command that clears each
   check-write <path>      editor hook: exit 2 when the write is denied
   check-commit            git hook: exit 2 when the commit is denied
-  hook pre-write          Claude Code PreToolUse hook for Edit and Write; reads JSON on stdin
+  hook pre-write          Claude Code PreToolUse hook for Edit, Write and NotebookEdit; reads JSON on stdin
   hook pre-worktree       Claude Code PreToolUse hook for Agent, Bash and EnterWorktree
   hook session-start|prompt|stop|session-end|stop-failure
                           Claude Code session hooks that tell sessions about each other; read JSON on stdin

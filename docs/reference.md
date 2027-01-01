@@ -30,7 +30,7 @@ This page lists commands, configuration keys, variables, files, exit codes and j
 | `handoff <id> [--scope <prefix>...] [--gate <name>...] [--brief <file\|->]` | Create a task and offer it to an idle session. Without `--scope`, offer a task that you hold. `handoff accept <id>` and `handoff decline <id>` answer an offer. See [Session handoff](sessions.md#session-handoff). |
 | `spawn <config dir>` | Open a session of another account in a new pane. See [Session spawn](sessions.md#session-spawn). |
 | `retire --session <id> [--after <duration>] [--idle]` | End a finished spawned session, or with `--idle` an [idle one](sessions.md#close-idle-sessions). The stop hook starts it. |
-| `hook pre-write` | Claude Code `PreToolUse` hook for Edit and Write. Denies a write outside the task scope. Reads the hook JSON on stdin. See [Hooks](hooks.md). |
+| `hook pre-write` | Claude Code `PreToolUse` hook for Edit, Write and NotebookEdit. Denies a write outside the task scope. Reads the hook JSON on stdin. See [Hooks](hooks.md). |
 | `hook pre-worktree` | Claude Code `PreToolUse` hook for Agent, Bash and EnterWorktree. Denies a worktree made outside `collab start` in an enabled repository. See [Hooks](hooks.md). |
 | `hook session-start\|prompt\|stop\|session-end\|stop-failure` | Claude Code session hooks. They keep the session record and list the other sessions. They never deny. See [Session peers](sessions.md#session-peers). |
 | `version` | Print the version. |
