@@ -95,7 +95,7 @@ Each entry gives the symptom, how to confirm it, and what to do. "Covered by tes
 
 ### A task file cannot be decoded
 
-- Symptom: `collab status` prints a warning and leaves the task out. `collab land`, `collab start` and `collab submit` stop.
+- Symptom: `collab status` prints a warning and leaves the task out. `collab land`, `collab start` and `collab submit` stop. The guard hooks print a warning and allow writes, commits and merges, so they check no scope.
 
   ```text
   collab: warning: unreadable task file <git common dir>/collab/tasks/c.json: decode <git common dir>/collab/tasks/c.json: corrupt record: invalid character 'b' looking for beginning of object key string
