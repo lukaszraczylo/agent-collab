@@ -155,6 +155,33 @@ func usedCollab(dir string) bool {
 	return !errors.Is(err, fs.ErrNotExist)
 }
 
+// FindCommonDir returns the git common directory of the repository that holds the absolute path dir.
+// It starts no process. found is false outside a repository.
+func FindCommonDir(dir string) (common string, found bool, err error) {
+	resolved, err := resolvePath(dir)
+	if err != nil {
+		return "", false, err
+	}
+	// git skips a .git entry that leads to no HEAD.
+	for top, ok := findCheckout(resolved); ok; top, ok = findCheckout(filepath.Dir(top)) {
+		common, err = commonDir(top)
+		if err != nil || fileExists(filepath.Join(common, "HEAD")) {
+			return common, err == nil, err
+		}
+		if top == filepath.Dir(top) {
+			break
+		}
+	}
+	// A bare repository has no .git entry.
+	for cur := resolved; cur != filepath.Dir(cur); cur = filepath.Dir(cur) {
+		if fileExists(filepath.Join(cur, "HEAD")) && fileExists(filepath.Join(cur, "objects")) &&
+			fileExists(filepath.Join(cur, "refs")) {
+			return cur, true, nil
+		}
+	}
+	return "", false, nil
+}
+
 // commonDir reads the git common directory of the checkout at top from its .git entry.
 func commonDir(top string) (string, error) {
 	gitDir := filepath.Join(top, gitEntry)
