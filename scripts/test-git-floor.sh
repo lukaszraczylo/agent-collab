@@ -27,7 +27,7 @@ done
 
 # The tests run as a normal user: root would pass permission checks that must fail.
 docker run --rm -v "$out":/bins:ro "$image" sh -c '
-	apk add --no-cache git >/dev/null
+	apk add --no-cache git openssh-keygen >/dev/null
 	git --version
 	adduser -D tester >/dev/null
 	failed=0
