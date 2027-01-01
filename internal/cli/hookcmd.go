@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,10 +38,11 @@ type preToolUseInput struct {
 	ToolName  string `json:"tool_name"`
 	Cwd       string `json:"cwd"`
 	ToolInput struct {
-		FilePath  string `json:"file_path"`
-		Command   string `json:"command"`
-		Isolation string `json:"isolation"`
-		Path      string `json:"path"`
+		FilePath     string `json:"file_path"`
+		NotebookPath string `json:"notebook_path"`
+		Command      string `json:"command"`
+		Isolation    string `json:"isolation"`
+		Path         string `json:"path"`
 	} `json:"tool_input"`
 }
 
@@ -220,10 +222,11 @@ func (a *app) writeHookOutput(v any) int {
 }
 
 func (a *app) judgeWrite(ctx context.Context, in preToolUseInput) (hook.Decision, error) {
-	if in.ToolInput.FilePath == "" {
+	path := cmp.Or(in.ToolInput.FilePath, in.ToolInput.NotebookPath)
+	if path == "" {
 		return hook.Decision{Allow: true}, nil
 	}
-	return hook.CheckWriteBy(ctx, a.env.Git, openRegistry, a.absPath(in.ToolInput.FilePath), in.SessionID,
+	return hook.CheckWriteBy(ctx, a.env.Git, openRegistry, a.absPath(path), in.SessionID,
 		a.env.Getenv(messagingSocketEnv))
 }
 

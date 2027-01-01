@@ -4,7 +4,7 @@ Hooks connect `collab` to your editor tool and to git. All of them are optional.
 
 | Hook | File | Runs | Does |
 |---|---|---|---|
-| Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit and Write tools | Denies a write outside the task scope, and in the worktree of a [withdrawn handoff](sessions.md#stop-a-receiver). |
+| Claude Code `PreToolUse` | [`examples/hooks/claude-settings.json`](../examples/hooks/claude-settings.json) | Before the Edit, Write and NotebookEdit tools | Denies a write outside the task scope, and in the worktree of a [withdrawn handoff](sessions.md#stop-a-receiver). |
 | Claude Code `PreToolUse` | The same file, second entry | Before the Agent, Bash and EnterWorktree tools | Denies a worktree that is made outside `collab start`. |
 | Claude Code session hooks | The same file, five more events | At session start, prompt, stop, stop failure and end | Lists the other sessions and their claimed paths, and releases handoff offers. See [Session peers](sessions.md#session-peers) and [Session handoff](sessions.md#session-handoff). |
 | git `pre-commit` | [`examples/hooks/pre-commit`](../examples/hooks/pre-commit) | Before each commit | Denies a commit outside the task scope, and any commit on the base branch while tasks are live or in strict mode. A resolved merge of the base on a task branch can commit the paths that the base brings in unchanged. |
@@ -66,7 +66,7 @@ Install the global git hooks from [`examples/hooks`](../examples/hooks/) for the
 
 ## Claude Code hook
 
-The hook runs `collab hook pre-write`. Claude Code sends the tool call as JSON on stdin. The command reads `tool_input.file_path`, checks it against the task scope, and prints a decision on stdout. The command reads the scope at each call, so a change from `collab scope add` or `collab scope rm` applies to the next write.
+The hook runs `collab hook pre-write`. Claude Code sends the tool call as JSON on stdin. The command reads `tool_input.file_path` (`tool_input.notebook_path` for NotebookEdit), checks it against the task scope, and prints a decision on stdout. The command reads the scope at each call, so a change from `collab scope add` or `collab scope rm` applies to the next write.
 
 If the path is outside the scope, the command exits 0 and prints one JSON line:
 
@@ -74,9 +74,9 @@ If the path is outside the scope, the command exits 0 and prints one JSON line:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login)"}}
 ```
 
-If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has no `file_path`.
+If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has neither path.
 
-The hook reads an input of up to 64 MiB and denies a larger one. The hook covers the Edit and Write tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
+The hook reads an input of up to 64 MiB and denies a larger one. The hook covers the Edit, Write and NotebookEdit tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
 
 ### Worktree hook
 
@@ -116,7 +116,7 @@ The complete file for the two guard hooks:
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Edit|Write",
+        "matcher": "Edit|Write|NotebookEdit",
         "hooks": [
           {
             "type": "command",
@@ -142,7 +142,7 @@ Each command does nothing when `collab` is not on `PATH`. The two `PreToolUse` e
 
 ### Chain with an existing hook
 
-Add each entry to the array of the same event. If the array has an `Edit|Write` matcher already, add the `collab` command to the inner `hooks` array of that entry instead.
+Add each entry to the array of the same event. If the array has an `Edit|Write|NotebookEdit` matcher already, add the `collab` command to the inner `hooks` array of that entry instead. If you installed the `Edit|Write` matcher before, add `NotebookEdit` to it.
 
 ### Test
 
