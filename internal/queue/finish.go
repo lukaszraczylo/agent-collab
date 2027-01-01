@@ -200,6 +200,11 @@ func (l *lander) cleanup(ctx context.Context, t registry.Task, head string, keep
 	switch {
 	case gone:
 	case tip != head:
+		// Before the move, so a worktree that rebases the branch keeps its ref.
+		if err := BranchInUse(ctx, l.o.Git, l.commonDir, branch, ""); err != nil {
+			notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
+			break
+		}
 		if _, err := l.git(ctx, l.commonDir, "update-ref", ref, head, t.SubmittedSHA); err != nil {
 			notes = append(notes, fmt.Sprintf("branch %s kept: %v", branch, err))
 			break

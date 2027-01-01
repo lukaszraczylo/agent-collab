@@ -6,12 +6,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/treelock"
@@ -453,4 +455,51 @@ func TestDeleteBranchKeepsBranchOfRebaseUpdateRefs(t *testing.T) {
 
 	require.ErrorContains(t, err, "rebased or bisected")
 	assert.Equal(t, tip, e.git(e.common, "rev-parse", "refs/heads/lower"))
+}
+
+// Land rebased the branch, so cleanup would move it before it deletes it.
+func TestLandKeepsBranchThatAnotherWorktreeRebases(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t, plainCfg, nil)
+	e.addTask("a", map[string]string{"c.txt": "task\n"})
+	tip := e.git(e.common, "rev-parse", "refs/heads/agent/a")
+	other := e.worktreePath("other")
+	e.git(e.common, "worktree", "add", "--detach", other, "main")
+	e.commitIn(other, "clash", map[string]string{"c.txt": "other\n"})
+	clash := e.git(other, "rev-parse", "HEAD")
+	e.commitOnMain("move the base", map[string]string{"d.txt": "main\n"})
+	// The task worktree holds the branch until land removes it, so start the rebase after that.
+	e.opts.Git = &afterCall{Runner: e.repo.Git, match: removes(e.worktreePath("a")), do: func() {
+		_, err := e.tryGit(other, "rebase", clash, "agent/a")
+		require.Error(t, err, "the rebase must stop on a conflict")
+	}}
+
+	out := e.mustLand()
+
+	require.Len(t, out, 1)
+	assert.Equal(t, registry.StateLanded, out[0].State)
+	assert.Contains(t, out[0].Detail, "rebased or bisected")
+	assert.Equal(t, tip, e.git(e.common, "rev-parse", "refs/heads/agent/a"))
+}
+
+func removes(worktree string) func(args []string) bool {
+	return func(args []string) bool {
+		return gitCall("worktree", "remove")(args) && args[len(args)-1] == worktree
+	}
+}
+
+// afterCall runs do after the first git call that match accepts.
+type afterCall struct {
+	gitx.Runner
+	match func(args []string) bool
+	do    func()
+	done  atomic.Bool
+}
+
+func (a *afterCall) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := a.Runner.Run(ctx, dir, args...)
+	if err == nil && a.match(args) && a.done.CompareAndSwap(false, true) {
+		a.do()
+	}
+	return out, err
 }
