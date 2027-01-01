@@ -80,6 +80,9 @@ func hermeticEnv(home string) []string {
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
+		// Settings passed by an outer git command would override the fixture config.
+		"GIT_CONFIG_PARAMETERS=",
+		"GIT_CONFIG_COUNT=0",
 		"GIT_TERMINAL_PROMPT=0",
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + home,

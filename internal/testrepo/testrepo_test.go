@@ -66,3 +66,15 @@ func TestWriteAndCommit(t *testing.T) {
 		assert.Equal(t, "README.md", strings.TrimSpace(r.Run("show", "--diff-filter=D", "--name-only", "--format=", "HEAD")))
 	})
 }
+
+// A `git -c` above the test run reaches git through the environment.
+func TestNewIgnoresOuterGitParameters(t *testing.T) {
+	t.Setenv("GIT_CONFIG_PARAMETERS", "'user.signingkey'='outer'")
+	t.Setenv("GIT_CONFIG_COUNT", "1")
+	t.Setenv("GIT_CONFIG_KEY_0", "core.abbrev")
+	t.Setenv("GIT_CONFIG_VALUE_0", "40")
+	r := testrepo.New(t)
+
+	assert.Equal(t, "unset", r.Run("config", "--default", "unset", "--get", "user.signingkey"))
+	assert.Equal(t, "unset", r.Run("config", "--default", "unset", "--get", "core.abbrev"))
+}
