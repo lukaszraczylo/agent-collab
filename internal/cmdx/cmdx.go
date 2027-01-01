@@ -101,6 +101,11 @@ func (s Sh) RunTee(ctx context.Context, dir, command string, w io.Writer) (Resul
 	}
 	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
 		if exit.ExitCode() < 0 {
+			// The shell died before its children, which would go on working in dir.
+			if kerr := signalGroup(cmd.Process.Pid, syscall.SIGTERM); kerr != nil {
+				err = errors.Join(err, kerr)
+			}
+			reapGroup(cmd.Process.Pid)
 			return Result{Output: string(out), Code: -1}, fmt.Errorf("run %q: %w", command, err)
 		}
 		return Result{Output: string(out), Code: exit.ExitCode()}, nil

@@ -219,7 +219,7 @@ Tested with `dupl` in a scratch repository: a task that copied a function into a
 - With `reuse_green: on`, `land` skips the gates of a task that has a green record with the same tree, base tip and gate list. The checks still run.
 - A check that cannot run rejects that one task. `land` continues with the next task. A cancelled run stops `land`.
 - A gate that exceeds `gate_timeout` rejects that one task with the detail `gate timed out after <limit>: <gate>`. `land` continues with the next task.
-- A gate or a regenerate command that a signal kills rejects that one task. `land` continues with the next task.
+- A gate or a regenerate command that a signal kills rejects that one task. `land` stops the processes that the command left. `land` continues with the next task.
 - If a land run stops with an error, or an interrupt (SIGINT, SIGTERM or SIGHUP) cancels it, `land` writes a `land-failed` journal entry. The `task` field names the task in progress. The `detail` field holds the error text.
 - If the task branch moves after `submit`, `land` bounces the task. The task returns to `active`. For a moved tip, the detail reads `branch tip moved <old>..<new> after submit; run collab sync, re-run the gate, then collab submit`. The `bounced` journal entry holds the `old_tip`, the `new_tip` and a `cause`, and the new tip again in `tip`. If the branch moves while `land` runs, the landing stands. `land` keeps the worktree and the branch and records a note in the task detail.
 - The task worktree can have a detached `HEAD` or another branch checked out. If that `HEAD` is at a commit that did not land, `land` keeps the worktree and the task branch and records a note with the commit.

@@ -258,3 +258,25 @@ func TestShRunPassWithLingeringChild(t *testing.T) {
 	require.NoError(t, err)
 	assert.NoError(t, syscall.Kill(pid, syscall.SIGKILL), "the child is left running")
 }
+
+func TestShRunSignalKillsChildren(t *testing.T) {
+	t.Parallel()
+	const deadline = 5 * time.Second
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = root.Close() })
+
+	_, err = cmdx.Sh{}.Run(context.Background(), dir, "sleep 30 & echo $! > child.pid; kill -9 $$")
+	require.ErrorContains(t, err, "signal")
+
+	b, err := root.ReadFile("child.pid")
+	require.NoError(t, err)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	require.Eventually(t, func() bool {
+		return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
+	}, deadline, 20*time.Millisecond, "child %d still running after Run returned", pid)
+}

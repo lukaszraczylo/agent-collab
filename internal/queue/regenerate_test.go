@@ -1,6 +1,7 @@
 package queue_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,6 +64,31 @@ func TestLandRegenerateThatDoesNotFinishRejectsAndRunContinues(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestLandCancelledDuringRegenerateKeepsTaskQueued(t *testing.T) {
+	t.Parallel()
+	started := filepath.Join(t.TempDir(), "started")
+	cfg := "base: main\ngenerated:\n  - path: manifest.txt\n    regenerate: 'touch " + started + "; sleep 30'\n"
+	e := newEnv(t, cfg, generatedSeed())
+	e.addTask("t1", map[string]string{"src/a.txt": "a\n"})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() {
+		defer cancel()
+		for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			if _, err := os.Stat(started); err == nil {
+				return
+			}
+		}
+	}()
+
+	_, err := e.land(ctx)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.FileExists(t, started)
+	assert.Equal(t, registry.StateQueued, e.task("t1").State)
+	assert.Empty(t, e.events(queue.EventRejected))
 }
 
 func TestLandMarksRegenerateCommitForHooks(t *testing.T) {
