@@ -217,7 +217,8 @@ func (l *location) cd(target string, c shellCommand) {
 		moved[i] = joinDir(dir, target)
 	}
 	switch {
-	case c.afterOr:
+	// The previous directory can be any earlier one, so the current directories stay too.
+	case c.afterOr || isPreviousDir(target):
 		l.dirs = union(l.dirs, moved)
 		return
 	case !c.runs:
