@@ -11,9 +11,11 @@ elab "#audit_axioms" : command => do
   let allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
   let mut audited : Nat := 0
   let mut bad : Array String := #[]
-  for (n, ci) in env.constants.map₁.toList do
+  let imported := env.header.moduleData.foldl (init := ({} : NameSet)) fun s m =>
+    m.constNames.foldl (·.insert ·) s
+  for n in imported.toList do
     if `Collab |>.isPrefixOf n then
-      if let .thmInfo _ := ci then
+      if let some (.thmInfo _) := env.find? n then
         audited := audited + 1
         let axs ← liftCoreM (collectAxioms n)
         for a in axs do
