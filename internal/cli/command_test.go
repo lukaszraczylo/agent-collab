@@ -160,6 +160,11 @@ func TestRadar(t *testing.T) {
 	assert.Empty(t, r.err)
 
 	h.commitIn(wtB, "b", map[string]string{"shared.txt": "line1\nb\nline3\n"})
+	h.gitIn(h.repo.Dir, "config", "collab.landing", "true")
+	r = h.base("radar", "--quiet")
+	assert.Equal(t, cli.ExitOK, r.code)
+	assert.Empty(t, r.err, "silent during a rebase of land")
+	h.gitIn(h.repo.Dir, "config", "--unset", "collab.landing")
 	r = h.base("radar", "--quiet")
 	assert.Equal(t, cli.ExitOK, r.code)
 	assert.Empty(t, r.out)

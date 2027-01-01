@@ -14,6 +14,9 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
+// LandingKey is the git config key that marks the commits of a rebase that land or verify runs.
+const LandingKey = "collab.landing"
+
 // maxRebaseStops bounds the conflict stops one rebase can resolve.
 const maxRebaseStops = 1000
 
@@ -33,8 +36,11 @@ type stop struct {
 
 func (l *lander) rebaseCmd(ctx context.Context, wt string, args ...string) (string, error) {
 	// rerere must not decide a merge on its own; updateRefs would move branches the task does not
-	// own; rebaseMerges would land merge commits.
-	full := append([]string{"-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false", "-c", "rebase.rebaseMerges=false"}, args...)
+	// own; rebaseMerges would land merge commits. LandingKey reaches the hooks of the rebase.
+	full := append([]string{
+		"-c", "rerere.enabled=false", "-c", "rebase.updateRefs=false", "-c", "rebase.rebaseMerges=false",
+		"-c", LandingKey + "=true",
+	}, args...)
 	return l.git(ctx, wt, full...)
 }
 

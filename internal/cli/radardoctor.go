@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/lukaszraczylo/agent-collab/internal/doctor"
+	"github.com/lukaszraczylo/agent-collab/internal/queue"
 	"github.com/lukaszraczylo/agent-collab/internal/radar"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
@@ -21,6 +22,9 @@ func (a *app) radarCmd(ctx context.Context, args []string) int {
 	if len(pos) > 0 {
 		return a.usageError("radar takes no arguments")
 	}
+	if *quiet && a.landing(ctx) {
+		return ExitOK
+	}
 	rep, err := a.scan(ctx)
 	if *quiet {
 		if err == nil && len(rep.Pairs) > 0 {
@@ -33,6 +37,12 @@ func (a *app) radarCmd(ctx context.Context, args []string) int {
 	}
 	a.printRadar(a.env.Stdout, rep)
 	return ExitOK
+}
+
+// landing reports a commit of a rebase that land runs, where the post-commit radar only costs time.
+func (a *app) landing(ctx context.Context) bool {
+	_, err := a.env.Git.Run(ctx, a.env.Dir, "config", "--get", queue.LandingKey)
+	return err == nil
 }
 
 func (a *app) scan(ctx context.Context) (radar.Report, error) {

@@ -184,7 +184,7 @@ The hook cannot see a fast-forward merge, because git runs no hook for one. It c
 conflict: rival2 and smoke: CHANGELOG.md
 ```
 
-The commit always succeeds.
+The commit always succeeds. During a rebase that `collab land` or `collab verify` runs, `collab radar --quiet` prints nothing: the rebase sets the git config `collab.landing`.
 
 ### Install for one repository
 
