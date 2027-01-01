@@ -126,12 +126,15 @@ func TestHookCorruptTaskRecordWarnsAndAllows(t *testing.T) {
 
 	write := h.cli(wt, string(input), "hook", "pre-write")
 	commit := h.cli(wt, "", "check-commit")
+	merge := h.cli(wt, "", "check-commit", "--merge")
 
 	assert.Equal(t, cli.ExitOK, write.code)
 	assert.Empty(t, write.out)
 	assert.Contains(t, write.err, "bad.json")
 	assert.Equal(t, cli.ExitOK, commit.code)
 	assert.Contains(t, commit.err, "bad.json")
+	assert.Equal(t, cli.ExitOK, merge.code)
+	assert.Contains(t, merge.err, "bad.json")
 }
 
 func TestHookPreWorktreeJudgesTheRepositoriesAfterAFailedOne(t *testing.T) {
