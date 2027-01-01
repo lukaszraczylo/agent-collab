@@ -47,6 +47,8 @@ Fix: the lexer drops a backslash-newline and splits at a backquote. After `env`,
 
 Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wrapper) are in the model, with one theorem each.
 
+- `operands_add_branch`, `option_value_is_no_detach`: the model reads the flags of `worktree add` as `addsBranchTree` does. The value of `--reason` or `-b` is not a detach flag. No bug found.
+
 ## Ratchet (`Collab/Ratchet.lean`)
 
 - `newLines_count`: the ratchet reports a line exactly once when the head output holds it more often than the base output, and never otherwise. `newLines_nil_iff` gives the pass condition.
@@ -56,7 +58,7 @@ Later rules (comments, `if`/`elif`/`while`/`until`, a full path to `git` or a wr
 ## Landing under crashes (`Collab/Landing.lean`)
 
 - `crash_safe`: at every crash point, a landed task is on the base, and the base moved at most once.
-- Found: `old_plan_leaves_leftovers`. A crash after `markLanded` and before the `landed` entry left the worktree, the branch and an open intent for good, because the next run looked only at queued tasks. `old_cleanup_keeps_moved_branch`: a crash between `update-ref` and `branch -d` made every later cleanup keep the branch.
+- Found: `old_plan_leaves_leftovers`. A crash after `markLanded` and before the `landed` entry left the worktree, the branch and an open intent for good, because the next run looked only at queued tasks. `old_cleanup_keeps_moved_branch`: a crash between the move of the branch and its deletion made every later cleanup keep the branch.
 - Fix: `collab land` first finishes each landed task whose intent has no `landed` entry (`finishLanded`). `cleanup` continues when the branch already points at the head or is gone. `recover_complete` proves that one complete run after a crash at any step ends with the task landed, the base moved once, the journal closed, and no worktree or branch. `recover_closed` proves that a crash during recovery leads to a state that `recover_complete` covers, so any sequence of crashes ends the same way.
 
 ## Write and landing policy (`Collab/Policy.lean`)
@@ -76,13 +78,13 @@ Model of `collab scope add` and `collab scope rm` (`task.Amend`). No bug found. 
 
 ## Queue control (`Collab/Landing.lean`, namespace `Queue`)
 
-Model of `unsubmit`, `collab land <id>...` and the gate timeout over many tasks. It omits the crash points, the rebase detail and tasks submitted during a run. No bug found.
+Model of `unsubmit`, `collab land <id>...` and `gate_timeout` over many tasks. It omits the crash points, the rebase detail and tasks submitted during a run. No bug found.
 
 - `step_inv`, `run_inv`: every action keeps the invariant that a task is on the base once when it is landed, and not at all otherwise.
 - `lands_at_most_once`: whatever the submits, unsubmits, rejections and timeouts, a task lands at most once.
 - `unsubmit_keeps_landing`, `unsubmit_refused_while_landing`, `unsubmits_keep_landing`: an unsubmit never removes the task in landing, and changes nothing while a run holds the land lock.
 - `land_ids_order`: `collab land a b` adds exactly the named tasks to the base in that order, frees the lock and leaves every other task as it was.
-- `timeout_not_landed`, `timeout_keeps_base`, `timeout_is_reject`: a gate timeout settles the task as rejected, never moves the base and frees the lock, so the run continues.
+- `timeout_not_landed`, `timeout_keeps_base`, `timeout_is_reject`: a gate or regenerate timeout settles the task as rejected, never moves the base and frees the lock, so the run continues.
 
 ## Green records (`Collab/Green.lean`)
 
@@ -115,7 +117,6 @@ No new model and no new claim. `collab adopt` ends in the same task record that 
 - A restored line that the tip still holds elsewhere in the file, or a line without a letter or digit, is not flagged.
 - The worktree hook does not see a command inside `bash -c`, `eval`, a script file or a shell variable.
 - The worktree hook is not a shell. These can give it a wrong directory or value:
-  - `pushd`, `popd`, and a `cd` with an option such as `cd -P /x`.
-  - A `cd` that fails, for example to a missing directory: `cd /missing; git worktree add` runs in the old directory.
+  - The order of the `pushd` stack: after `popd` the hook keeps every directory that a `pushd` left.
   - A change of a variable by `eval`, `source`, `printf -v`, `mapfile`, `getopts`, `select`, `declare -n` or arithmetic.
-  - More than 16 possible directories: the hook ignores the later ones.
+  - More than 16 possible directories: the hook keeps 16, first those where the guard is on.

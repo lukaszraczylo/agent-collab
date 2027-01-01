@@ -8,9 +8,10 @@ Model of `internal/hook/shell.go` (`shellCommands`, `lexer.step`) and of `comman
 without `--detach` that the shell would run as a simple command, and `shellVars` may trust an
 assignment only when the command line shows that it runs.
 
-Omitted: quotes, heredocs, `cd` tracking and directory resolution, including the variable
-expansion of `internal/hook/shellvars.go`, and the groups and `runs`/`chained` marks that only the
-`cd` tracking reads. The model states which commands are certain, which is
+Omitted: quotes, heredocs, the text of `((...))` (where `lexer.less` keeps `<` in the word), `cd`,
+`pushd` and `popd` tracking and directory resolution, including the variable and tilde handling of
+`internal/hook/shellvars.go`, and the groups and `runs`/`chained`/`afterOr` marks that only the
+directory tracking reads. The model states which commands are certain, which is
 what `shellVars.assign` reads.
 -/
 
@@ -210,7 +211,37 @@ def commandWords (ws : List String) : List String :=
 
 def valued : List String := ["--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "-c", "-C"]
 
-/-- `worktreeAddDir` as a yes/no answer: skip global options, then `worktree add` without a detach flag. -/
+/-- `addsBranchTree`: the arguments of `worktree add` neither detach nor ask for help. `skip` marks the
+value of the option before. In a short-flag cluster, the first letter after `f` and `q` decides. -/
+def addsBranchTree (skip : Bool) : List String → Bool
+  | [] => true
+  | a :: args =>
+    if skip then addsBranchTree false args
+    else if a = "--" then true
+    else if a = "--detach" || a = "--help" then false
+    else if a = "--reason" then addsBranchTree true args
+    else if a.startsWith "-" && !a.startsWith "--" then
+      match (a.toList.drop 1).dropWhile (fun c => c = 'f' || c = 'q') with
+      | [] => addsBranchTree false args
+      | c :: cs =>
+        if c = 'd' || c = 'h' then false
+        else addsBranchTree (cs.isEmpty && (c = 'b' || c = 'B')) args
+    else addsBranchTree false args
+
+/-- An `add` with no option is never let through, whatever its operands are. -/
+theorem operands_add_branch (args : List String) (h : ∀ a ∈ args, a.startsWith "-" = false) :
+    addsBranchTree false args = true := by
+  induction args with
+  | nil => rfl
+  | cons a args ih =>
+    have ha : a.startsWith "-" = false := h a (by simp)
+    have h1 : a ≠ "--" := by rintro rfl; revert ha; decide +kernel
+    have h2 : a ≠ "--detach" := by rintro rfl; revert ha; decide +kernel
+    have h3 : a ≠ "--help" := by rintro rfl; revert ha; decide +kernel
+    have h4 : a ≠ "--reason" := by rintro rfl; revert ha; decide +kernel
+    simpa [addsBranchTree, h1, h2, h3, h4, ha] using ih fun b hb => h b (by simp [hb])
+
+/-- `worktreeAddDir` as a yes/no answer: skip global options, then `worktree add` that `addsBranchTree`. -/
 def worktreeAdd : List String → Bool
   | [] => false
   | w :: ws =>
@@ -218,7 +249,7 @@ def worktreeAdd : List String → Bool
       if w ∈ valued then worktreeAdd ws.tail else worktreeAdd ws
     else
       match w, ws with
-      | "worktree", "add" :: args => !(args.takeWhile (· ≠ "--")).any (fun a => a = "--detach" || a = "-d")
+      | "worktree", "add" :: args => addsBranchTree false args
       | _, _ => false
   termination_by l => l.length
   decreasing_by all_goals simp_wf
@@ -259,6 +290,30 @@ theorem full_wrapper_path_detected : detects "/usr/bin/env git worktree add ../x
 theorem comment_allowed : detects "git status # git worktree add ../x" = false := by decide +kernel
 
 theorem hash_in_word_is_no_comment : detects "echo a#; git worktree add ../x" = true := by
+  decide +kernel
+
+/-! ### Flags of `worktree add` -/
+
+theorem short_detach_allowed : detects "git worktree add -d ../x" = false := by decide +kernel
+
+theorem clustered_detach_allowed : detects "git worktree add -fd ../x" = false := by decide +kernel
+
+theorem help_allowed :
+    detects "git worktree add --help" = false ∧ detects "git worktree add -h" = false := by
+  decide +kernel
+
+/-- `-d` after `--reason` or `-b` is the value of that option, so the command adds a branch tree. -/
+theorem option_value_is_no_detach :
+    detects "git worktree add --reason --detach ../x" = true ∧
+    detects "git worktree add -b -d ../x" = true ∧
+    detects "git worktree add -fb -d ../x" = true := by
+  decide +kernel
+
+/-- `-bd` names the branch `d`. -/
+theorem attached_branch_name_is_no_detach : detects "git worktree add -bd ../x" = true := by
+  decide +kernel
+
+theorem detach_after_end_is_operand : detects "git worktree add -- --detach" = true := by
   decide +kernel
 
 /-! ### Comment, `${...}`, continuation and prefix cases that bash runs as `git worktree add` -/

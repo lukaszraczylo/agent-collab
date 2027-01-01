@@ -9,7 +9,9 @@ queued task whose checks pass. A crash can stop the process after any step. The 
 run then starts from the stored state.
 
 Omitted: the checks and gates (they pass), other tasks, a base that other writers move, and the
-journal entries of other tasks. The land lock (`registry.LandLock`) makes runs serial.
+journal entries of other tasks. The land lock (`registry.LandLock`) makes runs serial. No other
+worktree uses, rebases or bisects the task branch: `BranchInUse` otherwise keeps it, with a note, and
+`done` is not reached.
 
 `Queue` (end of file) models the run over many tasks: `unsubmit`, an explicit id order (`collab land <id>...`)
 and the gate timeout. `collab queue move` rewrites `QueuedAt` only and refuses the landing task like `unsubmit`;
@@ -44,7 +46,8 @@ inductive Step | intent | ff | mark | rmWorktree | moveRef | delBranch | journal
   deriving DecidableEq, Repr
 
 /-- One step. `cleanup` resolves the branch first; it skips the branch steps once the branch is gone,
-and moves it only from the submitted commit. -/
+and moves it only from the submitted commit. `delBranch` is `DeleteBranch`, which deletes the ref only
+at the head. -/
 def step (w : World) : Step → World
   | .intent => { w with intent := true, closed := false }
   | .ff => if w.onBase then w else { w with onBase := true, ffs := w.ffs + 1 }
@@ -105,8 +108,8 @@ still written. -/
 def cleanupOld (w : World) : World :=
   if w.ref = .submitted then run w finish else { w with closed := true }
 
-/-- Counterexample: after a crash between `update-ref` and `branch -d`, a second cleanup keeps the
-branch for good. -/
+/-- Counterexample: after a crash between the move of the branch and its deletion, a second cleanup
+keeps the branch for good. -/
 theorem old_cleanup_keeps_moved_branch :
     (cleanupOld (run (crashed 3) [.rmWorktree, .moveRef])).ref = .head := by
   decide
@@ -132,8 +135,10 @@ structure Sys where
   base : List ℕ
 
 /-- The actions: `submit` and `unsubmit` (`internal/task/unsubmit.go`, `internal/task/submit.go`) come from
-workers, the others from `landOne` in `internal/queue/queue.go`. `timeout` is a gate that ran past
-`gate_timeout` (`runGate` in `internal/queue/verify.go`). `hold` is a landing that leaves the task queued
+workers, the others from `landOne` in `internal/queue/queue.go`. `timeout` is a gate or regenerate
+command that ran past `gate_timeout` (`runGate` in `internal/queue/verify.go`). `reject` covers a
+command that a signal kills, and a check that cannot run, such as a ratchet command past `gate_timeout`
+(`runChecks`). `hold` is a landing that leaves the task queued
 (`holdBlocked` in `internal/queue/finish.go`, `holdProtected` in `internal/queue/protected.go`). -/
 inductive Act
   | submit (i : ℕ) | unsubmit (i : ℕ) | begin (i : ℕ) | ff (i : ℕ) | reject (i : ℕ) | timeout (i : ℕ) | hold (i : ℕ)
