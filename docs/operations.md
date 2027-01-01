@@ -191,7 +191,7 @@ A commit appears in the report only while a live task exists that started before
 - macOS and Linux only. There is no Windows build, because the code uses `flock` and process groups.
 - git 2.43 or later (tested on 2.43 and 2.47). `make test-git-floor` runs the tests against git 2.43 in a container; it needs Docker.
 - Each landing makes a temporary checkout of the task in the landing root. The ratchet adds one checkout of the base tip. Large repositories land slowly.
-- Gates have no time limit unless you set `gate_timeout`.
+- Gates, `regenerate` commands and `ratchet` runs have no time limit unless you set `gate_timeout`.
 - A green record lives 7 days. `land` deletes older records when it starts. See [Reuse green records](running.md#reuse-green-records).
 - Not tested, and therefore unsupported for now: Git LFS, submodules, sparse checkout, shallow clones, and a git directory on NFS (`flock`).
 - The state format can change before 1.0.
@@ -270,6 +270,25 @@ Release v0.31.3 does not have these features. They are new after it:
 - [Extra gates](running.md#gates)
 
 A task that requests an extra gate has record format version 2, which an older binary refuses.
+
+### Upgrading from 0.51.1
+
+Do these steps:
+
+1. In your Claude Code settings, change the `Edit|Write` matcher of the `collab hook pre-write` entry to `Edit|Write|NotebookEdit`. With the old matcher, the hook does not check NotebookEdit writes.
+2. If you set `gate_timeout`, make it longer than your slowest `regenerate` command and `ratchet` run. The limit now applies to them too. A `ratchet` run on the base tip that times out is not cached, so each queued task runs it again and is rejected.
+3. Commit each `ratchet` script to the base branch before a task needs it. A `ratchet` command that exits 126 or 127 on the base tip now rejects the task. This includes the task that adds the script. If `.collab.yaml` already names a missing script, commit the script to the base branch.
+4. If a supervisor stops `collab` with SIGTERM or SIGHUP, let it send SIGKILL after a wait. These signals now ask each command to clean up. A command that is blocked on a read or write other than stdin does not stop.
+
+Other changes in behaviour:
+
+- A second Ctrl-C ends `collab` at once and skips the cleanup. A gate, `regenerate` or `ratchet` command can continue to run. Stop it yourself.
+- A gate or `regenerate` command that a signal kills now rejects that one task, and `land` continues.
+- `collab abandon --remove` refuses commits on a detached `HEAD` that no other branch, tag or remote ref holds. Put them on a branch, or pass `--discard` to drop them.
+- `collab abandon --remove` refuses a task branch that another worktree has checked out, rebases or bisects, also with `--discard`.
+- `collab` now lists a submodule change that the `ignore` setting in `.gitmodules` hides. A task with such a change outside its scope now fails the scope check.
+- When the `kept/<id>/` directory of an earlier task exists, ignored files go to `kept/<id>.2/` or a higher number.
+- The [worktree hook](hooks.md#worktree-hook) now follows `pushd` and keeps the old directory when the shell can skip a `cd`. It can deny a `git worktree add` that it allowed before.
 
 ### Upgrading to 0.20
 

@@ -47,7 +47,7 @@ make install
 collab version
 ```
 
-[Setup](docs/setup.md#install) covers release archives and the checksum file.
+[Setup](docs/setup.md#install) covers release archives and the checksum file. Before you upgrade, read [Upgrading](docs/operations.md#upgrading).
 
 ## Quick start
 

@@ -53,7 +53,7 @@ The hook commands `check-write`, `check-commit`, `hook pre-write`, `hook pre-wor
 | `keep` | list of paths | none | Prefixes whose ignored files survive worktree removal. |
 | `artifacts` | list of paths | none | Paths that a rejected task keeps from its landing tree. |
 | `protect` | list of paths | none | Paths that need task approval. `.collab.yaml` is always protected. See [Protected paths](running.md#protected-paths). |
-| `gate_timeout` | duration | `0` (no limit) | Time limit for each gate. A negative value is an error. |
+| `gate_timeout` | duration | `0` (no limit) | Time limit for each gate, each `regenerate` command and each `ratchet` run. A negative value is an error. |
 | `strict` | boolean | `false` | Base checkout is integration-only with no live task. |
 | `reuse_green` | `off`, `shadow` or `on` | `off` | Whether `land` can skip gates. See [Reuse green records](running.md#reuse-green-records). |
 | `require_green` | boolean | `false` | `submit` needs a green record. |

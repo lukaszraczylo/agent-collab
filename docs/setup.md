@@ -57,7 +57,7 @@ generated:                      # paths that a command rewrites, never merged by
     regenerate: "go mod tidy"
 ratchet: ["deadcode ./..."]     # a new output line fails the landing
 keep: ["node_modules/"]         # path prefixes whose ignored files survive worktree removal
-gate_timeout: 45m               # time limit for each gate; 0 or absent means no limit
+gate_timeout: 45m               # limit for each gate, regenerate and ratchet run; 0 or absent: no limit
 artifacts: ["build/reports"]    # paths that a rejected task keeps from its landing tree
 strict: true                    # base checkout is integration-only even with no live task; default false
 reuse_green: shadow             # off, shadow or on; default off
