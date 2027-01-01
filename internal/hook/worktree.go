@@ -136,14 +136,14 @@ func WorktreeAddDirs(command, cwd string) []string {
 			args, checked := cdArgs(words[1:])
 			switch {
 			case !checked:
-				at.cd(vars.expand(words[1]), c.runs)
+				at.cd(vars.expand(words[1]), c)
 			case len(args) > 0:
-				at.tryCd(args, vars, external, c.runs)
+				at.tryCd(args, vars, external, c)
 			}
 		case words[0] == pushdBuiltin:
 			if args := operands(words[1:]); isDirOperand(args) {
 				at.pushed = union(at.pushed, at.dirs)
-				at.tryCd(args, vars, external, c.runs)
+				at.tryCd(args, vars, external, c)
 			} else {
 				at.pop()
 			}
@@ -177,13 +177,15 @@ type shellDirs struct {
 // location follows the directory through a command line, one command at a time.
 type location struct {
 	shellDirs
+	// start is the directory the command line starts in.
+	start string
 	// outer holds the directories to go back to when each open group ends.
 	outer  []shellDirs
 	groups []int
 }
 
 func newLocation(cwd string) *location {
-	return &location{shellDirs: shellDirs{dirs: []string{cwd}}}
+	return &location{start: cwd, shellDirs: shellDirs{dirs: []string{cwd}}}
 }
 
 // enter leaves and opens the groups of c and ends the `&&` chain that c does not continue.
@@ -205,15 +207,29 @@ func (l *location) enter(c shellCommand) {
 }
 
 // cd moves to target. A cd that may not run keeps the old directories, so the guard stays on there.
-func (l *location) cd(target string, runs bool) {
+func (l *location) cd(target string, c shellCommand) {
 	moved := make([]string, len(l.dirs))
 	for i, dir := range l.dirs {
+		// The command line does not show the previous directory, so it resolves below the start.
+		if isPreviousDir(target) {
+			dir = l.start
+		}
 		moved[i] = joinDir(dir, target)
 	}
-	if !runs {
+	switch {
+	case c.afterOr:
+		l.dirs = union(l.dirs, moved)
+		return
+	case !c.runs:
 		l.stayed = union(l.stayed, l.dirs)
 	}
 	l.dirs = union(nil, moved)
+}
+
+// isPreviousDir reports a target that names the directory the shell was in before.
+func isPreviousDir(target string) bool {
+	first, _, _ := strings.Cut(target, "/")
+	return slices.Contains([]string{"-", "~-", "$OLDPWD", "${OLDPWD}"}, first)
 }
 
 // pop handles popd and the stack rotations. It does not track the stack order, so the shell
@@ -222,7 +238,7 @@ func (l *location) pop() { l.dirs = union(l.dirs, l.pushed) }
 
 // tryCd moves to the first of args. It also keeps each directory from which the shell can reject the move:
 // more than one operand, an external cd, or a target that is not a directory.
-func (l *location) tryCd(args []string, vars shellVars, external, runs bool) {
+func (l *location) tryCd(args []string, vars shellVars, external bool, c shellCommand) {
 	target := vars.expand(args[0])
 	var kept []string
 	for _, dir := range l.dirs {
@@ -230,7 +246,7 @@ func (l *location) tryCd(args []string, vars shellVars, external, runs bool) {
 			kept = append(kept, dir)
 		}
 	}
-	l.cd(target, runs)
+	l.cd(target, c)
 	l.dirs = union(kept, l.dirs)
 }
 

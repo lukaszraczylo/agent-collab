@@ -50,6 +50,8 @@ type shellCommand struct {
 	runs bool
 	// chained is true when the command runs only if the one before it did, or is part of it.
 	chained bool
+	// afterOr is true when `||` stands before the command, which the shell can then skip and go on.
+	afterOr bool
 }
 
 // shellCommands splits a shell command line into simple commands.
@@ -116,6 +118,7 @@ func (l *lexer) endCommand() bool {
 		certain: runs && len(l.nest) == 0,
 		runs:    runs,
 		chained: l.before == jointAnd || l.before == jointWord,
+		afterOr: l.before == jointOr,
 	})
 	l.words = nil
 	return true
