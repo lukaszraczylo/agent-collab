@@ -215,10 +215,15 @@ func (l *lander) continueRebase(ctx context.Context, wt string) error {
 	return err
 }
 
-// runRegenerate runs one regenerate command; a non-zero exit becomes a rejection.
+// runRegenerate runs one regenerate command; a non-zero exit and a signal become a rejection.
 func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generated) (*verdict, error) {
 	began := time.Now()
+	label := "regenerate " + g.Path + ": " + g.Regenerate
 	res, err := l.o.Sh.Run(ctx, wt, g.Regenerate)
+	// A signal with a live context is the command's own end; as a run error it would block the queue.
+	if signalled(err) && ctx.Err() == nil {
+		return rejectedByCommand(label, label+" killed by a signal", res, time.Since(began)), nil
+	}
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -226,7 +231,6 @@ func (l *lander) runRegenerate(ctx context.Context, wt string, g config.Generate
 		return nil, fmt.Errorf("regenerate %s: %w", g.Path, err)
 	}
 	if res.Code != 0 {
-		label := "regenerate " + g.Path + ": " + g.Regenerate
 		return rejectedByCommand(label, label+" failed", res, time.Since(began)), nil
 	}
 	return nil, nil

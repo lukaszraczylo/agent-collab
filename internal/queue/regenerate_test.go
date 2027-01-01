@@ -12,6 +12,55 @@ import (
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 )
 
+// A regenerate command that a signal kills rejects its task on both paths that run it:
+// after the rebase and while the rebase resolves a generated file.
+func TestLandRegenerateThatDoesNotFinishRejectsAndRunContinues(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		config string
+		body   string
+		class  string
+		reason string
+	}{
+		{name: "bad killed by a signal", body: "kill -9 $$", class: queue.ClassTest, reason: "killed by a signal"},
+	}
+	for _, tt := range tests {
+		for _, conflict := range []bool{false, true} {
+			name := tt.name + " after the rebase"
+			if conflict {
+				name = tt.name + " while resolving"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				cfg := "base: main\n" + tt.config + "generated:\n  - path: manifest.txt\n" +
+					"    regenerate: 'if [ -f src/stop ]; then " + tt.body + "; fi; ls src > manifest.txt'\n"
+				e := newEnv(t, cfg, generatedSeed())
+				bad := map[string]string{"src/stop": "x\n"}
+				if conflict {
+					bad["manifest.txt"] = "stop\n"
+					e.addTask("t0", map[string]string{"src/a.txt": "a\n", "manifest.txt": "a.txt\nseed.txt\n"})
+				}
+				e.addTask("t1", bad)
+				e.addTask("t2", map[string]string{"src/c.txt": "c\n"})
+
+				out := e.mustLand()
+
+				require.GreaterOrEqual(t, len(out), 2)
+				rejected, next := out[len(out)-2], out[len(out)-1]
+				assert.Equal(t, registry.StateRejected, rejected.State, rejected.Detail)
+				assert.Equal(t, registry.StateLanded, next.State, next.Detail)
+				events := e.events(queue.EventRejected)
+				require.Len(t, events, 1)
+				assert.Equal(t, tt.class, events[0].Fields[queue.FieldReasonClass])
+				assert.Contains(t, events[0].Fields[queue.FieldReason], tt.reason)
+				assert.Contains(t, events[0].Fields[queue.FieldGate], "regenerate manifest.txt")
+				e.requireNoLandDirs()
+			})
+		}
+	}
+}
+
 func TestLandMarksRegenerateCommitForHooks(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t, generatedCfg, generatedSeed())
