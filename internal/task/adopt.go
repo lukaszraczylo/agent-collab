@@ -89,14 +89,15 @@ func (d Deps) fetchBranch(ctx context.Context, dir, remote, branch string) (sha 
 	}
 	ref := adoptRefPrefix + hex.EncodeToString(id)
 	spec := "+" + branchPrefix + branch + ":" + ref
-	if _, err := d.Git.Run(ctx, dir, "fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, spec); err != nil {
-		return "", fmt.Errorf("fetch %s from %s: %w", branch, remote, err)
-	}
+	// Also after a failed or interrupted fetch, which can leave the ref.
 	defer func() {
-		if _, derr := d.Git.Run(ctx, dir, "update-ref", "-d", ref); derr != nil {
+		if _, derr := d.Git.Run(context.WithoutCancel(ctx), dir, "update-ref", "-d", ref); derr != nil {
 			err = errors.Join(err, fmt.Errorf("delete %s: %w", ref, derr))
 		}
 	}()
+	if _, err := d.Git.Run(ctx, dir, "fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, spec); err != nil {
+		return "", fmt.Errorf("fetch %s from %s: %w", branch, remote, err)
+	}
 	sha, err = d.Git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
 		return "", fmt.Errorf("resolve %s from %s: %w", branch, remote, err)

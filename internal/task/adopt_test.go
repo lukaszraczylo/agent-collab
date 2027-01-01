@@ -248,3 +248,34 @@ func TestAdoptFetchIgnoresALaterFetch(t *testing.T) {
 	assert.Equal(t, want, f.RunIn(got.Worktree, "rev-parse", "HEAD"))
 	assert.Empty(t, f.Run("for-each-ref", "refs/collab"))
 }
+
+func TestAdoptInterruptedFetchLeavesNoRef(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	f.outsideBranch(t, "wanted", "main", map[string]string{"pkg/a/x.txt": "x\n"})
+	f.Run("remote", "add", "origin", f.Dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.Deps.Git = interruptedFetch{Runner: f.Git, cancel: cancel}
+
+	_, err := task.Adopt(ctx, f.Deps, f.Dir,
+		task.AdoptInput{ID: "a", Ref: "wanted", Remote: "origin", Owner: "tester", Scope: []string{"pkg/a"}})
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, f.Run("for-each-ref", "refs/collab"))
+}
+
+// interruptedFetch cancels the command after git fetch wrote its ref.
+type interruptedFetch struct {
+	gitx.Runner
+	cancel context.CancelFunc
+}
+
+func (i interruptedFetch) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := i.Runner.Run(ctx, dir, args...)
+	if err == nil && len(args) > 0 && args[0] == "fetch" {
+		i.cancel()
+		return "", context.Canceled
+	}
+	return out, err
+}
