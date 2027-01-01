@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -379,6 +380,20 @@ func TestPeerHookIdleState(t *testing.T) {
 
 	a.stopWith(0)
 	assert.True(t, a.peer().IdleSince.After(first), "empty background_tasks")
+}
+
+func TestPeerHookLargePrompt(t *testing.T) {
+	_, a, _ := twoSessions(t)
+	a.hook("session-start")
+	require.False(t, a.peer().IdleSince.IsZero())
+	data, err := json.Marshal(map[string]string{
+		"session_id": a.id, "cwd": a.h.repo.Dir, "prompt": strings.Repeat("x", 2<<20),
+	})
+	require.NoError(t, err)
+
+	a.h.mustOK(a.hookIn(a.h.repo.Dir, "prompt", string(data)))
+
+	assert.True(t, a.peer().IdleSince.IsZero())
 }
 
 func TestPeerHookRefreshesHandoff(t *testing.T) {

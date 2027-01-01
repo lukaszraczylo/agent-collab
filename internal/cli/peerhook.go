@@ -77,7 +77,11 @@ type peerSession struct {
 
 // peerHook keeps the record of the session current. It always exits 0: a broken record or repository must not stop a session.
 func (a *app) peerHook(ctx context.Context, event string) int {
-	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, maxHookInputBytes))
+	limit := int64(maxHookInputBytes)
+	if event == subPrompt {
+		limit = maxToolInputBytes // the input carries the whole prompt
+	}
+	data, err := io.ReadAll(io.LimitReader(a.env.Stdin, limit))
 	if err != nil {
 		return a.warn(err)
 	}
