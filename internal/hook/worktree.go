@@ -432,8 +432,8 @@ func (l *location) union(a, b []string) []string {
 	return out[:maxDirs]
 }
 
-// mayGuard reports a directory that CheckWorktree can deny. It does not use resolvePath, which
-// lists directories to find the stored case of each name.
+// mayGuard reports a directory that CheckWorktree can deny. It uses resolvePath only for a dangling
+// link, because resolvePath lists directories to find the stored case of each name.
 func (l *location) mayGuard(dir string) bool {
 	if guarded, ok := l.guarded[dir]; ok {
 		return guarded
@@ -443,6 +443,13 @@ func (l *location) mayGuard(dir string) bool {
 	switch {
 	// A directory that is not there is in the checkout of its parent.
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ENAMETOOLONG):
+		// A dangling link is in the checkout of its target, not of its parent.
+		if info, linkErr := os.Lstat(dir); linkErr == nil && info.Mode()&fs.ModeSymlink != 0 {
+			if target, resolveErr := resolvePath(dir); resolveErr == nil {
+				guarded = l.mayGuard(target)
+			}
+			break
+		}
 		parent := filepath.Dir(dir)
 		guarded = parent != dir && l.mayGuard(parent)
 	case err == nil:

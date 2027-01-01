@@ -341,3 +341,24 @@ func TestWorktreeAddDirsStaysFastOverTheCap(t *testing.T) {
 	assert.Contains(t, dirs, cwd)
 	assert.Less(t, time.Since(start), 5*time.Second)
 }
+
+// A link can point into a collab checkout at a directory that the command creates before its cd.
+func TestWorktreeAddDirsKeepsADanglingLinkOverTheCap(t *testing.T) {
+	t.Parallel()
+	guarded, plain := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(guarded, ".git"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(guarded, ".collab.yaml"), nil, 0o600))
+	link, chain := filepath.Join(plain, "dangle"), filepath.Join(plain, "chain")
+	require.NoError(t, os.Symlink(filepath.Join(guarded, "newdir"), link))
+	require.NoError(t, os.Symlink(link, chain))
+	var many strings.Builder
+	for i := range 40 {
+		fmt.Fprintf(&many, "true || cd %s/n%d; ", plain, i)
+	}
+
+	for _, dir := range []string{link, chain, link + "/sub"} {
+		command := "mkdir -p " + guarded + "/newdir/sub; cd " + dir + "; " + many.String() + "git worktree add ../x"
+
+		assert.Contains(t, hook.WorktreeAddDirs(command, plain), dir, dir)
+	}
+}
