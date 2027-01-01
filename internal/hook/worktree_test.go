@@ -2,8 +2,10 @@ package hook_test
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -278,4 +280,22 @@ func TestWorktreeAddDirs(t *testing.T) {
 			assert.Equal(t, tc.want, hook.WorktreeAddDirs(tc.command, cwd))
 		})
 	}
+}
+
+func TestWorktreeAddDirsKeepsGuardedDirsOverTheCap(t *testing.T) {
+	t.Parallel()
+	guarded := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(guarded, ".git"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(guarded, ".collab.yaml"), nil, 0o600))
+	var many strings.Builder
+	for i := range 20 {
+		fmt.Fprintf(&many, " || cd /n%d", i)
+	}
+
+	newest := hook.WorktreeAddDirs("x"+many.String()+" || cd "+guarded+"; git worktree add w", "/repo")
+	oldest := hook.WorktreeAddDirs("x"+many.String()+"; git worktree add w", guarded)
+
+	assert.Contains(t, newest, guarded)
+	assert.Contains(t, oldest, guarded)
+	assert.Contains(t, oldest, "/n19")
 }

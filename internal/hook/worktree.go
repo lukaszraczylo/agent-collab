@@ -303,14 +303,39 @@ func isDirOperand(args []string) bool {
 }
 
 // union returns the directories of a, then the new ones of b, at most maxDirs of them.
+// Over that number it keeps the directories where the guard is on, then the newer ones of b.
 func union(a, b []string) []string {
 	out := slices.Clone(a)
 	for _, dir := range b {
-		if len(out) < maxDirs && !slices.Contains(out, dir) {
+		if !slices.Contains(out, dir) {
 			out = append(out, dir)
 		}
 	}
-	return out
+	if len(out) <= maxDirs {
+		return out
+	}
+	rank := func(dir string) int {
+		switch {
+		case mayGuard(dir):
+			return 0
+		case slices.Contains(b, dir):
+			return 1
+		default:
+			return 2
+		}
+	}
+	slices.SortStableFunc(out, func(x, y string) int { return rank(x) - rank(y) })
+	return out[:maxDirs]
+}
+
+// mayGuard reports a directory that CheckWorktree can deny.
+func mayGuard(dir string) bool {
+	resolved, err := resolvePath(dir)
+	if err != nil {
+		return true
+	}
+	top, found := findCheckout(resolved)
+	return found && fileExists(filepath.Join(top, config.FileName))
 }
 
 // commandWords drops the shell keywords and variable assignments that can stand before a program name.
