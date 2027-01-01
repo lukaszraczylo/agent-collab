@@ -2,6 +2,8 @@ package task
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,7 +15,10 @@ import (
 // EventAdopted is the journal event of a branch registered as a task after the fact.
 const EventAdopted = "adopted"
 
-const fetchHead = "FETCH_HEAD"
+const (
+	adoptRefPrefix = "refs/collab/adopt/"
+	adoptRefBytes  = 8
+)
 
 const adoptFix = "widen --scope, or drop the path from the branch"
 
@@ -73,17 +78,28 @@ func Adopt(ctx context.Context, d Deps, dir string, in AdoptInput) (registry.Tas
 }
 
 // fetchBranch fetches one branch of a remote and returns the commit it points at.
-// It resolves FETCH_HEAD at once, so a later fetch cannot change the answer.
-func (d Deps) fetchBranch(ctx context.Context, dir, remote, branch string) (string, error) {
+// It fetches into a ref of its own, because another fetch can overwrite FETCH_HEAD.
+func (d Deps) fetchBranch(ctx context.Context, dir, remote, branch string) (sha string, err error) {
 	if remote == "" || strings.HasPrefix(remote, "-") || branch == "" || strings.HasPrefix(branch, "-") {
 		return "", fmt.Errorf("%w: remote %q branch %q", ErrBadRef, remote, branch)
 	}
-	if _, err := d.Git.Run(ctx, dir, "fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, branchPrefix+branch); err != nil {
+	id := make([]byte, adoptRefBytes)
+	if _, err := rand.Read(id); err != nil {
+		return "", fmt.Errorf("name the fetch ref: %w", err)
+	}
+	ref := adoptRefPrefix + hex.EncodeToString(id)
+	spec := "+" + branchPrefix + branch + ":" + ref
+	if _, err := d.Git.Run(ctx, dir, "fetch", "--quiet", "--no-tags", "--refmap=", "--", remote, spec); err != nil {
 		return "", fmt.Errorf("fetch %s from %s: %w", branch, remote, err)
 	}
-	sha, err := d.Git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", fetchHead+"^{commit}")
+	defer func() {
+		if _, derr := d.Git.Run(ctx, dir, "update-ref", "-d", ref); derr != nil {
+			err = errors.Join(err, fmt.Errorf("delete %s: %w", ref, derr))
+		}
+	}()
+	sha, err = d.Git.Run(ctx, dir, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
-		return "", fmt.Errorf("resolve %s after fetching %s from %s: %w", fetchHead, branch, remote, err)
+		return "", fmt.Errorf("resolve %s from %s: %w", branch, remote, err)
 	}
 	return sha, nil
 }

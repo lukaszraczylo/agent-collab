@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/lukaszraczylo/agent-collab/internal/gitx"
 	"github.com/lukaszraczylo/agent-collab/internal/registry"
 	"github.com/lukaszraczylo/agent-collab/internal/task"
 )
@@ -216,4 +217,34 @@ func TestAdoptSecondTaskOnSameScopeIsRefused(t *testing.T) {
 
 	require.ErrorIs(t, err, task.ErrScopeClash)
 	assert.Empty(t, f.Run("branch", "--list", "agent/beta"))
+}
+
+// afterFetch runs run once, just after git fetched.
+type afterFetch struct {
+	gitx.Runner
+	run func()
+}
+
+func (a afterFetch) Run(ctx context.Context, dir string, args ...string) (string, error) {
+	out, err := a.Runner.Run(ctx, dir, args...)
+	if err == nil && len(args) > 0 && args[0] == "fetch" {
+		a.run()
+	}
+	return out, err
+}
+
+func TestAdoptFetchIgnoresALaterFetch(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t, baseConfig)
+	want := f.outsideBranch(t, "wanted", "main", map[string]string{"pkg/a/x.txt": "x\n"})
+	f.outsideBranch(t, "decoy", "main", map[string]string{"pkg/a/y.txt": "y\n"})
+	f.Run("remote", "add", "origin", f.Dir)
+	f.Deps.Git = afterFetch{Runner: f.Git, run: func() { f.Run("fetch", "--quiet", "origin", "refs/heads/decoy") }}
+
+	got, err := task.Adopt(context.Background(), f.Deps, f.Dir,
+		task.AdoptInput{ID: "a", Ref: "wanted", Remote: "origin", Owner: "tester", Scope: []string{"pkg/a"}})
+	require.NoError(t, err)
+
+	assert.Equal(t, want, f.RunIn(got.Worktree, "rev-parse", "HEAD"))
+	assert.Empty(t, f.Run("for-each-ref", "refs/collab"))
 }
