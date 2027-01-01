@@ -335,7 +335,7 @@ func wantsHelp(args []string) bool {
 			return false
 		}
 		if name := strings.TrimLeft(a, "-"); name != a && slices.Contains(valueFlags, name) {
-			// No scope starts with "-", so a help flag there asks for help.
+			// A help flag that follows --scope as a separate argument asks for help.
 			if name != "scope" {
 				i++
 			}
