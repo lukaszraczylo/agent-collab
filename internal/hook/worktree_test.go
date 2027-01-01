@@ -267,6 +267,10 @@ func TestWorktreeAddDirs(t *testing.T) {
 		{"edge cd to a substitution stays unresolved", `cd "$(git rev-parse --show-toplevel)" && git worktree add w`, []string{"/repo/$(git rev-parse --show-toplevel)"}},
 		{"edge mktemp directory stays unresolved", "T=$(mktemp -d ./XXXXXX); git -C $T worktree add w", []string{"/repo/$T"}},
 		{"edge pushd to an unset variable stays unresolved", `pushd "$NOPE" && git worktree add w`, []string{"/repo", "/repo/$NOPE"}},
+		{"good add after a shift in an arithmetic expansion", "echo $((1<<2))\ngit worktree add w", []string{"/repo"}},
+		{"good add after a shift in an arithmetic command", "(( x <<= 1 ))\ngit worktree add w", []string{"/repo"}},
+		{"good add after a shift in a for loop", "for ((i=0;i<(1<<2);i++)); do :; done\ngit worktree add w", []string{"/repo"}},
+		{"bad words in a heredoc of two subshells", "((cat <<EOF\ngit worktree add x\nEOF\n) )", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -79,6 +79,8 @@ type lexer struct {
 	list int
 	// redirected is the position after the last unquoted '<' or '>'.
 	redirected int
+	// arithmetic is the position where the open `((` ends; before it `<<` is a shift.
+	arithmetic int
 	before     joint
 	inWord     bool
 	compound   bool
@@ -218,6 +220,9 @@ func (l *lexer) step() {
 		// The first command inside keeps the operator before the parenthesis.
 		l.endCommand()
 		l.open(subshell)
+		if l.next('(') {
+			l.arithmetic = max(l.arithmetic, arithmeticEnd(l.src, l.pos+1))
+		}
 	case ')':
 		l.endCommand()
 		if l.top() == subshell {
@@ -251,7 +256,7 @@ func (l *lexer) closeBrace() {
 
 // less runs after one '<'. Inside `${...}` it is text and starts no heredoc.
 func (l *lexer) less() {
-	if l.top() == parameter {
+	if l.top() == parameter || l.pos <= l.arithmetic {
 		l.put('<')
 		return
 	}
@@ -259,6 +264,36 @@ func (l *lexer) less() {
 		l.endWord()
 	}
 	l.redirected = l.pos
+}
+
+// arithmeticEnd returns the position of the `))` that closes the `((` before start. It returns 0 when
+// the text can be two subshells, or holds a quote, a comment or a command substitution.
+func arithmeticEnd(src []rune, start int) int {
+	depth := 0
+	for i := start; i < len(src); i++ {
+		switch src[i] {
+		case '\'', '"', '`', '\\':
+			return 0
+		case '#':
+			if i == start || strings.ContainsRune(" \t\n", src[i-1]) {
+				return 0
+			}
+		case '(':
+			if i > start && src[i-1] == '$' && (i+1 >= len(src) || src[i+1] != '(') {
+				return 0
+			}
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			} else if i+1 < len(src) && src[i+1] == ')' {
+				return i
+			} else {
+				return 0
+			}
+		}
+	}
+	return 0
 }
 
 // hash runs after one '#'.
