@@ -71,7 +71,7 @@ The hook runs `collab hook pre-write`. Claude Code sends the tool call as JSON o
 If the path is outside the scope, the command exits 0 and prints one JSON line:
 
 ```json
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login)"}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login); run `collab scope add smoke <prefix>`, or leave the file to its holder"}}
 ```
 
 If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has neither path.
@@ -265,7 +265,7 @@ The last command prints the worktree path on stdout and `collab: started smoke o
    ```
 
    ```text
-   write to internal/billing/billing.go denied: outside the scope of task "smoke" (scope: internal/login)
+   write to internal/billing/billing.go denied: outside the scope of task "smoke" (scope: internal/login); run `collab scope add smoke <prefix>`, or leave the file to its holder
    exit 2
    ```
 
@@ -294,7 +294,7 @@ The last command prints the worktree path on stdout and `collab: started smoke o
    ```
 
    ```text
-   {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login)"}}
+   {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login); run `collab scope add smoke <prefix>`, or leave the file to its holder"}}
    exit 0
    ```
 

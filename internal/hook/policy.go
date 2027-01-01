@@ -95,7 +95,7 @@ func (p policy) judgeOwn(rel string) string {
 	if holder := p.holderOf(rel, p.own.ID); holder != nil {
 		reason += fmt.Sprintf("; task %q holds it (scope: %s)", holder.ID, strings.Join(holder.Scope, ", "))
 	}
-	return reason
+	return reason + fmt.Sprintf("; run `collab scope add %s <prefix>`, or leave the file to its holder", p.own.ID)
 }
 
 func (p policy) judgeOther(rel string) string {
