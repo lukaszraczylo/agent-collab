@@ -152,8 +152,8 @@ func (a *app) hookCmd(ctx context.Context, args []string) int {
 		return a.denyTool(fmt.Sprintf("denied: the hook input is over %d MiB, so collab cannot check it", maxToolInputBytes>>20))
 	}
 	var in preToolUseInput
-	if json.Unmarshal(data, &in) != nil {
-		return ExitOK
+	if err := json.Unmarshal(data, &in); err != nil {
+		return a.warn(fmt.Errorf("hook input is not JSON, so nothing is checked: %w", err))
 	}
 	// Another Stop hook can block a stop, so a tool call shows that the session still works.
 	if err := a.markBusy(in); err != nil {

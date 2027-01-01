@@ -87,15 +87,24 @@ func Run(ctx context.Context, env Env, args []string) int {
 	if wantsHelp(rest) {
 		return a.commandHelp(ctx, name)
 	}
+	quiet := quietRadar(name, rest)
 	if !versionExempt(name) {
 		if err := a.requireGit(ctx); err != nil {
+			if quiet {
+				return ExitOK
+			}
 			return a.fail(err)
 		}
 	}
 	if a.env.Ping != nil && !pingExempt(name, rest) {
 		a.env.Ping(version)
 	}
-	return h(a, ctx, rest)
+	code := h(a, ctx, rest)
+	// The post-commit hook runs quiet radar, which must not fail it.
+	if quiet {
+		return ExitOK
+	}
+	return code
 }
 
 func (e Env) withDefaults() Env {

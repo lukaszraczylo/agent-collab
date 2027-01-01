@@ -58,13 +58,22 @@ func TestHookPreWrite(t *testing.T) {
 		assert.Empty(t, r.out)
 		assert.Empty(t, r.err)
 	})
-	t.Run("missing path or bad input prints nothing", func(t *testing.T) {
+	t.Run("missing path prints nothing", func(t *testing.T) {
 		t.Parallel()
-		for _, stdin := range []string{"", "not json", "{}", `{"tool_input":{}}`, `{"tool_input":"x"}`} {
+		for _, stdin := range []string{"{}", `{"tool_input":{}}`} {
 			r := h.cli(h.repo.Dir, stdin, "hook", "pre-write")
 			assert.Equal(t, cli.ExitOK, r.code, stdin)
 			assert.Empty(t, r.out, stdin)
 			assert.Empty(t, r.err, stdin)
+		}
+	})
+	t.Run("bad input is allowed with a warning", func(t *testing.T) {
+		t.Parallel()
+		for _, stdin := range []string{"", "not json", `{"tool_input":"x"}`} {
+			r := h.cli(h.repo.Dir, stdin, "hook", "pre-write")
+			assert.Equal(t, cli.ExitOK, r.code, stdin)
+			assert.Empty(t, r.out, stdin)
+			assert.Contains(t, r.err, "hook input is not JSON", stdin)
 		}
 	})
 }
@@ -143,6 +152,12 @@ func TestRadar(t *testing.T) {
 	assert.Equal(t, cli.ExitOK, r.code)
 	assert.Empty(t, r.out)
 	assert.Empty(t, r.err, "no conflicting pair")
+
+	r = h.base("radar", "--quiet", "stray")
+	assert.Equal(t, cli.ExitOK, r.code, "the post-commit hook must not fail")
+	r = h.withGit(&versionGit{Runner: h.git, out: "git version 2.30.0"}).base("radar", "--quiet")
+	assert.Equal(t, cli.ExitOK, r.code, r.err)
+	assert.Empty(t, r.err)
 
 	h.commitIn(wtB, "b", map[string]string{"shared.txt": "line1\nb\nline3\n"})
 	r = h.base("radar", "--quiet")
@@ -393,7 +408,11 @@ func TestHookPreWorktree(t *testing.T) {
 			t.Parallel()
 			r := h.cli(h.repo.Dir, tc.stdin, "hook", "pre-worktree")
 			assert.Equal(t, cli.ExitOK, r.code, r.err)
-			assert.Empty(t, r.err)
+			if json.Valid([]byte(tc.stdin)) && tc.name != "edge tool input is not an object" {
+				assert.Empty(t, r.err)
+			} else {
+				assert.Contains(t, r.err, "hook input is not JSON")
+			}
 			if tc.reason == "" {
 				assert.Empty(t, r.out)
 				return

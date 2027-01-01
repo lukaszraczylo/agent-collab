@@ -78,7 +78,7 @@ If the path is outside the scope, the command exits 0 and prints one JSON line:
 {"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"write to internal/billing/billing.go denied: outside the scope of task \"smoke\" (scope: internal/login); run `collab scope add smoke <prefix>`, or leave the file to its holder"}}
 ```
 
-If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input is not JSON or has neither path.
+If the write is allowed, the command prints nothing and exits 0. It also prints nothing when the input has neither path. When the input is not JSON, it prints a warning on stderr and allows the call.
 
 The hook reads an input of up to 64 MiB and denies a larger one. The hook covers the Edit, Write and NotebookEdit tools only. A shell command that edits a file bypasses it. `collab submit` and `collab land` catch those edits later.
 

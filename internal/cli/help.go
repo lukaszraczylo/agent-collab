@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/lukaszraczylo/agent-collab/internal/gitx"
@@ -291,9 +292,13 @@ func commandDocs() map[string]commandDoc {
 // pingExempt lists the commands that send no adoption ping: the editor and git hooks run on every write and commit.
 func pingExempt(name string, args []string) bool {
 	if name == "radar" {
-		return slices.Contains(args, "--quiet")
+		return quietRadar(name, args)
 	}
 	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", "retire", "statusline"}, name)
+}
+
+func quietRadar(name string, args []string) bool {
+	return name == "radar" && slices.Contains(args, "--quiet")
 }
 
 // versionExempt lists the commands that never stop on an old git: the hooks must stay fast and fail open, and doctor reports it as a finding.
@@ -301,11 +306,21 @@ func versionExempt(name string) bool {
 	return slices.Contains([]string{"check-write", "check-commit", "hook", "version", helpCommand, "doctor", "statusline"}, name)
 }
 
+// valueFlags names the flags of any command that take the next argument as their value.
+var valueFlags = []string{
+	"after", "branch", "brief", "fetch", "gate", "owner", "pattern", "reason", "remote", "scope", "session", "supersedes",
+}
+
 // wantsHelp reports whether args ask for help; a "--" ends the search.
 func wantsHelp(args []string) bool {
-	for _, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		if a == argsEnd {
 			return false
+		}
+		if strings.HasPrefix(a, "-") && slices.Contains(valueFlags, strings.TrimLeft(a, "-")) {
+			i++
+			continue
 		}
 		if a == flagHelpLong || a == flagHelpShort {
 			return true

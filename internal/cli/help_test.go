@@ -34,6 +34,17 @@ func (h *harness) withGit(g gitx.Runner) *harness {
 	return &c
 }
 
+// A value that looks like a help flag belongs to its flag.
+func TestHelpFlagAsValueRunsTheCommand(t *testing.T) {
+	t.Parallel()
+	h := newCollab(t)
+
+	r := h.cli(h.repo.Dir, "", "submit", "missing", "--reason", "-h")
+
+	assert.Equal(t, cli.ExitError, r.code, r.out)
+	assert.NotContains(t, r.out, "usage: collab submit")
+}
+
 func TestCommandHelp(t *testing.T) {
 	t.Parallel()
 	h := newCollab(t)
@@ -42,6 +53,7 @@ func TestCommandHelp(t *testing.T) {
 		flags []string
 	}{
 		{name: "start", flags: []string{"--scope", "--owner", "--gate"}},
+		{name: "intake", flags: []string{"[--owner <name>]"}},
 		{name: "submit", flags: []string{"--supersedes", "--reason"}},
 		{name: "sync"},
 		{name: "abandon"},
@@ -53,7 +65,6 @@ func TestCommandHelp(t *testing.T) {
 		{name: "check-commit", flags: []string{"  --merge"}},
 		{name: "hook"},
 		{name: "peers"},
-		{name: "intake", flags: []string{"[--owner <name>]"}},
 		{name: "handoff", flags: []string{"--scope", "--brief", "--gate"}},
 		{name: "version"},
 		{name: "help"},
