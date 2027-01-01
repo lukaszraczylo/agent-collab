@@ -66,6 +66,21 @@ func TestStopStartsRetireWhenTheWorkEnded(t *testing.T) {
 	assert.Len(t, f.ended, 1)
 }
 
+// In a container claude can be process 1.
+func TestClaudeAsProcessOneRetires(t *testing.T) {
+	h, f, a, b := spawnSetup(t)
+	b.socket = newSessionAt(t, h, b.id, ".claude-two", 1).socket
+	f.procs = map[int]string{1: "0 " + f.ps}
+	h.mustOK(a.offer("one"))
+	b.startSpawned(f.launches[0])
+	h.mustOK(b.run("", "handoff", "accept", "one"))
+	h.mustOK(h.base("abandon", "one"))
+	b.stopInput(nil)
+
+	assert.Contains(t, b.retire().out, "ended session "+b.id)
+	assert.Equal(t, []int{1}, f.ended)
+}
+
 // The landing removes the worktree before the last stop of the session that worked in it.
 func TestStopFromARemovedWorktreeStartsRetire(t *testing.T) {
 	h, f, _, b := spawnedReceiver(t)

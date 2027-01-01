@@ -141,7 +141,8 @@ func TestTakeoverKeepsTodaysRelease(t *testing.T) {
 			b.spawnOptIn()
 		}, "rate_limit"},
 		{"not the claude of the session", func(_ *harness, f *fakeExec, _, _, _ session) {
-			f.procs = map[int]string{collabPID: "1 collab"}
+			// Parent 0: in a container process 1 can be the session of the socket.
+			f.procs = map[int]string{collabPID: "0 collab"}
 		}, "rate_limit"},
 		{"a failure that does not move work", func(*harness, *fakeExec, session, session, session) {}, "oauth_org_not_allowed"},
 	}

@@ -57,7 +57,8 @@ func (a *app) verifyCaller(ctx context.Context, commonDir string, self *peers.Pe
 // ancestors walks up from this process and returns the nearest claude above it, with its argv,
 // and every pid on the way.
 func (a *app) ancestors(ctx context.Context) (nearest int, claude []string, lineage []int, err error) {
-	for pid, depth := a.env.PID, 0; pid > 1 && depth < maxLineage; depth++ {
+	// Process 1 counts: in a container it can be claude.
+	for pid, depth := a.env.PID, 0; pid > 0 && depth < maxLineage; depth++ {
 		parent, args, err := a.process(ctx, pid)
 		if err != nil {
 			// The processes above the claude one can belong to another user.
