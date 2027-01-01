@@ -271,7 +271,7 @@ Release v0.31.3 does not have these features. They are new after it:
 
 A task that requests an extra gate has record format version 2, which an older binary refuses.
 
-### Upgrading from 0.51.1
+### Upgrading from 0.51.7
 
 Do these steps:
 
